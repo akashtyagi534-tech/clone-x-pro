@@ -26,6 +26,7 @@ import {
   Terminal,
   Trash2,
   Upload,
+  Users,
   Wrench,
   X,
 } from 'lucide-react';
@@ -33,6 +34,8 @@ import {
   analyzeApkOptimization,
   buildSandboxedPreviewHtml,
   exportFilesAsZipBlob,
+  exportFullWorkspaceBackupZipBlob,
+  extractBackupJsonFromFile,
   generateBrandAssets,
   generateEnvExampleFile,
   generateGrowthLaunchKit,
@@ -42,6 +45,16 @@ import {
   validateProjectDependencies,
   type SeedPresetType,
 } from '../lib/devopsTools';
+import {
+  BUILT_IN_MCP_TOOLS,
+  appendInterceptedRequest,
+  clearInterceptedRequests,
+  generateI18nScaffoldFile,
+  generateStitchWireframeFiles,
+  getDefaultEnabledMcpToolIds,
+  loadInterceptedRequests,
+  parseAndRegisterCustomPlugin,
+} from '../lib/mcpTools';
 import { renderQrSvg } from '../lib/qrCode';
 import { deployProjectToRailway } from '../lib/railwayClient';
 import {
@@ -51,10 +64,15 @@ import {
 } from '../lib/storage';
 import type {
   ActivityLogEntry,
+  AiTeamMember,
   AppSettings,
   BuildPreferences,
+  CustomToolPlugin,
   GeneratedFile,
   GitHubConfig,
+  InterceptedNetworkRequest,
+  McpToolId,
+  ProjectNoteItem,
   PromptSnippet,
   QueuedJob,
   SecretEnvVar,
@@ -64,6 +82,8 @@ import type {
 
 export type IdeWorkbenchTab =
   | 'preview'
+  | 'mcp-tools'
+  | 'teams'
   | 'checkpoints'
   | 'terminal'
   | 'api-tester'
@@ -86,6 +106,11 @@ interface IdeToolsModalProps {
   snippets: PromptSnippet[];
   apkDownloadUrl?: string;
   railwayLiveUrl?: string;
+  enabledMcpTools?: McpToolId[];
+  customPlugins?: CustomToolPlugin[];
+  notes?: ProjectNoteItem[];
+  teamMembers?: AiTeamMember[];
+  activeTeamMemberId?: string | null;
   onClose: () => void;
   onAddFiles: (newFiles: GeneratedFile[]) => void;
   onSaveCheckpoint: (label: string) => void;
@@ -104,6 +129,13 @@ interface IdeToolsModalProps {
   onImportBackup: (backup: WorkspaceBackupFile) => void;
   onOpenSettings: () => void;
   onOpenImageStudio?: () => void;
+  onToggleMcpTool?: (toolId: McpToolId) => void;
+  onUpdateCustomPlugins?: (next: CustomToolPlugin[]) => void;
+  onUpdateNotes?: (next: ProjectNoteItem[]) => void;
+  onUpdateTeamMembers?: (next: AiTeamMember[]) => void;
+  onSelectActiveTeammate?: (memberId: string | null) => void;
+  onOpenThemeStudio?: () => void;
+  onOpenCloneModal?: () => void;
 }
 
 export function IdeToolsModal({
@@ -122,6 +154,11 @@ export function IdeToolsModal({
   snippets,
   apkDownloadUrl,
   railwayLiveUrl,
+  enabledMcpTools = getDefaultEnabledMcpToolIds(),
+  customPlugins = [],
+  notes = [],
+  teamMembers = [],
+  activeTeamMemberId = null,
   onClose,
   onAddFiles,
   onSaveCheckpoint,
@@ -136,6 +173,13 @@ export function IdeToolsModal({
   onImportBackup,
   onOpenSettings,
   onOpenImageStudio,
+  onToggleMcpTool,
+  onUpdateCustomPlugins,
+  onUpdateNotes,
+  onUpdateTeamMembers,
+  onSelectActiveTeammate,
+  onOpenThemeStudio,
+  onOpenCloneModal,
 }: IdeToolsModalProps) {
   const [tab, setTab] = useState<IdeWorkbenchTab>(initialTab);
   const [viewport, setViewport] = useState<'mobile' | 'tablet' | 'desktop'>('mobile');
@@ -144,13 +188,30 @@ export function IdeToolsModal({
   const [deployingRailway, setDeployingRailway] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // API Tester state
+  // API Tester & Network Interceptor state
   const [apiMethod, setApiMethod] = useState<'GET' | 'POST' | 'PUT' | 'DELETE'>('GET');
   const [apiUrl, setApiUrl] = useState(railwayLiveUrl || 'https://httpbin.org/get');
   const [apiHeaders, setApiHeaders] = useState('{\n  "Content-Type": "application/json"\n}');
   const [apiBody, setApiBody] = useState('{\n  "ping": "clone-x-pro"\n}');
   const [apiResponse, setApiResponse] = useState<{ status: number; ms: number; body: string } | null>(null);
   const [apiLoading, setApiLoading] = useState(false);
+  const [networkLogs, setNetworkLogs] = useState<InterceptedNetworkRequest[]>(() => loadInterceptedRequests());
+
+  // MCP Tools sub-panel states (Notes, Stitch, Plugins)
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteBody, setNoteBody] = useState('');
+  const [noteIsTodo, setNoteIsTodo] = useState(true);
+  const [stitchScreens, setStitchScreens] = useState('Home, Search, Cart, Profile');
+  const [pluginManifestInput, setPluginManifestInput] = useState(
+    '{\n  "name": "Schema Linter",\n  "description": "Checks OpenAPI & SQL types",\n  "commandHint": "Lint API schemas before push"\n}'
+  );
+  const [pluginMsg, setPluginMsg] = useState<string | null>(null);
+
+  // AI Teams states
+  const [tmName, setTmName] = useState('');
+  const [tmRole, setTmRole] = useState('');
+  const [tmInst, setTmInst] = useState('');
+  const [tmTask, setTmTask] = useState('');
 
   // Assets & Secret Vault inputs
   const [assetBg, setAssetBg] = useState('#0b0d12');
@@ -178,13 +239,32 @@ export function IdeToolsModal({
           ...prev.slice(-24),
           { level: String(ev.data.level || 'info'), text: String(ev.data.text || '') },
         ]);
+      } else if (ev.data && typeof ev.data === 'object' && ev.data.type === 'cx-preview-net') {
+        setNetworkLogs(
+          appendInterceptedRequest({
+            source: 'preview',
+            method: String(ev.data.method || 'GET'),
+            url: String(ev.data.url || ''),
+            headers: {},
+            status: Number(ev.data.status || 0),
+            latencyMs: Number(ev.data.latencyMs || 0),
+            responsePreview: String(ev.data.responsePreview || ''),
+          })
+        );
       }
     };
     window.addEventListener('message', handler);
     return () => window.removeEventListener('message', handler);
   }, []);
 
-  const previewHtml = useMemo(() => buildSandboxedPreviewHtml(files, appName), [files, appName]);
+  const previewHtml = useMemo(
+    () =>
+      buildSandboxedPreviewHtml(files, appName, {
+        enableBrowserAudit: enabledMcpTools.includes('browser-automation'),
+        enableNetworkInterceptor: enabledMcpTools.includes('network-interceptor'),
+      }),
+    [files, appName, enabledMcpTools]
+  );
   const depHealth = useMemo(() => validateProjectDependencies(files), [files]);
   const apkReport = useMemo(
     () => analyzeApkOptimization(files, buildPrefs.enableProguardOptimization),
@@ -281,13 +361,43 @@ export function IdeToolsModal({
       } catch {
         // Plain text response
       }
-      setApiResponse({ status: res.status, ms: Date.now() - t0, body: formatted.slice(0, 6000) });
+      const elapsedMs = Date.now() - t0;
+      setApiResponse({ status: res.status, ms: elapsedMs, body: formatted.slice(0, 6000) });
+      if (enabledMcpTools.includes('network-interceptor')) {
+        setNetworkLogs(
+          appendInterceptedRequest({
+            source: 'api-tester',
+            method: apiMethod,
+            url: apiUrl.trim(),
+            headers: parsedHeaders,
+            body: apiMethod !== 'GET' && apiMethod !== 'DELETE' ? apiBody : undefined,
+            status: res.status,
+            latencyMs: elapsedMs,
+            responsePreview: formatted.slice(0, 600),
+          })
+        );
+      }
     } catch (err) {
+      const elapsedMs = Date.now() - t0;
+      const errMsg = (err as Error).message || 'Request failed';
       setApiResponse({
         status: 0,
-        ms: Date.now() - t0,
-        body: (err as Error).message || 'Request failed',
+        ms: elapsedMs,
+        body: errMsg,
       });
+      if (enabledMcpTools.includes('network-interceptor')) {
+        setNetworkLogs(
+          appendInterceptedRequest({
+            source: 'api-tester',
+            method: apiMethod,
+            url: apiUrl.trim(),
+            headers: {},
+            status: 0,
+            latencyMs: elapsedMs,
+            responsePreview: errMsg,
+          })
+        );
+      }
     } finally {
       setApiLoading(false);
     }
@@ -326,6 +436,8 @@ export function IdeToolsModal({
           {(
             [
               { id: 'preview', label: 'Preview', icon: Eye },
+              { id: 'mcp-tools', label: `MCP Tools (${enabledMcpTools.length})`, icon: Wrench },
+              { id: 'teams', label: `AI Teams (${teamMembers.length})`, icon: Users },
               { id: 'checkpoints', label: 'Checkpoints', icon: History },
               { id: 'terminal', label: 'Terminal', icon: Terminal },
               { id: 'api-tester', label: 'API Tester', icon: Send },
@@ -539,7 +651,7 @@ export function IdeToolsModal({
                 ))
               )}
 
-              {/* One-Tap Full Workspace Backup (.json) */}
+              {/* One-Tap Full Workspace Backup (.json & .zip) */}
               <div
                 style={{
                   marginTop: 6,
@@ -553,7 +665,7 @@ export function IdeToolsModal({
                 }}
               >
                 <div style={{ fontSize: 13, fontWeight: 700 }}>
-                  Full Workspace Backup (.json Export / Import)
+                  Full Workspace Backup (.json / .zip Export &amp; Import)
                 </div>
                 <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
                   <input
@@ -561,7 +673,7 @@ export function IdeToolsModal({
                     checked={includeBackupSecrets}
                     onChange={(e) => setIncludeBackupSecrets(e.target.checked)}
                   />
-                  <span>Include API keys / Vault secrets in export (off = redacted safely)</span>
+                  <span>Include workspace .env keys in export (Private Space stays excluded &amp; isolated)</span>
                 </label>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <button
@@ -573,6 +685,8 @@ export function IdeToolsModal({
                         snippets,
                         settings,
                         includeSecrets: includeBackupSecrets,
+                        mcpToolsEnabled: enabledMcpTools,
+                        customPlugins,
                       });
                       const blob = new Blob([json], { type: 'application/json' });
                       const url = URL.createObjectURL(blob);
@@ -584,33 +698,454 @@ export function IdeToolsModal({
                       setBackupMessage('Exported complete workspace JSON backup cleanly.');
                     }}
                   >
-                    <Download size={13} /> Export Full Backup
+                    <Download size={13} /> Export JSON
+                  </button>
+
+                  <button
+                    type="button"
+                    className="cx-secondary-btn"
+                    onClick={() => {
+                      const json = buildWorkspaceBackupPayload({
+                        workspaces,
+                        snippets,
+                        settings,
+                        includeSecrets: includeBackupSecrets,
+                        mcpToolsEnabled: enabledMcpTools,
+                        customPlugins,
+                      });
+                      void exportFullWorkspaceBackupZipBlob(json, workspaces).then((zipBlob) => {
+                        const url = URL.createObjectURL(zipBlob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `clonex-pro-backup-${new Date().toISOString().slice(0, 10)}.zip`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        setBackupMessage('Exported complete portable ZIP archive (projects + files + backup).');
+                      });
+                    }}
+                  >
+                    <Download size={13} /> Export Portable ZIP
                   </button>
 
                   <label className="cx-secondary-btn" style={{ cursor: 'pointer' }}>
-                    <Upload size={13} /> Import Backup JSON
+                    <Upload size={13} /> Import (.json / .zip)
                     <input
                       type="file"
-                      accept=".json"
+                      accept=".json,.zip"
                       style={{ display: 'none' }}
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         e.target.value = '';
                         if (!file) return;
-                        void file.text().then((txt) => {
-                          try {
+                        void extractBackupJsonFromFile(file)
+                          .then((txt) => {
                             const parsed = parseWorkspaceBackupPayload(txt);
                             onImportBackup(parsed);
-                            setBackupMessage(`Imported ${parsed.workspaces.length} workspace(s)!`);
-                          } catch (err) {
+                            setBackupMessage(`Imported ${parsed.workspaces.length} workspace(s) cleanly!`);
+                          })
+                          .catch((err) => {
                             setBackupMessage((err as Error).message);
-                          }
-                        });
+                          });
                       }}
                     />
                   </label>
                 </div>
                 {backupMessage && <div className="cx-badge connected">{backupMessage}</div>}
+              </div>
+            </>
+          )}
+
+          {/* NEW TAB: 14 BUILT-IN MCP TOOL MODULES & WORKBENCH TOOLS */}
+          {tab === 'mcp-tools' && (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 13, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Wrench size={14} color="var(--accent-primary)" /> 14 Built-In MCP Tool Modules
+                </span>
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                  {onOpenThemeStudio && (
+                    <button type="button" className="cx-chip" onClick={() => { onClose(); onOpenThemeStudio(); }}>
+                      <Palette size={11} /> Theme Studio
+                    </button>
+                  )}
+                  {onOpenCloneModal && (
+                    <button type="button" className="cx-chip" onClick={() => { onClose(); onOpenCloneModal(); }}>
+                      REA Cloner
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="cx-chip"
+                    onClick={() => {
+                      onAddFiles([generateI18nScaffoldFile()]);
+                      onAppendLog('APK', 'success', 'Generated assets/i18n/translations.json (EN/HI/Hinglish).');
+                    }}
+                  >
+                    i18n Locale Pack
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 8 }}>
+                {BUILT_IN_MCP_TOOLS.map((tool) => {
+                  const enabled = enabledMcpTools.includes(tool.id);
+                  return (
+                    <div
+                      key={tool.id}
+                      style={{
+                        padding: 10,
+                        borderRadius: 10,
+                        background: 'var(--bg-canvas)',
+                        border: enabled ? '1px solid var(--accent-soft-border)' : '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 5,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 12.5, fontWeight: 700 }}>{tool.name}</span>
+                        <input
+                          type="checkbox"
+                          checked={enabled}
+                          onChange={() => onToggleMcpTool?.(tool.id)}
+                          aria-label={`Toggle ${tool.name}`}
+                        />
+                      </div>
+                      <div style={{ fontSize: 11, color: 'var(--text-secondary)', lineHeight: 1.35 }}>
+                        {tool.description}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Stitch UI Composer & Mini App Bundler */}
+              <div style={{ padding: 11, borderRadius: 10, background: 'var(--bg-canvas)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                  Stitch UI Composer &amp; Mini App Developer
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="cx-input"
+                    value={stitchScreens}
+                    onChange={(e) => setStitchScreens(e.target.value)}
+                    placeholder="Screens comma-separated (Home, Cart, Profile)"
+                  />
+                  <button
+                    type="button"
+                    className="cx-primary-btn"
+                    style={{ padding: '6px 10px', fontSize: 11.5 }}
+                    onClick={() => {
+                      const generated = generateStitchWireframeFiles(stitchScreens, settings.targetStack);
+                      onAddFiles(generated);
+                      onAppendLog('APK', 'success', `Stitch composed ${generated[0].path} — launching Preview.`);
+                      setTab('preview');
+                    }}
+                  >
+                    Compose &amp; Preview
+                  </button>
+                </div>
+              </div>
+
+              {/* Persistent Notes & To-dos Manager */}
+              <div style={{ padding: 11, borderRadius: 10, background: 'var(--bg-canvas)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 700 }}>
+                    Notes &amp; To-dos ({notes.length})
+                  </span>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: 'var(--text-secondary)' }}>
+                    <input
+                      type="checkbox"
+                      checked={noteIsTodo}
+                      onChange={(e) => setNoteIsTodo(e.target.checked)}
+                    />
+                    <span>Checklist To-do</span>
+                  </label>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="cx-input"
+                    placeholder="Quick note or todo item…"
+                    value={noteTitle}
+                    onChange={(e) => setNoteTitle(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="cx-secondary-btn"
+                    onClick={() => {
+                      if (!noteTitle.trim() || !onUpdateNotes) return;
+                      onUpdateNotes([
+                        {
+                          id: `note_${Date.now()}`,
+                          title: noteTitle.trim(),
+                          body: noteBody.trim(),
+                          isTodo: noteIsTodo,
+                          done: false,
+                          updatedAt: Date.now(),
+                        },
+                        ...notes,
+                      ]);
+                      setNoteTitle('');
+                      setNoteBody('');
+                    }}
+                  >
+                    <Plus size={13} /> Add
+                  </button>
+                </div>
+                {notes.map((n) => (
+                  <div key={n.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, fontSize: 11.5 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={n.done}
+                        onChange={() =>
+                          onUpdateNotes?.(notes.map((item) => (item.id === n.id ? { ...item, done: !item.done } : item)))
+                        }
+                      />
+                      <span style={{ textDecoration: n.done ? 'line-through' : 'none', color: n.done ? 'var(--text-muted)' : 'var(--text-primary)' }}>
+                        {n.title}
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      className="cx-icon-btn"
+                      style={{ width: 24, height: 24, color: '#f87171' }}
+                      onClick={() => onUpdateNotes?.(notes.filter((item) => item.id !== n.id))}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+
+              {/* Network Interceptor History with 1-Tap Replay */}
+              <div style={{ padding: 11, borderRadius: 10, background: 'var(--bg-canvas)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 700 }}>
+                    Network Interceptor ({networkLogs.length})
+                  </span>
+                  <button
+                    type="button"
+                    className="cx-copy-btn"
+                    onClick={() => {
+                      clearInterceptedRequests();
+                      setNetworkLogs([]);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+                {networkLogs.length === 0 ? (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    Requests made from Preview or API Tester are captured here for inspection &amp; replay.
+                  </div>
+                ) : (
+                  networkLogs.slice(0, 6).map((req) => (
+                    <div key={req.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 11 }}>
+                      <div className="cx-mono" style={{ minWidth: 0, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <span style={{ color: '#38bdf8', fontWeight: 700 }}>{req.method}</span> HTTP {req.status} · {req.url} ({req.latencyMs}ms)
+                      </div>
+                      <button
+                        type="button"
+                        className="cx-copy-btn"
+                        onClick={() => {
+                          setApiMethod((['GET', 'POST', 'PUT', 'DELETE'].includes(req.method) ? req.method : 'GET') as 'GET' | 'POST' | 'PUT' | 'DELETE');
+                          setApiUrl(req.url);
+                          setApiHeaders(JSON.stringify(req.headers || {}, null, 2));
+                          if (req.body) setApiBody(req.body);
+                          setTab('api-tester');
+                        }}
+                      >
+                        Edit/Replay
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Plugin Developer & Custom Plugin Loader */}
+              <div style={{ padding: 11, borderRadius: 10, background: 'var(--bg-canvas)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>
+                  Plugin Developer &amp; Custom Plugin Loader ({customPlugins.length})
+                </div>
+                <textarea
+                  className="cx-input cx-mono"
+                  rows={3}
+                  value={pluginManifestInput}
+                  onChange={(e) => setPluginManifestInput(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  onClick={() => {
+                    try {
+                      const plugin = parseAndRegisterCustomPlugin(pluginManifestInput);
+                      const next = [plugin, ...customPlugins.filter((p) => p.id !== plugin.id)];
+                      onUpdateCustomPlugins?.(next);
+                      setPluginMsg(`Loaded custom plugin "${plugin.name}" v${plugin.version}.`);
+                    } catch (err) {
+                      setPluginMsg((err as Error).message);
+                    }
+                  }}
+                >
+                  <Plus size={13} /> Validate &amp; Load Custom Plugin
+                </button>
+                {pluginMsg && <div className="cx-badge connected">{pluginMsg}</div>}
+                {customPlugins.map((pl) => (
+                  <div key={pl.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={pl.enabled}
+                        onChange={() =>
+                          onUpdateCustomPlugins?.(
+                            customPlugins.map((item) => (item.id === pl.id ? { ...item, enabled: !item.enabled } : item))
+                          )
+                        }
+                      />
+                      <span><strong>{pl.name}</strong> — {pl.commandHint}</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="cx-icon-btn"
+                      style={{ width: 24, height: 24, color: '#f87171' }}
+                      onClick={() => onUpdateCustomPlugins?.(customPlugins.filter((item) => item.id !== pl.id))}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          {/* NEW TAB: AI TEAMS (NAMED COLLEAGUE PERSONAS & MEMORY NOTES) */}
+          {tab === 'teams' && (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Users size={14} color="#38bdf8" /> AI Teams · Project Colleague Personas
+                </span>
+                {activeTeamMemberId && (
+                  <button
+                    type="button"
+                    className="cx-copy-btn"
+                    onClick={() => onSelectActiveTeammate?.(null)}
+                  >
+                    Switch to Solo Mode
+                  </button>
+                )}
+              </div>
+
+              {teamMembers.map((member) => {
+                const isActive = member.id === activeTeamMemberId;
+                return (
+                  <div
+                    key={member.id}
+                    style={{
+                      padding: 10,
+                      borderRadius: 10,
+                      background: 'var(--bg-canvas)',
+                      border: isActive ? `1px solid ${member.accentColor}` : '1px solid var(--border-subtle)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                        <span
+                          style={{
+                            width: 10,
+                            height: 10,
+                            borderRadius: '50%',
+                            background: member.accentColor,
+                            display: 'inline-block',
+                          }}
+                        />
+                        <span style={{ fontSize: 13, fontWeight: 700 }}>{member.name}</span>
+                        <span className="cx-badge">{member.role}</span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className={isActive ? 'cx-primary-btn' : 'cx-secondary-btn'}
+                          style={{ padding: '4px 9px', fontSize: 11 }}
+                          onClick={() => onSelectActiveTeammate?.(isActive ? null : member.id)}
+                        >
+                          {isActive ? 'Active in Chat' : 'Assign Chat'}
+                        </button>
+                        <button
+                          type="button"
+                          className="cx-icon-btn"
+                          style={{ width: 26, height: 26, color: '#f87171' }}
+                          onClick={() => onUpdateTeamMembers?.(teamMembers.filter((m) => m.id !== member.id))}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>{member.instructions}</div>
+                    <input
+                      className="cx-input"
+                      style={{ fontSize: 11.5 }}
+                      value={member.memoryNotes}
+                      placeholder="Colleague memory notes…"
+                      onChange={(e) =>
+                        onUpdateTeamMembers?.(
+                          teamMembers.map((m) =>
+                            m.id === member.id ? { ...m, memoryNotes: e.target.value, updatedAt: Date.now() } : m
+                          )
+                        )
+                      }
+                    />
+                  </div>
+                );
+              })}
+
+              <div style={{ padding: 11, borderRadius: 10, background: 'var(--bg-canvas)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700 }}>Add Named AI Colleague</div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input className="cx-input" placeholder="Name (e.g. Dev)" value={tmName} onChange={(e) => setTmName(e.target.value)} />
+                  <input className="cx-input" placeholder="Role (e.g. Backend QA)" value={tmRole} onChange={(e) => setTmRole(e.target.value)} />
+                </div>
+                <input
+                  className="cx-input"
+                  placeholder="Role instructions…"
+                  value={tmInst}
+                  onChange={(e) => setTmInst(e.target.value)}
+                />
+                <input
+                  className="cx-input"
+                  placeholder="Assigned task (optional)…"
+                  value={tmTask}
+                  onChange={(e) => setTmTask(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  disabled={!tmName.trim() || !tmRole.trim()}
+                  onClick={() => {
+                    if (!onUpdateTeamMembers) return;
+                    const created: AiTeamMember = {
+                      id: `tm_${Date.now().toString(36)}`,
+                      name: tmName.trim(),
+                      role: tmRole.trim(),
+                      accentColor: '#38bdf8',
+                      instructions: tmInst.trim() || `Act as ${tmRole.trim()} for this project.`,
+                      memoryNotes: '',
+                      activeTask: tmTask.trim() || undefined,
+                      updatedAt: Date.now(),
+                    };
+                    onUpdateTeamMembers([...teamMembers, created]);
+                    setTmName('');
+                    setTmRole('');
+                    setTmInst('');
+                    setTmTask('');
+                  }}
+                >
+                  <Plus size={13} /> Add Colleague
+                </button>
               </div>
             </>
           )}

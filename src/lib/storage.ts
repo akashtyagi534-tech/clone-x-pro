@@ -1,12 +1,15 @@
+import { createDefaultTeamMembers } from './aiTeams';
 import { DEFAULT_CUSTOM_THEME, normalizeThemeId } from './themes';
 import type {
   AppSettings,
   BuildPreferences,
   ChatThread,
   CustomProviderDefinition,
+  CustomToolPlugin,
   GeneratedFile,
   GitHubConfig,
   KeystoreConfig,
+  McpToolId,
   PromptSnippet,
   ProviderConfig,
   ProviderDailyUsage,
@@ -88,6 +91,9 @@ export const DEFAULT_BUILD_PREFS: BuildPreferences = {
 
 export const DEFAULT_SETTINGS: AppSettings = {
   uiMode: 'easy',
+  agentProfile: 'chat',
+  effortLevel: 'balanced',
+  allowLocalhostFailover: false,
   systemPrompt: SYSTEM_PROMPT_PRESETS[0].prompt,
   temperature: 0.4,
   maxTokens: 4096,
@@ -297,6 +303,9 @@ export function createNewWorkspace(params: {
     liveFiles: params.liveFiles || {},
     checkpoints: [],
     envVars: [],
+    notes: [],
+    teamMembers: createDefaultTeamMembers(now),
+    activeTeamMemberId: null,
     buildPrefs: { ...DEFAULT_BUILD_PREFS },
   };
 }
@@ -346,26 +355,57 @@ function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
+
 export function loadAllProviderUsage(): Record<string, ProviderDailyUsage> {
   const raw = readJson<Record<string, ProviderDailyUsage>>(KEYS.QUOTA_USAGE, {});
   const today = todayIsoDate();
+  const now = Date.now();
   const fresh: Record<string, ProviderDailyUsage> = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (v?.date === today) fresh[k] = v;
+    if (!v) continue;
+    const withinFiveHours =
+      typeof v.fiveHourWindowStart === 'number' && now - v.fiveHourWindowStart < FIVE_HOURS_MS;
+    if (v.date === today || withinFiveHours) {
+      fresh[k] = {
+        date: v.date === today ? v.date : today,
+        requests: v.date === today ? v.requests : 0,
+        tokens: v.date === today ? v.tokens : 0,
+        fiveHourWindowStart: withinFiveHours ? v.fiveHourWindowStart : now,
+        fiveHourRequests: withinFiveHours ? v.fiveHourRequests || 0 : 0,
+      };
+    }
   }
   return fresh;
 }
 
 export function recordProviderQuotaUsage(providerId: string, tokensUsed: number): void {
   const today = todayIsoDate();
+  const now = Date.now();
   const all = loadAllProviderUsage();
-  const prev = all[providerId] || { date: today, requests: 0, tokens: 0 };
+  const prev = all[providerId] || {
+    date: today,
+    requests: 0,
+    tokens: 0,
+    fiveHourWindowStart: now,
+    fiveHourRequests: 0,
+  };
+  const windowValid =
+    typeof prev.fiveHourWindowStart === 'number' && now - prev.fiveHourWindowStart < FIVE_HOURS_MS;
   all[providerId] = {
     date: today,
     requests: prev.requests + 1,
     tokens: prev.tokens + Math.max(1, tokensUsed),
+    fiveHourWindowStart: windowValid ? prev.fiveHourWindowStart : now,
+    fiveHourRequests: (windowValid ? prev.fiveHourRequests || 0 : 0) + 1,
   };
   writeJson(KEYS.QUOTA_USAGE, all);
+}
+
+export function formatProviderQuotaBadge(usage?: ProviderDailyUsage): string {
+  if (!usage) return '5h: 0 · 24h: 0 req';
+  const fiveH = usage.fiveHourRequests ?? usage.requests;
+  return `5h: ${fiveH} · 24h: ${usage.requests} req`;
 }
 
 export interface WorkspaceBackupFile {
@@ -374,6 +414,8 @@ export interface WorkspaceBackupFile {
   includesSecrets: boolean;
   workspaces: WorkspaceProject[];
   snippets: PromptSnippet[];
+  mcpToolsEnabled?: McpToolId[];
+  customPlugins?: CustomToolPlugin[];
   settings?: Partial<AppSettings>;
 }
 
@@ -382,6 +424,8 @@ export function buildWorkspaceBackupPayload(params: {
   snippets: PromptSnippet[];
   settings: AppSettings;
   includeSecrets: boolean;
+  mcpToolsEnabled?: McpToolId[];
+  customPlugins?: CustomToolPlugin[];
 }): string {
   const sanitizedWorkspaces = params.workspaces.map((ws) => ({
     ...ws,
@@ -395,6 +439,8 @@ export function buildWorkspaceBackupPayload(params: {
     includesSecrets: params.includeSecrets,
     workspaces: sanitizedWorkspaces,
     snippets: params.snippets,
+    ...(params.mcpToolsEnabled ? { mcpToolsEnabled: params.mcpToolsEnabled } : {}),
+    ...(params.customPlugins ? { customPlugins: params.customPlugins } : {}),
     settings: params.includeSecrets
       ? params.settings
       : {
@@ -403,6 +449,8 @@ export function buildWorkspaceBackupPayload(params: {
           themePreset: params.settings.themePreset,
           customTheme: params.settings.customTheme,
           buildPrefs: params.settings.buildPrefs,
+          agentProfile: params.settings.agentProfile,
+          effortLevel: params.settings.effortLevel,
         },
   };
   return JSON.stringify(payload, null, 2);
@@ -419,6 +467,8 @@ export function parseWorkspaceBackupPayload(jsonText: string): WorkspaceBackupFi
     includesSecrets: Boolean(parsed.includesSecrets),
     workspaces: parsed.workspaces,
     snippets: Array.isArray(parsed.snippets) ? parsed.snippets : DEFAULT_PROMPT_SNIPPETS,
+    mcpToolsEnabled: Array.isArray(parsed.mcpToolsEnabled) ? parsed.mcpToolsEnabled : undefined,
+    customPlugins: Array.isArray(parsed.customPlugins) ? parsed.customPlugins : undefined,
     settings: parsed.settings,
   };
 }

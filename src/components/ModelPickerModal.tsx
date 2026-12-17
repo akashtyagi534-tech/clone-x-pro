@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, Search, ShieldCheck, Sparkles, X, Zap } from 'lucide-react';
 import { HF_HUB_CURATED_MODELS, OPENROUTER_FREE_POOL } from '../lib/aiClient';
 import { isProviderConnected } from '../lib/catalog';
-import type { CatalogModel, CatalogProvider, ProviderConfig } from '../types/ai';
+import { formatProviderQuotaBadge, loadAllProviderUsage } from '../lib/storage';
+import type { CatalogModel, CatalogProvider, ProviderConfig, ProviderDailyUsage } from '../types/ai';
 
 interface ModelPickerModalProps {
   open: boolean;
   providers: CatalogProvider[];
   configs: Record<string, ProviderConfig>;
+  usageByProvider?: Record<string, ProviderDailyUsage>;
   activeProviderId: string;
   activeModelId: string;
   initialTab?: ModelChip;
@@ -17,6 +19,16 @@ interface ModelPickerModalProps {
 }
 
 export type ModelChip = 'free' | 'hf-hub' | 'connected' | 'all';
+
+const FLAGSHIP_HUB_IDS = new Set([
+  'pollinations',
+  'huggingface',
+  'openrouter',
+  'google',
+  'groq',
+  'mistral',
+  'nvidia',
+]);
 
 interface FlattenedModel {
   provider: CatalogProvider;
@@ -28,6 +40,7 @@ export function ModelPickerModal({
   open,
   providers,
   configs,
+  usageByProvider,
   activeProviderId,
   activeModelId,
   initialTab = 'free',
@@ -38,6 +51,11 @@ export function ModelPickerModal({
   const [chip, setChip] = useState<ModelChip>(initialTab);
   const [query, setQuery] = useState('');
   const [hfSuffix, setHfSuffix] = useState<':fastest' | ':cheapest'>(':fastest');
+
+  const resolvedUsage = useMemo(
+    () => usageByProvider ?? loadAllProviderUsage(),
+    [usageByProvider, open]
+  );
 
   useEffect(() => {
     if (open) setChip(initialTab);
@@ -97,8 +115,10 @@ export function ModelPickerModal({
         ),
       ];
 
+      let addedForProvider = 0;
+      const perProviderCap = q ? 80 : 8;
       for (const m of models) {
-        if (chip === 'free' && !m.free && !p.freeTier) continue;
+        if (chip === 'free' && !m.free && !p.authModes.includes('keyless')) continue;
         if (
           q &&
           !m.id.toLowerCase().includes(q) &&
@@ -108,7 +128,9 @@ export function ModelPickerModal({
           continue;
         }
         out.push({ provider: p, model: m, connected });
-        if (out.length >= 160) return out;
+        addedForProvider += 1;
+        if (out.length >= 220) return out;
+        if (addedForProvider >= perProviderCap) break;
       }
     }
     return out;
@@ -240,16 +262,23 @@ export function ModelPickerModal({
                 }}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
-                  <div
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 600,
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }}
-                  >
-                    {model.name}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 600,
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {model.name}
+                    </span>
+                    {FLAGSHIP_HUB_IDS.has(provider.id) && (
+                      <span className="cx-badge cx-mono" style={{ fontSize: 9.5, padding: '1px 5px' }}>
+                        HUB
+                      </span>
+                    )}
                   </div>
                   <div
                     style={{
@@ -264,7 +293,14 @@ export function ModelPickerModal({
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexShrink: 0 }}>
+                <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  <span
+                    className="cx-badge cx-mono"
+                    style={{ fontSize: 9.5, color: 'var(--text-muted)' }}
+                    title="Live 5-hour window and 24-hour request count"
+                  >
+                    {formatProviderQuotaBadge(resolvedUsage[provider.id])}
+                  </span>
                   {provider.authModes[0] === 'keyless' ? (
                     <span className="cx-free-glow">
                       <Zap size={10} /> FREE • No Key Needed

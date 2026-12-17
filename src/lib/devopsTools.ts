@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import type { GeneratedFile, SecretEnvVar, TargetStack } from '../types/ai';
+import type { GeneratedFile, SecretEnvVar, TargetStack, WorkspaceProject } from '../types/ai';
 
 export interface DiffLine {
   type: 'same' | 'add' | 'remove';
@@ -426,7 +426,8 @@ export function generateMockSeedFiles(preset: SeedPresetType): GeneratedFile[] {
 
 export function buildSandboxedPreviewHtml(
   files: Record<string, GeneratedFile>,
-  appName = 'Clone X Pro App'
+  appName = 'Clone X Pro App',
+  options?: { enableBrowserAudit?: boolean; enableNetworkInterceptor?: boolean }
 ): string {
   const htmlFile =
     files['www/index.html'] ||
@@ -445,6 +446,48 @@ export function buildSandboxedPreviewHtml(
       };
       window.addEventListener('error', function(ev){ send('error', ev.message + ' (line ' + (ev.lineno||0) + ')'); });
       window.addEventListener('unhandledrejection', function(ev){ send('error', ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason)); });
+      ${
+        options?.enableNetworkInterceptor
+          ? `if (window.fetch) {
+        var origFetch = window.fetch;
+        window.fetch = function(input, init) {
+          var t0 = Date.now();
+          var reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+          var reqMethod = (init && init.method) || 'GET';
+          return origFetch.apply(this, arguments).then(function(res) {
+            try {
+              res.clone().text().then(function(txt) {
+                window.parent.postMessage({
+                  type: 'cx-preview-net',
+                  method: reqMethod,
+                  url: reqUrl,
+                  status: res.status,
+                  latencyMs: Date.now() - t0,
+                  responsePreview: String(txt || '').slice(0, 600)
+                }, '*');
+              }).catch(function(){});
+            } catch(e){}
+            return res;
+          });
+        };
+      }`
+          : ''
+      }
+      ${
+        options?.enableBrowserAudit
+          ? `window.addEventListener('DOMContentLoaded', function() {
+        try {
+          var nodes = document.querySelectorAll('*').length;
+          var btns = document.querySelectorAll('button,a').length;
+          var imgs = document.querySelectorAll('img');
+          var brokenImgs = 0;
+          imgs.forEach(function(img){ if (!img.complete || img.naturalWidth === 0) brokenImgs++; });
+          var overflow = document.documentElement.scrollWidth > window.innerWidth + 2;
+          send('info', '[Browser Audit] nodes=' + nodes + ' interactive=' + btns + ' overflow=' + overflow + ' brokenImgs=' + brokenImgs);
+        } catch(e){}
+      });`
+          : ''
+      }
       send('info', 'Preview runtime ready');
     })();
   </script>`;
@@ -614,4 +657,38 @@ export function generateGrowthLaunchKit(params: {
     dataSafetyChecklist,
     whatsappShareUrl,
   };
+}
+
+export async function exportFullWorkspaceBackupZipBlob(
+  backupJsonText: string,
+  workspaces: WorkspaceProject[]
+): Promise<Blob> {
+  const zip = new JSZip();
+  zip.file('clone-x-pro-backup.json', backupJsonText);
+  for (const ws of workspaces) {
+    const safeWsDir = (ws.name || ws.id).replace(/[^a-z0-9-_]+/gi, '_').slice(0, 32) || ws.id;
+    for (const file of Object.values(ws.liveFiles || {})) {
+      const cleanPath = file.path.replace(/^\/+/, '');
+      if (cleanPath && !cleanPath.includes('..')) {
+        zip.file(`workspaces/${safeWsDir}/${cleanPath}`, file.content);
+      }
+    }
+  }
+  return zip.generateAsync({ type: 'blob' });
+}
+
+export async function extractBackupJsonFromFile(file: File | Blob): Promise<string> {
+  const name = 'name' in file ? String(file.name).toLowerCase() : '';
+  if (name.endsWith('.zip')) {
+    const buf = await file.arrayBuffer();
+    const zip = await JSZip.loadAsync(buf);
+    const jsonEntry =
+      zip.file('clone-x-pro-backup.json') ||
+      zip.file(/backup\.json$/i)[0];
+    if (!jsonEntry) {
+      throw new Error('ZIP archive does not contain clone-x-pro-backup.json.');
+    }
+    return jsonEntry.async('text');
+  }
+  return file.text();
 }

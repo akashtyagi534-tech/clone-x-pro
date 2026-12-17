@@ -87,6 +87,23 @@ import {
 } from './lib/jobQueue';
 import { applyThemeToDocument } from './lib/themes';
 import {
+  AGENT_PROFILES,
+  EFFORT_LEVEL_CONFIGS,
+  composeUnifiedAgentSystemPrompt,
+} from './lib/aiTeams';
+import {
+  buildMcpActiveSystemContext,
+  computeCompanionPetState,
+  loadCustomToolPlugins,
+  loadEnabledMcpTools,
+  saveCustomToolPlugins,
+  toggleMcpToolId,
+} from './lib/mcpTools';
+import {
+  convertPrivateEntryToEnvVar,
+  sanitizePromptAgainstPrivateSpace,
+} from './lib/privateSpace';
+import {
   buildTutorSystemPrompt,
   buildVideoTimelinePromptAddon,
   expandBeginnerIdeaToBuildPrompt,
@@ -146,6 +163,8 @@ import {
 } from './lib/voice';
 import type {
   ActivityLogEntry,
+  AgentProfileMode,
+  AiTeamMember,
   AppBlueprint,
   AppSettings,
   CatalogProvider,
@@ -153,10 +172,15 @@ import type {
   ChatThread,
   ComposerMode,
   CustomProviderDefinition,
+  CustomToolPlugin,
   DocumentAttachment,
+  EffortLevel,
   GeneratedFile,
   GitHubConfig,
   ImageAttachment,
+  McpToolId,
+  PrivateSpaceEntry,
+  ProjectNoteItem,
   PromptSnippet,
   ProviderConfig,
   QueuedJob,
@@ -246,6 +270,10 @@ export function App({ initialUiMode }: AppProps) {
   const [snippets, setSnippets] = useState<PromptSnippet[]>(() => loadPromptSnippets());
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(() => loadActivityLogs());
   const [queuedJobs, setQueuedJobs] = useState<QueuedJob[]>(() => loadJobQueue());
+  const [enabledMcpTools, setEnabledMcpTools] = useState<McpToolId[]>(() => loadEnabledMcpTools());
+  const [customPlugins, setCustomPlugins] = useState<CustomToolPlugin[]>(() => loadCustomToolPlugins());
+  const [privateEntries, setPrivateEntries] = useState<PrivateSpaceEntry[]>([]);
+  const [lastCompletedAt, setLastCompletedAt] = useState<number | undefined>(undefined);
   const [otaUpdate, setOtaUpdate] = useState<OtaReleaseInfo | null>(null);
   const [otaDismissed, setOtaDismissed] = useState(false);
 
@@ -523,6 +551,67 @@ export function App({ initialUiMode }: AppProps) {
     [workspaces, activeWorkspaceId]
   );
 
+  const activeTeammate = useMemo(
+    () =>
+      activeWorkspace?.teamMembers?.find((m) => m.id === activeWorkspace.activeTeamMemberId) ||
+      null,
+    [activeWorkspace]
+  );
+
+  const activeProfileMeta = useMemo(
+    () =>
+      AGENT_PROFILES.find((p) => p.id === (settings.agentProfile || 'chat')) ||
+      AGENT_PROFILES[0],
+    [settings.agentProfile]
+  );
+
+  const companionPet = useMemo(
+    () =>
+      enabledMcpTools.includes('ai-companion')
+        ? computeCompanionPetState({
+            isStreaming: Boolean(streamingMsgId),
+            isPipelineRunning: Boolean(
+              streamingMsgId && (composerMode === 'agent-pipeline' || composerMode === 'clone-app')
+            ),
+            hasError: false,
+            cooldownSeconds,
+            lastCompletedAt,
+          })
+        : null,
+    [enabledMcpTools, streamingMsgId, composerMode, cooldownSeconds, lastCompletedAt]
+  );
+
+  const handleUpdateNotes = (nextNotes: ProjectNoteItem[]) => {
+    setWorkspaces((prev) =>
+      prev.map((ws) => (ws.id === activeWorkspaceId ? { ...ws, notes: nextNotes } : ws))
+    );
+  };
+
+  const handleUpdateTeamMembers = (nextMembers: AiTeamMember[]) => {
+    setWorkspaces((prev) =>
+      prev.map((ws) => (ws.id === activeWorkspaceId ? { ...ws, teamMembers: nextMembers } : ws))
+    );
+  };
+
+  const handleSelectActiveTeammate = (memberId: string | null) => {
+    setWorkspaces((prev) =>
+      prev.map((ws) =>
+        ws.id === activeWorkspaceId ? { ...ws, activeTeamMemberId: memberId } : ws
+      )
+    );
+  };
+
+  const handleInjectPrivateToEnv = (entry: PrivateSpaceEntry) => {
+    const envVar = convertPrivateEntryToEnvVar(entry);
+    const currentVars = activeWorkspace?.envVars || [];
+    const nextVars = [
+      ...currentVars.filter((v) => v.key !== envVar.key),
+      envVar,
+    ];
+    handleUpdateEnvVars(nextVars);
+    handleAppendLog('Queue', 'info', `Injected encrypted key "${envVar.key}" into workspace .env Vault.`);
+  };
+
   const handleAppendLog = (
     source: ActivityLogEntry['source'],
     level: ActivityLogEntry['level'],
@@ -559,7 +648,8 @@ export function App({ initialUiMode }: AppProps) {
 
   const handleSaveCheckpoint = (
     label: string,
-    snapshotFiles?: Record<string, GeneratedFile>
+    snapshotFiles?: Record<string, GeneratedFile>,
+    isAuto = false
   ) => {
     const targetFiles = snapshotFiles || liveFiles;
     const count = Object.keys(targetFiles).length;
@@ -569,16 +659,19 @@ export function App({ initialUiMode }: AppProps) {
       label,
       createdAt: Date.now(),
       fileCount: count,
+      auto: isAuto,
       files: { ...targetFiles },
     };
     setWorkspaces((prev) =>
       prev.map((ws) =>
         ws.id === activeWorkspaceId
-          ? { ...ws, checkpoints: [cp, ...(ws.checkpoints || [])].slice(0, 12) }
+          ? { ...ws, checkpoints: [cp, ...(ws.checkpoints || [])].slice(0, 20) }
           : ws
       )
     );
-    handleAppendLog('APK', 'info', `Saved checkpoint: ${label} (${count} files)`);
+    if (!isAuto) {
+      handleAppendLog('APK', 'info', `Saved checkpoint: ${label} (${count} files)`);
+    }
   };
 
   const handleRestoreCheckpoint = (checkpointId: string) => {
@@ -612,6 +705,13 @@ export function App({ initialUiMode }: AppProps) {
       setLiveFiles(first.liveFiles || {});
     }
     if (backup.snippets?.length) setSnippets(backup.snippets);
+    if (backup.mcpToolsEnabled?.length) {
+      setEnabledMcpTools(backup.mcpToolsEnabled);
+    }
+    if (backup.customPlugins?.length) {
+      setCustomPlugins(backup.customPlugins);
+      saveCustomToolPlugins(backup.customPlugins);
+    }
     handleAppendLog('Queue', 'success', `Imported ${backup.workspaces.length} workspace backup.`);
   };
 
@@ -1145,6 +1245,11 @@ export function App({ initialUiMode }: AppProps) {
     abortRef.current = controller;
 
     try {
+      // Auto-checkpoint Live Files before every AI message turn for 1-tap rollback
+      if (!isLocalSelfThemeAction && Object.keys(liveFiles).length > 0) {
+        handleSaveCheckpoint(`Auto (${new Date().toLocaleTimeString()})`, liveFiles, true);
+      }
+
       if (selfIntent.isSelfUpgrade) {
         const targetRepoSlug = resolveSelfUpgradeTargetRepo(githubConfig).slug;
         if (selfIntent.kind === 'set-bg' && attachedImgs.length > 0) {
@@ -1249,9 +1354,10 @@ export function App({ initialUiMode }: AppProps) {
           });
         }
       } else if (modeToRun === 'agent-pipeline' || modeToRun === 'clone-app' || modeToRun === 'fix-code') {
+        const safePipelinePrompt = sanitizePromptAgainstPrivateSpace(trimmed, privateEntries);
         const pipeStarted = Date.now();
         const result = await runElevenAgentPipeline({
-          userPrompt: trimmed,
+          userPrompt: safePipelinePrompt,
           mode: modeToRun,
           targetStack: expandedEasy ? expandedEasy.resolvedStack : settings.targetStack,
           existingFiles: liveFiles,
@@ -1329,6 +1435,32 @@ export function App({ initialUiMode }: AppProps) {
           }
         }
         const isGuideRequest = easyGuideIntent || isHowToQuestion(trimmedInput);
+        const safeMessages = requestMessages.map((m) => ({
+          ...m,
+          content: sanitizePromptAgainstPrivateSpace(m.content, privateEntries),
+        }));
+        const mcpContext = buildMcpActiveSystemContext(
+          enabledMcpTools,
+          customPlugins,
+          activeWorkspace?.notes?.length || 0
+        );
+        const composedSystem = sanitizePromptAgainstPrivateSpace(
+          composeUnifiedAgentSystemPrompt({
+            baseSystemPrompt: isGuideRequest ? buildTutorSystemPrompt() : settings.systemPrompt,
+            agentProfile: settings.agentProfile,
+            effortLevel: settings.effortLevel,
+            thinkingLevel: settings.thinkingLevel,
+            activeTeammate,
+            mcpContext,
+          }),
+          privateEntries
+        );
+        const effortCfg = EFFORT_LEVEL_CONFIGS[settings.effortLevel || 'balanced'];
+        const effectiveSettings: AppSettings = {
+          ...settings,
+          temperature: Number((settings.temperature * effortCfg.temperatureScale).toFixed(2)),
+          maxTokens: Math.max(settings.maxTokens, effortCfg.maxTokensFloor),
+        };
         const routeTarget =
           attachedImgs.length > 0
             ? pickBestVisionProvider({
@@ -1342,11 +1474,11 @@ export function App({ initialUiMode }: AppProps) {
         const result = await executeWithAutoFailover({
           providersById,
           configs,
-          settings,
+          settings: effectiveSettings,
           primaryProviderId: routeTarget.providerId,
           primaryModelId: routeTarget.modelId,
-          messages: requestMessages,
-          systemPromptOverride: isGuideRequest ? buildTutorSystemPrompt() : undefined,
+          messages: safeMessages,
+          systemPromptOverride: composedSystem,
           signal: controller.signal,
           onUpdateConfig: handleUpdateConfig,
           onModelAutoSwitched: handleModelAutoSwitched,
@@ -1359,6 +1491,7 @@ export function App({ initialUiMode }: AppProps) {
             }
           },
         });
+        setLastCompletedAt(Date.now());
 
         const guideSteps = isGuideRequest
           ? parseGuideStepsFromReply(result.content, trimmedInput)
@@ -1544,6 +1677,25 @@ export function App({ initialUiMode }: AppProps) {
     const order: ThinkingLevel[] = ['high', 'normal', 'off'];
     const next = order[(order.indexOf(settings.thinkingLevel) + 1) % order.length];
     setSettings((prev) => ({ ...prev, thinkingLevel: next }));
+  };
+
+  const cycleAgentProfile = () => {
+    const order: AgentProfileMode[] = ['chat', 'coder', 'architect', 'reviewer', 'autonomous'];
+    const cur = settings.agentProfile || 'chat';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    setSettings((prev) => ({ ...prev, agentProfile: next }));
+    if (next === 'autonomous') {
+      setComposerMode('agent-pipeline');
+    } else if (composerMode === 'agent-pipeline') {
+      setComposerMode('chat');
+    }
+  };
+
+  const cycleEffortLevel = () => {
+    const order: EffortLevel[] = ['fast', 'balanced', 'thorough'];
+    const cur = settings.effortLevel || 'balanced';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    setSettings((prev) => ({ ...prev, effortLevel: next }));
   };
 
   const cycleTargetStack = () => {
@@ -2029,11 +2181,57 @@ export function App({ initialUiMode }: AppProps) {
             </button>
             <button
               type="button"
+              className={`cx-chip ${settings.agentProfile && settings.agentProfile !== 'chat' ? 'active' : ''}`}
+              onClick={cycleAgentProfile}
+              title="Switch 5-mode agent profile mid-chat without losing context"
+            >
+              <Cpu size={11} /> Agent: {activeProfileMeta.shortLabel}
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${settings.effortLevel && settings.effortLevel !== 'balanced' ? 'active' : ''}`}
+              onClick={cycleEffortLevel}
+              title="Switch reasoning & token effort mid-chat"
+            >
+              Effort: {EFFORT_LEVEL_CONFIGS[settings.effortLevel || 'balanced'].label}
+            </button>
+            <button
+              type="button"
               className={`cx-chip ${settings.thinkingLevel !== 'off' ? 'active' : ''}`}
               onClick={cycleThinkingLevel}
             >
               Thinking · {settings.thinkingLevel === 'high' ? 'High' : settings.thinkingLevel === 'normal' ? 'Normal' : 'Off'}
             </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setIdeWorkbench({ open: true, tab: 'mcp-tools' })}
+              title="Open 14 Built-in MCP Tool Modules"
+            >
+              <Wrench size={11} /> MCP ({enabledMcpTools.length}/14)
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${activeTeammate ? 'free-active' : ''}`}
+              onClick={() => setIdeWorkbench({ open: true, tab: 'teams' })}
+              title="AI Teams: Manage colleague personas & memory notes"
+            >
+              <Users size={11} /> {activeTeammate ? `${activeTeammate.name} (${activeTeammate.role})` : 'AI Teams'}
+            </button>
+            {companionPet && (
+              <span
+                className={`cx-chip cx-mono ${
+                  companionPet.state === 'building' || companionPet.state === 'thinking'
+                    ? 'active'
+                    : companionPet.state === 'done'
+                      ? 'free-active'
+                      : ''
+                }`}
+                title="AI Companion Status Pet"
+              >
+                {companionPet.emoji} {companionPet.label}
+              </span>
+            )}
             <span className="cx-chip cx-mono">
               Context {threadContextPercent}%
             </span>
@@ -2773,7 +2971,22 @@ export function App({ initialUiMode }: AppProps) {
         snippets={snippets}
         apkDownloadUrl={latestApkUrl}
         railwayLiveUrl={activeWorkspace?.railwayLiveUrl}
+        enabledMcpTools={enabledMcpTools}
+        customPlugins={customPlugins}
+        notes={activeWorkspace?.notes || []}
+        teamMembers={activeWorkspace?.teamMembers || []}
+        activeTeamMemberId={activeWorkspace?.activeTeamMemberId ?? null}
         onClose={() => setIdeWorkbench((prev) => ({ ...prev, open: false }))}
+        onToggleMcpTool={(toolId) => setEnabledMcpTools((prev) => toggleMcpToolId(prev, toolId))}
+        onUpdateCustomPlugins={(next) => {
+          setCustomPlugins(next);
+          saveCustomToolPlugins(next);
+        }}
+        onUpdateNotes={handleUpdateNotes}
+        onUpdateTeamMembers={handleUpdateTeamMembers}
+        onSelectActiveTeammate={handleSelectActiveTeammate}
+        onOpenThemeStudio={() => setThemeModalOpen(true)}
+        onOpenCloneModal={() => setCloneModalOpen(true)}
         onAddFiles={handleAddFiles}
         onSaveCheckpoint={(lbl) => handleSaveCheckpoint(lbl)}
         onRestoreCheckpoint={handleRestoreCheckpoint}
@@ -2876,6 +3089,10 @@ export function App({ initialUiMode }: AppProps) {
         open={settingsOpen}
         settings={settings}
         githubConfig={githubConfig}
+        privateEntries={privateEntries}
+        onUpdatePrivateEntries={setPrivateEntries}
+        onInjectPrivateToEnv={handleInjectPrivateToEnv}
+        onOpenMcpTools={() => setIdeWorkbench({ open: true, tab: 'mcp-tools' })}
         onClose={() => setSettingsOpen(false)}
         onSave={setSettings}
         onSaveGitHub={setGithubConfig}

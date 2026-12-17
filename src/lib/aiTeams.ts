@@ -1,0 +1,179 @@
+import type {
+  AgentProfileMode,
+  AiTeamMember,
+  EffortLevel,
+  ThinkingLevel,
+} from '../types/ai';
+
+export interface AgentProfileMeta {
+  id: AgentProfileMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+  systemAddendum: string;
+}
+
+export const AGENT_PROFILES: AgentProfileMeta[] = [
+  {
+    id: 'chat',
+    label: 'Mentor & Assistant',
+    shortLabel: 'Mentor',
+    description: 'Balanced conversational assistant, guides, and multimodal Q&A.',
+    systemAddendum: '',
+  },
+  {
+    id: 'coder',
+    label: 'Rapid Coder',
+    shortLabel: 'Coder',
+    description: 'Clean, surgical code edits with minimal prose and full TypeScript/Dart types.',
+    systemAddendum:
+      'Active Profile: Rapid Coder. Output clean production code blocks immediately with strong typing and concise edge-case checks.',
+  },
+  {
+    id: 'architect',
+    label: 'System Architect',
+    shortLabel: 'Architect',
+    description: 'Data models, module boundaries, scaling plans, and clean API contracts.',
+    systemAddendum:
+      'Active Profile: System Architect. Focus on folder structure, state boundaries, error recovery, and maintainable interfaces before implementation.',
+  },
+  {
+    id: 'reviewer',
+    label: 'Debugger & Auditor',
+    shortLabel: 'Debugger',
+    description: 'Root-cause bug hunting, security audit, and stacktrace resolution.',
+    systemAddendum:
+      'Active Profile: Debugger & Security Auditor. Inspect failure traces closely, check permissions/XSS/storage limits, and give exact minimal fixes.',
+  },
+  {
+    id: 'autonomous',
+    label: '11-Agent Builder',
+    shortLabel: '11-Agent',
+    description: 'Runs full multi-agent generation pipeline end-to-end with GitHub CI support.',
+    systemAddendum:
+      'Active Profile: 11-Agent Autonomous Builder. Coordinate complete deliverables ready for preview and Android APK builds.',
+  },
+];
+
+export const EFFORT_LEVEL_CONFIGS: Record<
+  EffortLevel,
+  { label: string; temperatureScale: number; maxTokensFloor: number; note: string }
+> = {
+  fast: {
+    label: 'Fast',
+    temperatureScale: 0.7,
+    maxTokensFloor: 2048,
+    note: 'Keep answer concise and direct.',
+  },
+  balanced: {
+    label: 'Balanced',
+    temperatureScale: 1.0,
+    maxTokensFloor: 4096,
+    note: '',
+  },
+  thorough: {
+    label: 'Deep',
+    temperatureScale: 1.0,
+    maxTokensFloor: 8192,
+    note: 'Be thorough: handle edge cases, validation, and complete working implementations.',
+  },
+};
+
+export function createDefaultTeamMembers(now = Date.now()): AiTeamMember[] {
+  return [
+    {
+      id: 'tm_architect',
+      name: 'Aria',
+      role: 'Architect',
+      accentColor: '#38bdf8',
+      instructions:
+        'Design modular files, API schemas, offline-first state stores, and scalable navigation.',
+      memoryNotes: 'Prioritize clean offline storage and Android WebView compatibility.',
+      activeTask: 'Schema & Architecture Review',
+      updatedAt: now,
+    },
+    {
+      id: 'tm_ui',
+      name: 'Nova',
+      role: 'UI Designer',
+      accentColor: '#f472b6',
+      instructions:
+        'Craft mobile-responsive dark obsidian UIs with accessible touch targets and crisp typography.',
+      memoryNotes: 'Follow obsidian #0b0d12 / #12161f surfaces with 1px subtle borders.',
+      activeTask: 'Screen Layout & Design Tokens',
+      updatedAt: now,
+    },
+    {
+      id: 'tm_debugger',
+      name: 'Kael',
+      role: 'Debugger',
+      accentColor: '#10b981',
+      instructions:
+        'Catch null checks, Gradle manifest mismatches, network timeouts, and missing imports.',
+      memoryNotes: 'Never allow localhost failover on Android builds.',
+      activeTask: 'Static & Runtime QA',
+      updatedAt: now,
+    },
+    {
+      id: 'tm_marketer',
+      name: 'Zara',
+      role: 'Marketer',
+      accentColor: '#f59e0b',
+      instructions:
+        'Write high-CTR Play Store ASO descriptions, Reels/Shorts scripts, and clear Hinglish onboarding.',
+      memoryNotes: 'Include WhatsApp share hooks and beginner-friendly micro-copy.',
+      activeTask: 'Launch & Growth Assets',
+      updatedAt: now,
+    },
+  ];
+}
+
+export function composeUnifiedAgentSystemPrompt(params: {
+  baseSystemPrompt: string;
+  agentProfile?: AgentProfileMode;
+  effortLevel?: EffortLevel;
+  thinkingLevel?: ThinkingLevel;
+  activeTeammate?: AiTeamMember | null;
+  mcpContext?: string;
+}): string {
+  const sections: string[] = [params.baseSystemPrompt.trim()];
+
+  const profileMeta = AGENT_PROFILES.find((p) => p.id === (params.agentProfile || 'chat'));
+  if (profileMeta?.systemAddendum) {
+    sections.push(profileMeta.systemAddendum);
+  }
+
+  const effortCfg = EFFORT_LEVEL_CONFIGS[params.effortLevel || 'balanced'];
+  if (effortCfg?.note) {
+    sections.push(`Effort Mode (${effortCfg.label}): ${effortCfg.note}`);
+  }
+
+  if (params.thinkingLevel === 'high') {
+    sections.push('Thinking Depth: High — reason carefully inside <think> before answering.');
+  } else if (params.thinkingLevel === 'off') {
+    sections.push('Thinking Depth: Off — skip verbose preambles and emit output immediately.');
+  }
+
+  if (params.activeTeammate) {
+    sections.push(
+      [
+        `Team Colleague Persona Active: ${params.activeTeammate.name} (${params.activeTeammate.role})`,
+        `Role Instructions: ${params.activeTeammate.instructions}`,
+        params.activeTeammate.memoryNotes
+          ? `Colleague Memory: ${params.activeTeammate.memoryNotes}`
+          : '',
+        params.activeTeammate.activeTask
+          ? `Assigned Task: ${params.activeTeammate.activeTask}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
+  }
+
+  if (params.mcpContext?.trim()) {
+    sections.push(params.mcpContext.trim());
+  }
+
+  return sections.filter(Boolean).join('\n\n');
+}

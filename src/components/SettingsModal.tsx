@@ -1,15 +1,25 @@
 import { useState } from 'react';
-import { Cloud, GitBranch, KeyRound, Palette, Plus, Trash2, Wifi, X } from 'lucide-react';
+import { Cloud, GitBranch, KeyRound, Lock, Palette, Plus, Shield, Trash2, Unlock, Wifi, Wrench, X } from 'lucide-react';
 import { testGitHubConnection } from '../lib/githubClient';
+import {
+  clearPrivateSpaceVault,
+  hasPrivateSpaceVault,
+  savePrivateSpaceEntries,
+  unlockPrivateSpaceEntries,
+} from '../lib/privateSpace';
 import { testRailwayConnection } from '../lib/railwayClient';
 import { SYSTEM_PROMPT_PRESETS } from '../lib/storage';
 import { resolveThemeDisplayName } from '../lib/themes';
-import type { AppSettings, GitHubConfig } from '../types/ai';
+import type { AppSettings, GitHubConfig, PrivateSpaceEntry } from '../types/ai';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
   githubConfig: GitHubConfig;
+  privateEntries?: PrivateSpaceEntry[];
+  onUpdatePrivateEntries?: (next: PrivateSpaceEntry[]) => void;
+  onInjectPrivateToEnv?: (entry: PrivateSpaceEntry) => void;
+  onOpenMcpTools?: () => void;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
   onSaveGitHub: (next: GitHubConfig) => void;
@@ -21,6 +31,10 @@ export function SettingsModal({
   open,
   settings,
   githubConfig,
+  privateEntries = [],
+  onUpdatePrivateEntries,
+  onInjectPrivateToEnv,
+  onOpenMcpTools,
   onClose,
   onSave,
   onSaveGitHub,
@@ -34,6 +48,14 @@ export function SettingsModal({
   const [ghTestMsg, setGhTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [rwTesting, setRwTesting] = useState(false);
   const [rwTestMsg, setRwTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Private Space (Encrypted Vault) UI state
+  const [vaultPass, setVaultPass] = useState('');
+  const [vaultUnlocked, setVaultUnlocked] = useState(false);
+  const [vaultStatus, setVaultStatus] = useState<string | null>(null);
+  const [psKey, setPsKey] = useState('');
+  const [psVal, setPsVal] = useState('');
+  const [psCat, setPsCat] = useState<PrivateSpaceEntry['category']>('api_key');
 
   if (!open) return null;
 
@@ -524,6 +546,22 @@ export function SettingsModal({
               ))}
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                <label className="cx-toggle-row" style={{ marginBottom: 4 }}>
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      Allow Localhost / Ollama Failover
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      Off by default on Android to prevent 127.0.0.1 connection errors. Turn on only if running Termux Ollama locally.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.allowLocalhostFailover)}
+                    onChange={(e) => update({ allowLocalhostFailover: e.target.checked })}
+                  />
+                </label>
+
                 <input
                   className="cx-input"
                   placeholder="Endpoint label (e.g. Termux Ollama)"
@@ -555,6 +593,204 @@ export function SettingsModal({
                 </button>
               </div>
             </div>
+          </div>
+
+          {/* Private Space (Encrypted Vault — Strictly Isolated from AI Prompts) */}
+          <div className="cx-section-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ fontSize: 13.5, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Shield size={14} color="#34d399" /> Private Space (Encrypted Vault)
+              </span>
+              {onOpenMcpTools && (
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ padding: '4px 9px', fontSize: 11.5 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenMcpTools();
+                  }}
+                >
+                  <Wrench size={12} /> 14 MCP Tools
+                </button>
+              )}
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Stored encrypted locally and <strong>strictly isolated</strong> — never sent inside AI agent prompts. Inject into workspace <code>.env</code> manually only when needed.
+            </div>
+
+            {!vaultUnlocked ? (
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="cx-input cx-mono"
+                  type="password"
+                  placeholder={hasPrivateSpaceVault() ? 'Enter vault passphrase to unlock…' : 'Create new vault passphrase…'}
+                  value={vaultPass}
+                  onChange={(e) => setVaultPass(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="cx-primary-btn"
+                  disabled={!vaultPass.trim()}
+                  onClick={() => {
+                    void (async () => {
+                      try {
+                        if (hasPrivateSpaceVault()) {
+                          const unlocked = await unlockPrivateSpaceEntries(vaultPass);
+                          onUpdatePrivateEntries?.(unlocked);
+                          setVaultUnlocked(true);
+                          setVaultStatus(`Unlocked (${unlocked.length} encrypted entries)`);
+                        } else {
+                          await savePrivateSpaceEntries([], vaultPass);
+                          onUpdatePrivateEntries?.([]);
+                          setVaultUnlocked(true);
+                          setVaultStatus('Created new encrypted Private Space vault.');
+                        }
+                      } catch (err) {
+                        setVaultStatus((err as Error).message);
+                      }
+                    })();
+                  }}
+                >
+                  <Unlock size={13} /> {hasPrivateSpaceVault() ? 'Unlock' : 'Create'}
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+                  <span className="cx-badge connected">Vault Unlocked ({privateEntries.length})</span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="cx-copy-btn"
+                      onClick={() => {
+                        setVaultUnlocked(false);
+                        setVaultPass('');
+                        onUpdatePrivateEntries?.([]);
+                        setVaultStatus('Vault locked.');
+                      }}
+                    >
+                      <Lock size={11} /> Lock
+                    </button>
+                    <button
+                      type="button"
+                      className="cx-copy-btn"
+                      style={{ color: '#f87171' }}
+                      onClick={() => {
+                        clearPrivateSpaceVault();
+                        onUpdatePrivateEntries?.([]);
+                        setVaultUnlocked(false);
+                        setVaultStatus('Cleared encrypted vault.');
+                      }}
+                    >
+                      Wipe
+                    </button>
+                  </div>
+                </div>
+
+                {privateEntries.map((entry) => (
+                  <div
+                    key={entry.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      padding: '6px 8px',
+                      borderRadius: 8,
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-subtle)',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div className="cx-mono" style={{ fontWeight: 700 }}>{entry.key}</div>
+                      <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                        {entry.category} · ••••••••
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 5 }}>
+                      {onInjectPrivateToEnv && (
+                        <button
+                          type="button"
+                          className="cx-copy-btn"
+                          onClick={() => {
+                            onInjectPrivateToEnv(entry);
+                            setVaultStatus(`Injected ${entry.key} into workspace .env Vault.`);
+                          }}
+                        >
+                          Inject .env
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="cx-icon-btn"
+                        style={{ width: 26, height: 26, color: '#f87171' }}
+                        onClick={() => {
+                          const next = privateEntries.filter((i) => i.id !== entry.id);
+                          onUpdatePrivateEntries?.(next);
+                          void savePrivateSpaceEntries(next, vaultPass);
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <input
+                    className="cx-input cx-mono"
+                    style={{ flex: 1, minWidth: 110 }}
+                    placeholder="SECRET_NAME"
+                    value={psKey}
+                    onChange={(e) => setPsKey(e.target.value)}
+                  />
+                  <select
+                    className="cx-input"
+                    style={{ width: 110 }}
+                    value={psCat}
+                    onChange={(e) => setPsCat(e.target.value as PrivateSpaceEntry['category'])}
+                  >
+                    <option value="api_key">API Key</option>
+                    <option value="password">Password</option>
+                    <option value="secret_config">Config</option>
+                  </select>
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="cx-input cx-mono"
+                    type="password"
+                    placeholder="Secret Value (encrypted cleanly)"
+                    value={psVal}
+                    onChange={(e) => setPsVal(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="cx-secondary-btn"
+                    disabled={!psKey.trim() || !psVal.trim()}
+                    onClick={() => {
+                      const entry: PrivateSpaceEntry = {
+                        id: `ps_${Date.now()}`,
+                        key: psKey.trim().toUpperCase(),
+                        value: psVal.trim(),
+                        category: psCat,
+                        updatedAt: Date.now(),
+                      };
+                      const next = [...privateEntries, entry];
+                      onUpdatePrivateEntries?.(next);
+                      void savePrivateSpaceEntries(next, vaultPass);
+                      setPsKey('');
+                      setPsVal('');
+                      setVaultStatus(`Encrypted & saved ${entry.key} in Private Space.`);
+                    }}
+                  >
+                    Save
+                  </button>
+                </div>
+              </div>
+            )}
+            {vaultStatus && <div className="cx-badge connected">{vaultStatus}</div>}
           </div>
 
           <button

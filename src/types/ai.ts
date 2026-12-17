@@ -74,6 +74,90 @@ export type TargetStack = 'flutter' | 'capacitor' | 'html5';
 
 export type ThinkingLevel = 'high' | 'normal' | 'off';
 
+export type AgentProfileMode = 'chat' | 'coder' | 'architect' | 'reviewer' | 'autonomous';
+
+export type EffortLevel = 'fast' | 'balanced' | 'thorough';
+
+export type CompanionPetState = 'idle' | 'thinking' | 'building' | 'error' | 'done';
+
+export type McpToolId =
+  | 'browser-automation'
+  | 'terminal-console'
+  | 'android-bridge'
+  | 'notes-todos'
+  | 'theme-studio'
+  | 'jarvis-voice'
+  | 'i18n-manager'
+  | 'network-interceptor'
+  | 'ai-companion'
+  | 'stitch-composer'
+  | 'rea-assistant'
+  | 'plugin-developer'
+  | 'mini-app-developer'
+  | 'custom-plugin-loader';
+
+export interface McpToolDefinition {
+  id: McpToolId;
+  name: string;
+  shortLabel: string;
+  category: 'runtime' | 'productivity' | 'design' | 'extensibility';
+  description: string;
+  defaultEnabled: boolean;
+  promptHint: string;
+}
+
+export interface CustomToolPlugin {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  commandHint: string;
+  entryCode: string;
+  enabled: boolean;
+  createdAt: number;
+}
+
+export interface ProjectNoteItem {
+  id: string;
+  title: string;
+  body: string;
+  isTodo: boolean;
+  done: boolean;
+  updatedAt: number;
+}
+
+export interface AiTeamMember {
+  id: string;
+  name: string;
+  role: string;
+  accentColor: string;
+  instructions: string;
+  memoryNotes: string;
+  activeTask?: string;
+  updatedAt: number;
+}
+
+export interface InterceptedNetworkRequest {
+  id: string;
+  timestamp: number;
+  source: 'api-tester' | 'preview' | 'ai-router';
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  body?: string;
+  status: number;
+  latencyMs: number;
+  responsePreview: string;
+}
+
+export interface PrivateSpaceEntry {
+  id: string;
+  key: string;
+  value: string;
+  category: 'api_key' | 'password' | 'secret_config';
+  updatedAt: number;
+}
+
 export type StepStatus = 'pending' | 'running' | 'passed' | 'retrying' | 'done' | 'error';
 
 export interface TokenUsageStats {
@@ -392,6 +476,7 @@ export interface WorkspaceCheckpoint {
   label: string;
   createdAt: number;
   fileCount: number;
+  auto?: boolean;
   files: Record<string, GeneratedFile>;
 }
 
@@ -407,6 +492,9 @@ export interface WorkspaceProject {
   liveFiles: Record<string, GeneratedFile>;
   checkpoints: WorkspaceCheckpoint[];
   envVars: SecretEnvVar[];
+  notes?: ProjectNoteItem[];
+  teamMembers?: AiTeamMember[];
+  activeTeamMemberId?: string | null;
   buildPrefs: BuildPreferences;
   railwayLiveUrl?: string;
 }
@@ -433,6 +521,8 @@ export interface ProviderDailyUsage {
   date: string;
   requests: number;
   tokens: number;
+  fiveHourWindowStart?: number;
+  fiveHourRequests?: number;
 }
 
 export interface PromptSnippet {
@@ -454,6 +544,9 @@ export interface InstalledAppInfo {
 
 export interface AppSettings {
   uiMode?: UiExperienceMode;
+  agentProfile?: AgentProfileMode;
+  effortLevel?: EffortLevel;
+  allowLocalhostFailover?: boolean;
   systemPrompt: string;
   temperature: number;
   maxTokens: number;

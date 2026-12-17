@@ -1289,11 +1289,12 @@ export function buildAutoFailoverCandidates(params: {
   const seenRoutes = new Set<string>();
 
   const pushUnique = (cand: FailoverCandidate) => {
-    // Never auto-failover to localhost / 127.0.0.1 / local Ollama on mobile or unconfigured fallback tiers unless explicitly selected as primary
+    // Never auto-failover to localhost / 127.0.0.1 / local Ollama unless explicitly selected as primary OR explicitly enabled
     if (
       cand.tier !== 'primary' &&
       isLocalhostOrLocalOllamaEndpoint(cand.provider, cand.config) &&
       (isMobileBuild ||
+        !settings.allowLocalhostFailover ||
         cand.tier === 'keyless_preset' ||
         !cand.provider.api.toLowerCase().startsWith('https://'))
     ) {
