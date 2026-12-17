@@ -1,19 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
+  Clock,
+  Cpu,
+  FileCode2,
+  GitBranch,
   Menu,
   MessageSquarePlus,
   Plug,
   Send,
   Settings,
+  Sparkles,
   Square,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { ChatMessageView } from './components/ChatMessageView';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { LiveFilesDrawer } from './components/LiveFilesDrawer';
 import { ModelPickerModal } from './components/ModelPickerModal';
 import { ProviderDrawer } from './components/ProviderDrawer';
 import { SettingsModal } from './components/SettingsModal';
+import { runElevenAgentPipeline } from './lib/agentPipeline';
 import { sendChatWithRotation } from './lib/aiClient';
 import {
   BOOTSTRAP_PROVIDERS,
@@ -22,14 +30,20 @@ import {
   loadInitialCatalog,
   syncLiveModelsDevCatalog,
 } from './lib/catalog';
+import { RateLimitCooldownError, sanitizeUserFacingError } from './lib/cooldown';
+import { pushLiveFilesToGitHub } from './lib/githubClient';
 import {
   loadActiveSelection,
   loadCustomProviders,
+  loadGitHubConfig,
+  loadLiveFiles,
   loadProviderConfigs,
   loadSettings,
   loadThreads,
   saveActiveSelection,
   saveCustomProviders,
+  saveGitHubConfig,
+  saveLiveFiles,
   saveProviderConfigs,
   saveSettings,
   saveThreads,
@@ -39,34 +53,46 @@ import type {
   CatalogProvider,
   ChatMessage,
   ChatThread,
+  ComposerMode,
   CustomProviderDefinition,
+  GeneratedFile,
+  GitHubConfig,
   ProviderConfig,
 } from './types/ai';
 
-const STARTER_PROMPTS = [
+const STARTER_PROMPTS: Array<{
+  title: string;
+  desc: string;
+  mode: ComposerMode;
+  prompt: string;
+}> = [
   {
-    title: 'Debug Kotlin / Capacitor',
-    desc: 'Inspect an Android WebView bridge issue and propose a coroutine-safe fix.',
+    title: '11-Agent Build: Task Tracker APK',
+    desc: 'Run all 11 autonomous agents from spec → UI → QA → GitHub CI workflow.',
+    mode: 'agent-pipeline',
+    prompt:
+      'Build a dark-themed offline-first Android Task & Pomodoro Tracker app with Capacitor, React, localStorage persistence, and a GitHub Actions APK workflow.',
+  },
+  {
+    title: '11-Agent Build: Expense Manager',
+    desc: 'Full architecture, security audit, and generated Live Files ready to push.',
+    mode: 'agent-pipeline',
+    prompt:
+      'Create a minimalist dark-mode Expense & Budget Splitter mobile app with TypeScript charts, CSV export, and Capacitor Android manifest.',
+  },
+  {
+    title: 'Kotlin / Capacitor SSE Bridge',
+    desc: 'Quick Pro IDE chat answer with syntax-highlighted runnable code.',
+    mode: 'chat',
     prompt:
       'Write a clean Capacitor Android Java plugin pattern using ExecutorService to stream SSE chunks safely to the WebView without blocking the main UI thread.',
   },
   {
-    title: 'Multi-Key Rate Limit Pattern',
-    desc: 'Design an exponential backoff and 429 key-rotation handler in TypeScript.',
-    prompt:
-      'Write a concise TypeScript function that rotates through an array of API keys whenever a provider returns HTTP 429 with Retry-After.',
-  },
-  {
     title: 'Compare Free Coding Models',
-    desc: 'Which free-tier models work best for coding and architecture right now?',
+    desc: 'Compare keyless Pollinations, Gemini Flash, Groq, and OpenRouter :free.',
+    mode: 'chat',
     prompt:
-      'Compare OpenRouter free-tier coding models, Gemini Flash free tier, Groq Llama 3.3 70B, and local Ollama Qwen 2.5 Coder for mobile dev workflows.',
-  },
-  {
-    title: 'Refactor React Hooks',
-    desc: 'Clean up streaming state updates and abort controllers without race conditions.',
-    prompt:
-      'Show best practices for handling AbortController cleanup and streaming token batching in React 19 without stale closures.',
+      'Compare Pollinations keyless, Gemini 2.5 Flash free tier, Groq Llama 3.3 70B, and OpenRouter :free models for mobile coding workflows.',
   },
 ];
 
@@ -80,19 +106,34 @@ export function App() {
     loadProviderConfigs()
   );
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [githubConfig, setGithubConfig] = useState<GitHubConfig>(() => loadGitHubConfig());
+  const [liveFiles, setLiveFiles] = useState<Record<string, GeneratedFile>>(() =>
+    loadLiveFiles()
+  );
   const [threads, setThreads] = useState<ChatThread[]>(() => loadThreads());
   const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
     const existing = loadThreads();
     return existing[0]?.id || null;
   });
   const [selection, setSelection] = useState(() => loadActiveSelection());
+  const [composerMode, setComposerMode] = useState<ComposerMode>('chat');
 
   const [input, setInput] = useState('');
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
+  const [cooldownSeconds, setCooldownSeconds] = useState(0);
+  const [cooldownProviderName, setCooldownProviderName] = useState('');
+  const [pendingCooldownPrompt, setPendingCooldownPrompt] = useState<{
+    prompt: string;
+    mode: ComposerMode;
+  } | null>(null);
+
   const [historyOpen, setHistoryOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [liveFilesOpen, setLiveFilesOpen] = useState(false);
+  const [pushingGitHub, setPushingGitHub] = useState(false);
+  const [pushGitHubStatus, setPushGitHubStatus] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -105,9 +146,33 @@ export function App() {
         setCatalogSource(res.source);
       })
       .catch(() => {
-        // Catalog load error surfaced cleanly if empty
+        // Bootstrapped providers already available
       });
   }, []);
+
+  // Live 1-second cooldown countdown timer
+  useEffect(() => {
+    if (cooldownSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setCooldownSeconds((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [cooldownSeconds]);
+
+  // Auto-send queued prompt when countdown reaches 0s (if enabled)
+  useEffect(() => {
+    if (
+      cooldownSeconds === 0 &&
+      pendingCooldownPrompt &&
+      settings.autoRetryAfterCooldown &&
+      !streamingMsgId
+    ) {
+      const queued = pendingCooldownPrompt;
+      setPendingCooldownPrompt(null);
+      void runPrompt(queued.prompt, queued.mode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cooldownSeconds, pendingCooldownPrompt, settings.autoRetryAfterCooldown, streamingMsgId]);
 
   const allProviders = useMemo(() => {
     const customList = customProviders.map(customDefinitionToProvider);
@@ -122,6 +187,16 @@ export function App() {
 
   const activeProvider = providersById[selection.providerId] || allProviders[0];
   const activeConfig = activeProvider ? configs[activeProvider.id] : undefined;
+  const activeModelMeta = activeProvider?.models.find((m) => m.id === selection.modelId);
+  const activeIsFree = Boolean(
+    activeProvider?.authModes[0] === 'keyless' ||
+      activeProvider?.freeTier ||
+      activeModelMeta?.free ||
+      activeConfig?.authMode === 'keyless'
+  );
+  const activeIsKeyless = Boolean(
+    activeProvider?.authModes[0] === 'keyless' || activeConfig?.authMode === 'keyless'
+  );
   const activeReady =
     (activeProvider ? isProviderConnected(activeProvider, activeConfig) : false) ||
     settings.useFreeBuiltInMode;
@@ -130,6 +205,8 @@ export function App() {
     () => allProviders.filter((p) => isProviderConnected(p, configs[p.id])).length,
     [allProviders, configs]
   );
+
+  const liveFilesCount = useMemo(() => Object.keys(liveFiles).length, [liveFiles]);
 
   const activeThread = useMemo(
     () => threads.find((t) => t.id === activeThreadId) || null,
@@ -147,6 +224,14 @@ export function App() {
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
+
+  useEffect(() => {
+    saveGitHubConfig(githubConfig);
+  }, [githubConfig]);
+
+  useEffect(() => {
+    saveLiveFiles(liveFiles);
+  }, [liveFiles]);
 
   useEffect(() => {
     saveThreads(threads);
@@ -244,9 +329,87 @@ export function App() {
     );
   };
 
-  const runPrompt = async (promptText: string) => {
+  const handlePushLiveFilesToGitHub = async (customCommitMsg?: string) => {
+    if (liveFilesCount === 0) {
+      setLiveFilesOpen(true);
+      return;
+    }
+    if (!githubConfig.token.trim() || !githubConfig.username.trim() || !githubConfig.repo.trim()) {
+      setSettingsOpen(true);
+      return;
+    }
+    setPushingGitHub(true);
+    setPushGitHubStatus('Connecting to GitHub REST API…');
+
+    const now = Date.now();
+    const msgId = `m_gh_${now}`;
+    let targetThreadId = activeThreadId;
+    const statusMsg: ChatMessage = {
+      id: msgId,
+      role: 'assistant',
+      content: `Pushing ${liveFilesCount} generated files to \`${githubConfig.username}/${githubConfig.repo}\` (${githubConfig.branch})…`,
+      createdAt: now,
+      providerName: 'Git & CI/CD Engineer',
+      modelId: 'github-rest-v3',
+    };
+
+    if (!targetThreadId) {
+      targetThreadId = `t_${now}`;
+      setThreads((prev) => [
+        {
+          id: targetThreadId!,
+          title: `Push ${githubConfig.repo}`,
+          createdAt: now,
+          updatedAt: now,
+          messages: [statusMsg],
+        },
+        ...prev,
+      ]);
+      setActiveThreadId(targetThreadId);
+    } else {
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === targetThreadId
+            ? { ...t, updatedAt: now, messages: [...t.messages, statusMsg] }
+            : t
+        )
+      );
+    }
+
+    try {
+      const summary = await pushLiveFilesToGitHub({
+        config: githubConfig,
+        files: liveFiles,
+        commitMessage:
+          customCommitMsg || `feat: push ${liveFilesCount} generated files via Clone X Pro`,
+        onStatus: (s) => setPushGitHubStatus(s),
+      });
+      setPushGitHubStatus(`Pushed commit ${summary.commitSha.slice(0, 8)} to ${summary.branch}`);
+      createOrUpdateThreadMessage(targetThreadId, msgId, {
+        content: `Successfully pushed **${summary.fileCount} files** to \`${summary.owner}/${summary.repo}\` on branch \`${summary.branch}\`. GitHub Actions APK compilation will run automatically if \`.github/workflows/build-apk.yml\` is included.`,
+        githubPush: summary,
+      });
+    } catch (err) {
+      const cleanErr = sanitizeUserFacingError((err as Error).message);
+      setPushGitHubStatus(cleanErr);
+      createOrUpdateThreadMessage(targetThreadId, msgId, {
+        content: '',
+        error: cleanErr,
+      });
+    } finally {
+      setPushingGitHub(false);
+    }
+  };
+
+  const runPrompt = async (promptText: string, overrideMode?: ComposerMode) => {
+    const modeToRun = overrideMode ?? composerMode;
+    if (modeToRun === 'push-github') {
+      await handlePushLiveFilesToGitHub(promptText.trim() || undefined);
+      return;
+    }
+
     const trimmed = promptText.trim();
-    if (!trimmed || streamingMsgId) return;
+    if (!trimmed || streamingMsgId || cooldownSeconds > 0) return;
 
     let targetThreadId = activeThreadId;
     const now = Date.now();
@@ -255,6 +418,7 @@ export function App() {
       role: 'user',
       content: trimmed,
       createdAt: now,
+      mode: modeToRun,
     };
     const assistantMsgId = `m_a_${now + 1}`;
     const placeholderAssistant: ChatMessage = {
@@ -263,9 +427,11 @@ export function App() {
       content: '',
       reasoning: '',
       createdAt: now + 1,
+      mode: modeToRun,
       providerId: selection.providerId,
       providerName: activeProvider?.name || selection.providerId,
       modelId: selection.modelId,
+      isFree: activeIsFree,
     };
 
     let historyForRequest: ChatMessage[] = [];
@@ -274,7 +440,12 @@ export function App() {
       targetThreadId = `t_${now}`;
       const newThread: ChatThread = {
         id: targetThreadId,
-        title: trimmed.slice(0, 48),
+        title:
+          modeToRun === 'agent-pipeline'
+            ? `11-Agent: ${trimmed.slice(0, 36)}`
+            : modeToRun === 'fix-code'
+              ? `Fix: ${trimmed.slice(0, 40)}`
+              : trimmed.slice(0, 48),
         createdAt: now,
         updatedAt: now,
         messages: [userMsg, placeholderAssistant],
@@ -302,48 +473,106 @@ export function App() {
     setInput('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setStreamingMsgId(assistantMsgId);
+    setPendingCooldownPrompt(null);
 
     const controller = new AbortController();
     abortRef.current = controller;
 
     try {
-      const result = await sendChatWithRotation({
-        providersById,
-        configs,
-        settings,
-        primaryProviderId: selection.providerId,
-        primaryModelId: selection.modelId,
-        messages: historyForRequest,
-        signal: controller.signal,
-        onUpdateConfig: handleUpdateConfig,
-        onProgress: (patch) => {
-          createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
-          if (scrollRef.current) {
-            const el = scrollRef.current;
-            const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-            if (nearBottom) el.scrollTop = el.scrollHeight;
-          }
-        },
-      });
+      if (modeToRun === 'agent-pipeline' || modeToRun === 'fix-code') {
+        const pipeStarted = Date.now();
+        const result = await runElevenAgentPipeline({
+          userPrompt: trimmed,
+          mode: modeToRun,
+          existingFiles: liveFiles,
+          providersById,
+          configs,
+          settings,
+          primaryProviderId: selection.providerId,
+          primaryModelId: selection.modelId,
+          signal: controller.signal,
+          onUpdateConfig: handleUpdateConfig,
+          onStepsUpdate: (steps, summaryMd) => {
+            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+              content: summaryMd,
+              agentSteps: steps,
+            });
+          },
+          onFilesProduced: (produced) => {
+            setLiveFiles((prev) => {
+              const next = { ...prev };
+              for (const f of produced) next[f.path] = f;
+              return next;
+            });
+          },
+          onCooldownTick: (sec, pName) => {
+            setCooldownSeconds(sec);
+            setCooldownProviderName(pName);
+          },
+        });
 
-      createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-        content: result.content || '_(Empty response returned)_',
-        reasoning: result.reasoning,
-        providerId: result.providerId,
-        providerName: result.providerName,
-        modelId: result.modelId,
-        keyLabel: result.keyLabel,
-        latencyMs: result.latencyMs,
-        fallbackNotices: result.fallbackNotices,
-      });
+        createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+          content: result.summary,
+          agentSteps: result.steps,
+          generatedFilesCount: result.filesProducedCount,
+          providerId: result.providerId,
+          providerName: result.providerName,
+          modelId: result.modelId,
+          isFree: result.isFree,
+          latencyMs: Date.now() - pipeStarted,
+        });
+      } else {
+        const result = await sendChatWithRotation({
+          providersById,
+          configs,
+          settings,
+          primaryProviderId: selection.providerId,
+          primaryModelId: selection.modelId,
+          messages: historyForRequest,
+          signal: controller.signal,
+          onUpdateConfig: handleUpdateConfig,
+          onProgress: (patch) => {
+            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
+            if (scrollRef.current) {
+              const el = scrollRef.current;
+              const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+              if (nearBottom) el.scrollTop = el.scrollHeight;
+            }
+          },
+        });
+
+        createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+          content: result.content || '_(Empty response returned)_',
+          reasoning: result.reasoning,
+          providerId: result.providerId,
+          providerName: result.providerName,
+          modelId: result.modelId,
+          isFree: result.isFree,
+          keyLabel: result.keyLabel,
+          latencyMs: result.latencyMs,
+          fallbackNotices: result.fallbackNotices,
+        });
+      }
     } catch (err) {
       if ((err as Error).name === 'AbortError') {
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-          fallbackNotices: ['Generation stopped by user'],
+          fallbackNotices: ['Stopped by user'],
+        });
+      } else if (err instanceof RateLimitCooldownError) {
+        setCooldownSeconds(err.cooldownSeconds);
+        setCooldownProviderName(err.providerName);
+        setPendingCooldownPrompt({ prompt: trimmed, mode: modeToRun });
+        createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+          content: '',
+          cooldownInfo: {
+            seconds: err.cooldownSeconds,
+            providerName: err.providerName,
+            pendingPrompt: trimmed,
+          },
         });
       } else {
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-          error: (err as Error).message || 'Unknown error',
+          error: sanitizeUserFacingError((err as Error).message),
         });
       }
     } finally {
@@ -359,31 +588,29 @@ export function App() {
   };
 
   const handleRetryLast = () => {
-    if (!activeThread || streamingMsgId) return;
+    if (!activeThread || streamingMsgId || cooldownSeconds > 0) return;
     const lastUser = [...activeThread.messages].reverse().find((m) => m.role === 'user');
     if (!lastUser) return;
     setThreads((prev) =>
       prev.map((t) =>
-        t.id === activeThread.id
-          ? { ...t, messages: t.messages.slice(0, -2) }
-          : t
+        t.id === activeThread.id ? { ...t, messages: t.messages.slice(0, -2) } : t
       )
     );
-    void runPrompt(lastUser.content);
+    void runPrompt(lastUser.content, lastUser.mode || composerMode);
   };
 
   return (
     <div className="cx-app">
-      {/* Top Bar */}
+      {/* Antigravity Compact Top Workspace Bar */}
       <header className="cx-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           <button
             type="button"
             className="cx-icon-btn"
             onClick={() => setHistoryOpen(true)}
             aria-label="Open chat history"
           >
-            <Menu size={18} />
+            <Menu size={17} />
           </button>
           <button
             type="button"
@@ -392,11 +619,11 @@ export function App() {
             aria-label="New chat"
             title="New Chat"
           >
-            <MessageSquarePlus size={17} />
+            <MessageSquarePlus size={16} />
           </button>
         </div>
 
-        {/* Top Model Switcher Pill */}
+        {/* Project / Model Switcher Pill */}
         <button
           type="button"
           className="cx-model-pill"
@@ -406,57 +633,91 @@ export function App() {
           <span className={`cx-status-dot ${activeReady ? 'ready' : 'missing'}`} />
           <div className="cx-model-pill-text">
             <span className="cx-model-pill-provider">
-              {activeProvider?.name || selection.providerId}
-              {settings.useFreeBuiltInMode &&
-              !(activeProvider ? isProviderConnected(activeProvider, activeConfig) : false)
-                ? ' · Free Endpoint'
-                : ''}
+              <span>{activeProvider?.name || selection.providerId}</span>
+              {activeIsKeyless && (
+                <span style={{ color: '#34d399', fontWeight: 700 }}>• FREE</span>
+              )}
             </span>
-            <span className="cx-model-pill-name">{selection.modelId}</span>
+            <span className="cx-model-pill-name cx-mono">{selection.modelId}</span>
           </div>
-          <ChevronDown size={15} color="#9ca3af" style={{ flexShrink: 0 }} />
+          <ChevronDown size={14} color="#94a3b8" style={{ flexShrink: 0 }} />
         </button>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          {/* Live Files Drawer Button */}
+          <button
+            type="button"
+            className={`cx-icon-btn ${liveFilesCount > 0 ? 'active-cyan' : ''}`}
+            onClick={() => setLiveFilesOpen(true)}
+            title="Live Files & Push to GitHub"
+            style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+          >
+            <FileCode2 size={15} />
+            <span className="cx-mono" style={{ fontSize: 11.5, fontWeight: 700 }}>
+              {liveFilesCount}
+            </span>
+          </button>
+
+          {/* 11-Agent Mode Toggle */}
+          <button
+            type="button"
+            className={`cx-icon-btn ${composerMode === 'agent-pipeline' ? 'active-cyan' : ''}`}
+            onClick={() =>
+              setComposerMode((m) => (m === 'agent-pipeline' ? 'chat' : 'agent-pipeline'))
+            }
+            title="Toggle 11-Agent Autonomous Pipeline"
+          >
+            <Cpu size={16} />
+          </button>
+
+          {/* Connect Provider (344) */}
           <button
             type="button"
             className="cx-icon-btn"
             onClick={() => setProvidersOpen(true)}
             aria-label="Connect a provider"
-            title="Connect a provider (340+)"
+            title="Connect a provider (344)"
             style={{
               width: 'auto',
-              padding: '0 10px',
-              gap: 5,
+              padding: '0 8px',
+              gap: 4,
               borderColor: connectedCount > 0 ? 'rgba(16, 185, 129, 0.35)' : undefined,
             }}
           >
-            <Plug size={15} color={connectedCount > 0 ? '#34d399' : '#9ca3af'} />
-            <span style={{ fontSize: 12, fontWeight: 600, color: '#e5e7eb' }}>
+            <Plug size={14} color={connectedCount > 0 ? '#34d399' : '#94a3b8'} />
+            <span className="cx-mono" style={{ fontSize: 11.5, fontWeight: 600 }}>
               {connectedCount}
             </span>
           </button>
+
           <button
             type="button"
             className="cx-icon-btn"
             onClick={() => setSettingsOpen(true)}
             aria-label="Settings"
           >
-            <Settings size={17} />
+            <Settings size={16} />
           </button>
         </div>
       </header>
 
-      {/* Main Chat Feed */}
+      {/* Main Chat & IDE Canvas */}
       <main className="cx-chat-scroll" ref={scrollRef}>
         {!activeThread || activeThread.messages.length === 0 ? (
           <div className="cx-empty-hero">
             <div className="cx-brand-mark">
-              <svg width="32" height="32" viewBox="0 0 32 32" fill="none">
+              <svg width="30" height="30" viewBox="0 0 32 32" fill="none">
                 <defs>
-                  <linearGradient id="cxLogoGrad" x1="4" y1="4" x2="28" y2="28" gradientUnits="userSpaceOnUse">
+                  <linearGradient
+                    id="cxLogoGrad"
+                    x1="4"
+                    y1="4"
+                    x2="28"
+                    y2="28"
+                    gradientUnits="userSpaceOnUse"
+                  >
                     <stop stopColor="#38BDF8" />
-                    <stop offset="1" stopColor="#818CF8" />
+                    <stop offset="1" stopColor="#10B981" />
                   </linearGradient>
                 </defs>
                 <path
@@ -466,31 +727,46 @@ export function App() {
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
-                <circle cx="16" cy="16" r="2.2" fill="#E0E7FF" />
+                <circle cx="16" cy="16" r="2.2" fill="#E0F2FE" />
               </svg>
             </div>
 
-            <h1 className="cx-hero-title">Clone X Pro</h1>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+              <h1 className="cx-hero-title">Clone X Pro IDE</h1>
+              {activeIsFree && (
+                <span className="cx-free-glow">
+                  <Zap size={11} /> FREE • No Key Needed Active ({selection.modelId})
+                </span>
+              )}
+            </div>
+
             <p className="cx-hero-sub">
-              Multi-AI aggregator & mobile coding studio. Connect any of{' '}
-              <strong>{allProviders.length}</strong> providers with automatic 429 key rotation,
-              free-tier filtering, and streaming markdown.
+              Antigravity-inspired mobile IDE with an <strong>11-Agent Autonomous Pipeline</strong>,{' '}
+              <strong>{allProviders.length}</strong> AI providers, smart key rotation, Live Files,
+              and direct GitHub APK pushes.
             </p>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
               <button
                 type="button"
                 className="cx-primary-btn"
-                onClick={() => setProvidersOpen(true)}
+                onClick={() => setComposerMode('agent-pipeline')}
               >
-                <Plug size={15} /> Connect a Provider ({allProviders.length})
+                <Cpu size={15} /> 11-Agent Build Mode
               </button>
               <button
                 type="button"
                 className="cx-secondary-btn"
-                onClick={() => setModelPickerOpen(true)}
+                onClick={() => setProvidersOpen(true)}
               >
-                <Zap size={15} color="#34d399" /> Free / Ready-to-Use
+                <Plug size={14} color="#34d399" /> Providers ({allProviders.length})
+              </button>
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                onClick={() => setLiveFilesOpen(true)}
+              >
+                <FileCode2 size={14} color="#38bdf8" /> Live Files ({liveFilesCount})
               </button>
             </div>
 
@@ -500,9 +776,19 @@ export function App() {
                   key={item.title}
                   type="button"
                   className="cx-quick-card"
-                  onClick={() => void runPrompt(item.prompt)}
+                  onClick={() => {
+                    setComposerMode(item.mode);
+                    void runPrompt(item.prompt, item.mode);
+                  }}
                 >
-                  <div className="cx-quick-card-title">{item.title}</div>
+                  <div className="cx-quick-card-title">
+                    {item.mode === 'agent-pipeline' ? (
+                      <Cpu size={13} color="#38bdf8" />
+                    ) : (
+                      <Sparkles size={13} color="#34d399" />
+                    )}
+                    <span>{item.title}</span>
+                  </div>
                   <div className="cx-quick-card-desc">{item.desc}</div>
                 </button>
               ))}
@@ -514,16 +800,52 @@ export function App() {
               key={msg.id}
               message={msg}
               isStreaming={msg.id === streamingMsgId}
-              onRetry={msg.error ? handleRetryLast : undefined}
+              activeCooldownSeconds={msg.cooldownInfo ? cooldownSeconds : 0}
+              autoRetryAfterCooldown={settings.autoRetryAfterCooldown}
+              onToggleAutoRetry={(val) =>
+                setSettings((prev) => ({ ...prev, autoRetryAfterCooldown: val }))
+              }
+              onRetry={msg.error || msg.cooldownInfo ? handleRetryLast : undefined}
+              onOpenLiveFiles={() => setLiveFilesOpen(true)}
             />
           ))
         )}
       </main>
 
-      {/* Bottom Prompt Bar */}
+      {/* Bottom Pro IDE Composer */}
       <footer className="cx-composer-shell">
         <div className="cx-composer-inner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {/* Quick Mode Chips */}
+          <div className="cx-mode-row">
+            <button
+              type="button"
+              className={`cx-chip ${composerMode === 'chat' ? 'active' : ''}`}
+              onClick={() => setComposerMode('chat')}
+            >
+              <Sparkles size={11} /> Chat
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${composerMode === 'agent-pipeline' ? 'active' : ''}`}
+              onClick={() => setComposerMode('agent-pipeline')}
+            >
+              <Cpu size={11} /> 11-Agent Build
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${composerMode === 'fix-code' ? 'active' : ''}`}
+              onClick={() => setComposerMode('fix-code')}
+            >
+              <Wrench size={11} /> Fix Code
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${pushingGitHub ? 'active' : ''}`}
+              onClick={() => void handlePushLiveFilesToGitHub()}
+              disabled={pushingGitHub}
+            >
+              <GitBranch size={11} /> Push to GitHub ({liveFilesCount})
+            </button>
             <button
               type="button"
               className={`cx-chip ${settings.useFreeBuiltInMode ? 'free-active' : ''}`}
@@ -537,36 +859,61 @@ export function App() {
               <Zap size={11} />
               {settings.useFreeBuiltInMode ? 'Free Endpoints: ON' : 'Free Endpoints: OFF'}
             </button>
-            <button
-              type="button"
-              className="cx-chip"
-              onClick={() => setSettingsOpen(true)}
-            >
-              System Prompt
-            </button>
-            {!activeReady && (
-              <button
-                type="button"
-                className="cx-chip"
-                style={{ borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' }}
-                onClick={() => setProvidersOpen(true)}
-              >
-                Add key for {activeProvider?.name || selection.providerId} →
-              </button>
-            )}
           </div>
+
+          {/* Live Cooldown Status Strip */}
+          {cooldownSeconds > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                padding: '6px 10px',
+                borderRadius: 9,
+                background: 'rgba(16, 185, 129, 0.08)',
+                border: '1px solid rgba(16, 185, 129, 0.34)',
+                fontSize: 11.5,
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#34d399' }}>
+                <Clock size={13} />
+                Free lane busy ({cooldownProviderName || 'Free'}) — ready in{' '}
+                <strong className="cx-mono">{cooldownSeconds}s</strong>
+              </span>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#cbd5e1', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={settings.autoRetryAfterCooldown}
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      autoRetryAfterCooldown: e.target.checked,
+                    }))
+                  }
+                />
+                <span>Auto-send</span>
+              </label>
+            </div>
+          )}
 
           <div className="cx-composer-box">
             <textarea
               ref={textareaRef}
               className="cx-composer-textarea"
               rows={1}
-              placeholder={`Message ${selection.modelId}...`}
+              placeholder={
+                composerMode === 'agent-pipeline'
+                  ? `Describe an app for the 11-Agent Pipeline (${selection.modelId})...`
+                  : composerMode === 'fix-code'
+                    ? 'Describe the bug to patch in Live Files...'
+                    : `Message ${selection.modelId}...`
+              }
               value={input}
               onChange={(e) => {
                 setInput(e.target.value);
                 e.target.style.height = 'auto';
-                e.target.style.height = `${Math.min(e.target.scrollHeight, 150)}px`;
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -585,6 +932,15 @@ export function App() {
               >
                 <Square size={15} fill="currentColor" />
               </button>
+            ) : cooldownSeconds > 0 ? (
+              <button
+                type="button"
+                className="cx-send-btn cooldown"
+                disabled
+                aria-label="Waiting for free lane cooldown"
+              >
+                <Clock size={13} /> Wait {cooldownSeconds}s...
+              </button>
             ) : (
               <button
                 type="button"
@@ -593,7 +949,7 @@ export function App() {
                 onClick={() => void runPrompt(input)}
                 aria-label="Send message"
               >
-                <Send size={16} />
+                <Send size={15} />
               </button>
             )}
           </div>
@@ -647,11 +1003,32 @@ export function App() {
         onOpenConnect={() => setProvidersOpen(true)}
       />
 
+      <LiveFilesDrawer
+        open={liveFilesOpen}
+        files={liveFiles}
+        githubConfig={githubConfig}
+        pushing={pushingGitHub}
+        pushStatus={pushGitHubStatus}
+        onClose={() => setLiveFilesOpen(false)}
+        onDeleteFile={(path) =>
+          setLiveFiles((prev) => {
+            const next = { ...prev };
+            delete next[path];
+            return next;
+          })
+        }
+        onClearAll={() => setLiveFiles({})}
+        onPushToGitHub={() => void handlePushLiveFilesToGitHub()}
+        onOpenGitHubSettings={() => setSettingsOpen(true)}
+      />
+
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        githubConfig={githubConfig}
         onClose={() => setSettingsOpen(false)}
         onSave={setSettings}
+        onSaveGitHub={setGithubConfig}
         onClearAllThreads={() => {
           setThreads([]);
           setActiveThreadId(null);
@@ -660,4 +1037,5 @@ export function App() {
     </div>
   );
 }
+
 export default App;

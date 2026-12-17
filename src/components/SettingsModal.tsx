@@ -1,30 +1,39 @@
 import { useState } from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { GitBranch, Plus, Trash2, Wifi, X } from 'lucide-react';
+import { testGitHubConnection } from '../lib/githubClient';
 import { SYSTEM_PROMPT_PRESETS } from '../lib/storage';
-import type { AppSettings } from '../types/ai';
+import type { AppSettings, GitHubConfig } from '../types/ai';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
+  githubConfig: GitHubConfig;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
+  onSaveGitHub: (next: GitHubConfig) => void;
   onClearAllThreads: () => void;
 }
 
 export function SettingsModal({
   open,
   settings,
+  githubConfig,
   onClose,
   onSave,
+  onSaveGitHub,
   onClearAllThreads,
 }: SettingsModalProps) {
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('http://127.0.0.1:11434/v1');
   const [newModel, setNewModel] = useState('');
+  const [ghTesting, setGhTesting] = useState(false);
+  const [ghTestMsg, setGhTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   if (!open) return null;
 
   const update = (patch: Partial<AppSettings>) => onSave({ ...settings, ...patch });
+  const updateGh = (patch: Partial<GitHubConfig>) =>
+    onSaveGitHub({ ...githubConfig, ...patch });
 
   const addPreset = () => {
     if (!newName.trim() || !newUrl.trim() || !newModel.trim()) return;
@@ -45,18 +54,107 @@ export function SettingsModal({
     setNewModel('');
   };
 
+  const handleTestGitHub = async () => {
+    setGhTesting(true);
+    setGhTestMsg(null);
+    const res = await testGitHubConnection(githubConfig);
+    setGhTesting(false);
+    setGhTestMsg({ ok: res.ok, text: res.message });
+  };
+
   return (
     <div className="cx-backdrop" onClick={onClose}>
       <div className="cx-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="cx-sheet-handle" />
         <div className="cx-sheet-header">
-          <h2 className="cx-sheet-title">Settings & System Prompt</h2>
-          <button type="button" className="cx-icon-btn" style={{ width: 32, height: 32 }} onClick={onClose}>
+          <h2 className="cx-sheet-title">IDE Settings, GitHub & System Prompt</h2>
+          <button
+            type="button"
+            className="cx-icon-btn"
+            style={{ width: 32, height: 32 }}
+            onClick={onClose}
+          >
             <X size={16} />
           </button>
         </div>
 
-        <div style={{ flex: 1, overflowY: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: 16,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 16,
+          }}
+        >
+          {/* GitHub Push & CI/CD Credentials */}
+          <div
+            style={{
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+              <GitBranch size={15} color="#38bdf8" />
+              <span>GitHub Push & CI/CD Integration</span>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Stored locally on your device only. Used by the <strong>Push to GitHub</strong> action
+              for files created in 11-Agent Build mode.
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <input
+                className="cx-input"
+                placeholder="GitHub Username"
+                value={githubConfig.username}
+                onChange={(e) => updateGh({ username: e.target.value })}
+              />
+              <input
+                className="cx-input"
+                placeholder="Repository Name"
+                value={githubConfig.repo}
+                onChange={(e) => updateGh({ repo: e.target.value })}
+              />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
+              <input
+                className="cx-input"
+                placeholder="Branch (main)"
+                value={githubConfig.branch}
+                onChange={(e) => updateGh({ branch: e.target.value })}
+              />
+              <input
+                className="cx-input"
+                type="password"
+                placeholder="GitHub PAT (repo + workflow scopes)"
+                value={githubConfig.token}
+                onChange={(e) => updateGh({ token: e.target.value })}
+              />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                onClick={handleTestGitHub}
+                disabled={ghTesting}
+              >
+                <Wifi size={13} />
+                {ghTesting ? 'Checking…' : 'Test GitHub Token'}
+              </button>
+              {ghTestMsg && (
+                <span className={`cx-badge ${ghTestMsg.ok ? 'free' : 'danger'}`}>
+                  {ghTestMsg.text}
+                </span>
+              )}
+            </div>
+          </div>
+
           {/* System Prompt Presets */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ fontSize: 13, fontWeight: 600 }}>System Prompt</div>
@@ -74,7 +172,7 @@ export function SettingsModal({
             </div>
             <textarea
               className="cx-input"
-              rows={4}
+              rows={3}
               value={settings.systemPrompt}
               onChange={(e) => update({ systemPrompt: e.target.value })}
               placeholder="Custom system instructions..."
@@ -103,7 +201,9 @@ export function SettingsModal({
                 max={65536}
                 step={256}
                 value={settings.maxTokens}
-                onChange={(e) => update({ maxTokens: Math.max(256, Number(e.target.value) || 4096) })}
+                onChange={(e) =>
+                  update({ maxTokens: Math.max(256, Number(e.target.value) || 4096) })
+                }
               />
             </label>
           </div>
@@ -120,11 +220,21 @@ export function SettingsModal({
               gap: 12,
             }}
           >
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, cursor: 'pointer' }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                cursor: 'pointer',
+              }}
+            >
               <div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Use without an account / Free Built-in Endpoints</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  Use without an account / Free Built-in Endpoints
+                </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  Include user-configured keyless endpoints in request routing
+                  Routes requests safely through free keyless & local endpoints
                 </div>
               </div>
               <input
@@ -134,11 +244,21 @@ export function SettingsModal({
               />
             </label>
 
-            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, cursor: 'pointer' }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                cursor: 'pointer',
+              }}
+            >
               <div>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Auto-Fallback Across Connected Providers</div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  Auto-Fallback Across Connected Providers
+                </div>
                 <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  Automatically switch provider if all keys hit 429 rate limits
+                  Automatically switch provider if all keys enter cooldown
                 </div>
               </div>
               <input
@@ -148,8 +268,42 @@ export function SettingsModal({
               />
             </label>
 
-            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600 }}>Configured Keyless / Free Endpoints</div>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                cursor: 'pointer',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>
+                  Auto-Send After Cooldown Countdown
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Automatically resend queued prompt when free countdown reaches 0s
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.autoRetryAfterCooldown}
+                onChange={(e) => update({ autoRetryAfterCooldown: e.target.checked })}
+              />
+            </label>
+
+            <div
+              style={{
+                borderTop: '1px solid var(--border-subtle)',
+                paddingTop: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                Configured Keyless / Free Endpoints
+              </div>
               {settings.freeEndpointPresets.map((ep) => (
                 <div
                   key={ep.id}
@@ -176,7 +330,10 @@ export function SettingsModal({
                   />
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 12.5, fontWeight: 600 }}>{ep.name}</div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}>
+                    <div
+                      className="cx-mono"
+                      style={{ fontSize: 11, color: 'var(--text-muted)', wordBreak: 'break-all' }}
+                    >
                       {ep.baseUrl} · {ep.modelId}
                     </div>
                   </div>
@@ -186,7 +343,9 @@ export function SettingsModal({
                     style={{ width: 28, height: 28, color: '#f87171' }}
                     onClick={() =>
                       update({
-                        freeEndpointPresets: settings.freeEndpointPresets.filter((item) => item.id !== ep.id),
+                        freeEndpointPresets: settings.freeEndpointPresets.filter(
+                          (item) => item.id !== ep.id
+                        ),
                       })
                     }
                   >

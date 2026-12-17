@@ -1,20 +1,60 @@
 import { useState, type MouseEvent } from 'react';
-import { ChevronDown, ChevronRight, Copy, Check, RefreshCw, AlertTriangle } from 'lucide-react';
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  ExternalLink,
+  FileCode2,
+  GitCommit,
+  RefreshCw,
+  Terminal,
+  Zap,
+} from 'lucide-react';
 import { renderMarkdownHtml } from '../lib/markdown';
-import type { ChatMessage } from '../types/ai';
+import type { AgentStepRecord, ChatMessage } from '../types/ai';
 
 interface ChatMessageViewProps {
   message: ChatMessage;
   isStreaming?: boolean;
+  activeCooldownSeconds?: number;
+  autoRetryAfterCooldown?: boolean;
+  onToggleAutoRetry?: (val: boolean) => void;
   onRetry?: () => void;
+  onOpenLiveFiles?: () => void;
+}
+
+function StepStatusPill({ step }: { step: AgentStepRecord }) {
+  const label =
+    step.status === 'retrying' && step.cooldownRemainingSec
+      ? `Retrying ${step.cooldownRemainingSec}s`
+      : step.status === 'passed'
+        ? 'Passed'
+        : step.status === 'running'
+          ? 'Running'
+          : step.status === 'done'
+            ? 'Done'
+            : step.status === 'error'
+              ? 'Error'
+              : 'Queued';
+
+  return <span className={`cx-pill ${step.status}`}>{label}</span>;
 }
 
 export function ChatMessageView({
   message,
   isStreaming = false,
+  activeCooldownSeconds = 0,
+  autoRetryAfterCooldown = false,
+  onToggleAutoRetry,
   onRetry,
+  onOpenLiveFiles,
 }: ChatMessageViewProps) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
+  const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
   const [copiedMsg, setCopiedMsg] = useState(false);
 
   if (message.role === 'user') {
@@ -53,20 +93,48 @@ export function ChatMessageView({
   };
 
   const html = renderMarkdownHtml(message.content);
+  const liveSeconds =
+    activeCooldownSeconds > 0
+      ? activeCooldownSeconds
+      : message.cooldownInfo?.seconds || 0;
 
   return (
     <div className="cx-msg-row assistant">
       <div className="cx-assistant-wrap" onClick={handleContainerClick}>
+        {/* Header Metadata */}
         <div className="cx-assistant-meta">
-          <span style={{ fontWeight: 600, color: '#e5e7eb' }}>
+          <span style={{ fontWeight: 700, color: '#f8fafc' }}>
             {message.providerName || 'Clone X Pro'}
           </span>
-          {message.modelId && <span className="cx-badge">{message.modelId}</span>}
-          {message.keyLabel && <span className="cx-badge">{message.keyLabel}</span>}
+          {message.isFree && (
+            <span className="cx-free-glow">
+              <Zap size={10} /> FREE • No Key Needed
+            </span>
+          )}
+          {message.modelId && <span className="cx-badge cx-mono">{message.modelId}</span>}
+          {message.keyLabel && !message.isFree && (
+            <span className="cx-badge">{message.keyLabel}</span>
+          )}
           {message.latencyMs !== undefined && (
-            <span className="cx-badge">{(message.latencyMs / 1000).toFixed(1)}s</span>
+            <span className="cx-badge cx-mono">{(message.latencyMs / 1000).toFixed(1)}s</span>
           )}
           <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
+            {message.generatedFilesCount && message.generatedFilesCount > 0 && onOpenLiveFiles && (
+              <button
+                type="button"
+                className="cx-copy-btn"
+                onClick={onOpenLiveFiles}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  borderColor: 'rgba(56, 189, 248, 0.45)',
+                  color: '#7dd3fc',
+                }}
+              >
+                <FileCode2 size={12} /> {message.generatedFilesCount} Files
+              </button>
+            )}
             {message.content && !isStreaming && (
               <button
                 type="button"
@@ -82,6 +150,7 @@ export function ChatMessageView({
           </div>
         </div>
 
+        {/* Fallback / Rotation Notices */}
         {message.fallbackNotices && message.fallbackNotices.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
             {message.fallbackNotices.map((notice, idx) => (
@@ -93,23 +162,220 @@ export function ChatMessageView({
           </div>
         )}
 
+        {/* Antigravity Thought Process Card */}
         {message.reasoning && (
-          <div className="cx-reasoning-box">
+          <div className="cx-ide-card">
             <button
               type="button"
-              className="cx-reasoning-toggle"
+              className="cx-ide-card-header"
               onClick={() => setThinkingOpen((o) => !o)}
             >
-              <span>
-                {isStreaming && !message.content ? 'Reasoning…' : 'Reasoning trace'}
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Brain size={13} color="#38bdf8" />
+                <span>{isStreaming && !message.content ? 'Thought Process (Live)…' : 'Thought Process'}</span>
               </span>
-              {thinkingOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span className={`cx-pill ${isStreaming && !message.content ? 'running' : 'done'}`}>
+                  {isStreaming && !message.content ? 'Running' : 'Done'}
+                </span>
+                {thinkingOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </div>
             </button>
-            {thinkingOpen && <div className="cx-reasoning-body">{message.reasoning}</div>}
+            {thinkingOpen && <div className="cx-ide-card-body">{message.reasoning}</div>}
           </div>
         )}
 
-        {message.error ? (
+        {/* 11-Agent Action / Step Log Cards */}
+        {message.agentSteps && message.agentSteps.length > 0 && (
+          <div className="cx-ide-card" style={{ padding: 8 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 8,
+                padding: '2px 2px',
+                fontSize: 11.5,
+                fontWeight: 600,
+                color: '#cbd5e1',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Terminal size={13} color="#38bdf8" /> Action / Step Log
+              </span>
+              <span className="cx-mono" style={{ fontSize: 11, color: '#34d399' }}>
+                {message.agentSteps.filter((s) => s.status === 'done' || s.status === 'passed').length}/
+                {message.agentSteps.length} complete
+              </span>
+            </div>
+
+            <div className="cx-step-list" style={{ marginBottom: 0 }}>
+              {message.agentSteps.map((step) => {
+                const isOpen = Boolean(expandedSteps[step.id]);
+                return (
+                  <div key={step.id} className="cx-step-item">
+                    <button
+                      type="button"
+                      className="cx-step-row"
+                      onClick={() =>
+                        setExpandedSteps((prev) => ({ ...prev, [step.id]: !prev[step.id] }))
+                      }
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span className="cx-mono" style={{ fontSize: 11, color: '#38bdf8' }}>
+                            #{step.id}
+                          </span>
+                          <span style={{ fontSize: 12.5, fontWeight: 600, color: '#f8fafc' }}>
+                            {step.name}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: 'var(--text-secondary)',
+                            marginTop: 2,
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                          }}
+                        >
+                          {step.summary}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <StepStatusPill step={step} />
+                        {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      </div>
+                    </button>
+
+                    {isOpen && (
+                      <div className="cx-ide-card-body">
+                        {step.filesProduced.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+                            {step.filesProduced.map((f) => (
+                              <span key={f} className="cx-badge connected cx-mono">
+                                {f}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div>{step.thought || step.summary}</div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* GitHub Push Summary Card */}
+        {message.githubPush && (
+          <div
+            style={{
+              padding: 11,
+              borderRadius: 10,
+              background: 'rgba(16, 185, 129, 0.08)',
+              border: '1px solid rgba(16, 185, 129, 0.34)',
+              marginBottom: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              fontSize: 12.5,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#34d399' }}>
+              <GitCommit size={15} />
+              <span>
+                Pushed {message.githubPush.fileCount} files to {message.githubPush.owner}/
+                {message.githubPush.repo} ({message.githubPush.branch})
+              </span>
+            </div>
+            <div className="cx-mono" style={{ fontSize: 11.5, color: '#cbd5e1' }}>
+              Commit: {message.githubPush.commitSha.slice(0, 10)}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 2 }}>
+              <a
+                href={message.githubPush.commitUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="cx-badge connected"
+                style={{ textDecoration: 'none' }}
+              >
+                View Commit <ExternalLink size={11} />
+              </a>
+              <a
+                href={message.githubPush.actionsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="cx-badge connected"
+                style={{ textDecoration: 'none' }}
+              >
+                Actions Build <ExternalLink size={11} />
+              </a>
+              {message.githubPush.apkUrl && (
+                <a
+                  href={message.githubPush.apkUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cx-badge free"
+                  style={{ textDecoration: 'none' }}
+                >
+                  Download APK <ExternalLink size={11} />
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Human-Friendly Cooldown Countdown Card (Never raw HTTP 429) */}
+        {message.cooldownInfo ? (
+          <div className="cx-cooldown-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, color: '#34d399', fontSize: 13 }}>
+                <Clock size={15} />
+                <span>
+                  {liveSeconds > 0
+                    ? `Free lane is busy — next message ready in ${liveSeconds}s`
+                    : 'Free lane ready — you can send now!'}
+                </span>
+              </div>
+              <span className="cx-pill retrying cx-mono">
+                {liveSeconds > 0 ? `${liveSeconds}s` : 'Ready'}
+              </span>
+            </div>
+
+            <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              {liveSeconds > 0
+                ? `कृपया ${liveSeconds} सेकंड रुकें — ${message.cooldownInfo.providerName} का फ्री स्लॉट तैयार हो रहा है।`
+                : `${message.cooldownInfo.providerName} is unlocked and ready for your message.`}
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              {onToggleAutoRetry && (
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={autoRetryAfterCooldown}
+                    onChange={(e) => onToggleAutoRetry(e.target.checked)}
+                  />
+                  <span>Auto-send when countdown hits 0s</span>
+                </label>
+              )}
+              {onRetry && liveSeconds === 0 && (
+                <button
+                  type="button"
+                  className="cx-primary-btn"
+                  style={{ padding: '6px 12px', fontSize: 12 }}
+                  onClick={onRetry}
+                >
+                  <RefreshCw size={12} /> Send Now
+                </button>
+              )}
+            </div>
+          </div>
+        ) : message.error ? (
           <div
             style={{
               display: 'flex',
@@ -125,7 +391,7 @@ export function ChatMessageView({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
               <AlertTriangle size={15} />
-              <span>Request Error</span>
+              <span>Notice</span>
             </div>
             <div>{message.error}</div>
             {onRetry && (

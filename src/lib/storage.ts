@@ -2,6 +2,8 @@ import type {
   AppSettings,
   ChatThread,
   CustomProviderDefinition,
+  GeneratedFile,
+  GitHubConfig,
   ProviderConfig,
 } from '../types/ai';
 
@@ -11,6 +13,8 @@ const KEYS = {
   SETTINGS: 'clonex_pro_settings_v1',
   THREADS: 'clonex_pro_threads_v1',
   ACTIVE: 'clonex_pro_active_v1',
+  LIVE_FILES: 'clonex_pro_live_files_v1',
+  GITHUB: 'clonex_pro_github_v1',
 } as const;
 
 export const SYSTEM_PROMPT_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
@@ -51,6 +55,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   maxTokens: 4096,
   useFreeBuiltInMode: true,
   autoFallbackProviders: true,
+  autoRetryAfterCooldown: false,
   freeEndpointPresets: [
     {
       id: 'pollinations-free',
@@ -77,6 +82,13 @@ export const DEFAULT_SETTINGS: AppSettings = {
       enabled: false,
     },
   ],
+};
+
+export const DEFAULT_GITHUB_CONFIG: GitHubConfig = {
+  username: 'akashtyagi534-tech',
+  repo: 'clone-x-pro-generated',
+  branch: 'main',
+  token: '',
 };
 
 function readJson<T>(key: string, fallback: T): T {
@@ -150,4 +162,21 @@ export function loadActiveSelection(): ActiveSelection {
 
 export function saveActiveSelection(sel: ActiveSelection): void {
   writeJson(KEYS.ACTIVE, sel);
+}
+
+export function loadLiveFiles(): Record<string, GeneratedFile> {
+  return readJson<Record<string, GeneratedFile>>(KEYS.LIVE_FILES, {});
+}
+
+export function saveLiveFiles(files: Record<string, GeneratedFile>): void {
+  writeJson(KEYS.LIVE_FILES, files);
+}
+
+export function loadGitHubConfig(): GitHubConfig {
+  const stored = readJson<Partial<GitHubConfig>>(KEYS.GITHUB, {});
+  return { ...DEFAULT_GITHUB_CONFIG, ...stored };
+}
+
+export function saveGitHubConfig(cfg: GitHubConfig): void {
+  writeJson(KEYS.GITHUB, cfg);
 }

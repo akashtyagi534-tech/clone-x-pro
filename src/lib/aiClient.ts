@@ -1,6 +1,12 @@
 import { Capacitor, CapacitorHttp, registerPlugin } from '@capacitor/core';
 import { resolveProviderBaseUrl } from './catalog';
 import {
+  RateLimitCooldownError,
+  isRateLimitLikeMessage,
+  resolveFreeCooldownMs,
+  sanitizeUserFacingError,
+} from './cooldown';
+import {
   applyKeyRateLimit,
   applyKeySuccess,
   parseRetryAfterMs,
@@ -603,6 +609,7 @@ export interface SendChatParams {
   primaryProviderId: string;
   primaryModelId: string;
   messages: ChatMessage[];
+  systemPromptOverride?: string;
   signal: AbortSignal;
   onUpdateConfig: (providerId: string, updater: (prev: ProviderConfig) => ProviderConfig) => void;
   onProgress: (patch: {
@@ -611,17 +618,44 @@ export interface SendChatParams {
     providerId: string;
     providerName: string;
     modelId: string;
+    isFree?: boolean;
     keyLabel?: string;
     fallbackNotices: string[];
   }) => void;
 }
 
-export async function sendChatWithRotation(params: SendChatParams): Promise<{
+let requestQueueTail: Promise<void> = Promise.resolve();
+
+function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
+  const next = requestQueueTail.then(fn, fn);
+  requestQueueTail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+export function sendChatWithRotation(params: SendChatParams): Promise<{
   content: string;
   reasoning: string;
   providerId: string;
   providerName: string;
   modelId: string;
+  isFree: boolean;
+  keyLabel?: string;
+  latencyMs: number;
+  fallbackNotices: string[];
+}> {
+  return runSerialized(() => sendChatWithRotationInternal(params));
+}
+
+async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
+  content: string;
+  reasoning: string;
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  isFree: boolean;
   keyLabel?: string;
   latencyMs: number;
   fallbackNotices: string[];
@@ -633,6 +667,7 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
     primaryProviderId,
     primaryModelId,
     messages,
+    systemPromptOverride,
     signal,
     onUpdateConfig,
     onProgress,
@@ -717,9 +752,19 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
     .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
   let lastError: Error | null = null;
+  let lastRateLimitError: RateLimitCooldownError | null = null;
+  const seenRoutes = new Set<string>();
 
   for (const target of candidates) {
     const { provider, config, modelId } = target;
+    const routeKey = `${provider.api}::${modelId}`;
+    if (seenRoutes.has(routeKey)) continue;
+    seenRoutes.add(routeKey);
+
+    const isFree =
+      Boolean(provider.freeTier) ||
+      Boolean(provider.models.find((m) => m.id === modelId)?.free) ||
+      config?.authMode === 'keyless';
     const isKeyless =
       Boolean(target.directKey === '' && config?.allowKeyless) ||
       config?.authMode === 'keyless' ||
@@ -729,16 +774,22 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
 
     if (usesOAuth || isKeyless || target.directKey) {
       const token = target.directKey || (usesOAuth ? config?.oauthToken?.trim() : undefined);
-      const label = usesOAuth ? 'OAuth Sign-In' : isKeyless ? 'Keyless Endpoint' : 'Preset Key';
+      const label = usesOAuth
+        ? 'OAuth Sign-In'
+        : isKeyless
+          ? 'FREE • No Key Needed'
+          : 'Preset Key';
       try {
         const result = await streamSingleAttempt({
           provider,
           config,
           modelId,
           chatHistory,
+          systemPrompt: systemPromptOverride ?? settings.systemPrompt,
           settings,
           authToken: token,
           keyLabel: label,
+          isFree,
           notices,
           signal,
           onProgress,
@@ -748,6 +799,7 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
           providerId: provider.id,
           providerName: provider.name,
           modelId,
+          isFree,
           keyLabel: label,
           latencyMs: Date.now() - startedAt,
           fallbackNotices: notices,
@@ -755,7 +807,18 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
       } catch (err) {
         if ((err as Error).name === 'AbortError') throw err;
         lastError = err as Error;
-        notices.push(`${provider.name} failed (${lastError.message}); checking next fallback…`);
+        if (
+          (err instanceof HttpStatusError && err.status === 429) ||
+          isRateLimitLikeMessage(lastError.message)
+        ) {
+          const retryMs = resolveFreeCooldownMs(
+            err instanceof HttpStatusError ? err.retryAfter : null
+          );
+          lastRateLimitError = new RateLimitCooldownError(provider.name, retryMs);
+          notices.push(`${provider.name} free lane is busy → checking next route…`);
+        } else {
+          notices.push(`${provider.name} unavailable → checking next fallback…`);
+        }
         continue;
       }
     }
@@ -763,7 +826,7 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
     const enabledKeys = (config?.keys || []).filter((k) => k.enabled && k.key.trim());
     if (enabledKeys.length === 0) {
       lastError = new Error(
-        `No API key configured for ${provider.name}. Open "Connect a provider" or enable Free Built-in Endpoints.`
+        `No API key configured for ${provider.name}. Open "Connect a provider" or enable Free Endpoints.`
       );
       continue;
     }
@@ -791,9 +854,11 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
           config: currentConfig,
           modelId,
           chatHistory,
+          systemPrompt: systemPromptOverride ?? settings.systemPrompt,
           settings,
           authToken: keyEntry.key.trim(),
           keyLabel: keyEntry.label || `Key #${triedKeyIds.size}`,
+          isFree,
           notices,
           signal,
           onProgress,
@@ -809,6 +874,7 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
           providerId: provider.id,
           providerName: provider.name,
           modelId,
+          isFree,
           keyLabel: keyEntry.label,
           latencyMs: Date.now() - startedAt,
           fallbackNotices: notices,
@@ -817,43 +883,59 @@ export async function sendChatWithRotation(params: SendChatParams): Promise<{
         if ((err as Error).name === 'AbortError') throw err;
         lastError = err as Error;
 
-        if (err instanceof HttpStatusError && shouldRotateOrFallbackStatus(err.status)) {
-          const cooldownMs = parseRetryAfterMs(err.retryAfter);
+        if (
+          (err instanceof HttpStatusError && shouldRotateOrFallbackStatus(err.status)) ||
+          isRateLimitLikeMessage(lastError.message)
+        ) {
+          const retryHeader = err instanceof HttpStatusError ? err.retryAfter : null;
+          const cooldownMs = parseRetryAfterMs(retryHeader);
+          const cleanReason = 'Rate limit cooldown';
           const updatedKeys = applyKeyRateLimit(
             currentConfig.keys,
             keyEntry.id,
-            err.message,
+            cleanReason,
             cooldownMs
           );
           currentConfig = { ...currentConfig, keys: updatedKeys };
           onUpdateConfig(provider.id, (prev) => ({
             ...prev,
-            keys: applyKeyRateLimit(prev.keys, keyEntry.id, err.message, cooldownMs),
+            keys: applyKeyRateLimit(prev.keys, keyEntry.id, cleanReason, cooldownMs),
           }));
 
+          lastRateLimitError = new RateLimitCooldownError(
+            provider.name,
+            resolveFreeCooldownMs(retryHeader)
+          );
           notices.push(
-            `${provider.name} [${keyEntry.label}] hit HTTP ${err.status} → rotating key…`
+            `${provider.name} [${keyEntry.label}] is cooling down → rotating to next key…`
           );
           continue;
         }
 
-        // Non-rate-limit error (e.g. 401 invalid key) — still try next configured key if available
         onUpdateConfig(provider.id, (prev) => ({
           ...prev,
           keys: prev.keys.map((k) =>
-            k.id === keyEntry.id ? { ...k, lastError: (err as Error).message } : k
+            k.id === keyEntry.id
+              ? { ...k, lastError: sanitizeUserFacingError((err as Error).message) }
+              : k
           ),
         }));
-        notices.push(`${provider.name} [${keyEntry.label}] error → trying next key…`);
+        notices.push(`${provider.name} [${keyEntry.label}] unavailable → trying next key…`);
       }
     }
 
     if (candidates.length > 1) {
-      notices.push(`${provider.name} exhausted → switching to next configured provider…`);
+      notices.push(`${provider.name} busy → switching to next configured provider…`);
     }
   }
 
-  throw lastError || new Error('No ready AI provider or API key configured.');
+  if (lastRateLimitError) {
+    throw lastRateLimitError;
+  }
+  if (lastError) {
+    throw new Error(sanitizeUserFacingError(lastError.message));
+  }
+  throw new Error('No ready AI provider or API key configured.');
 }
 
 async function streamSingleAttempt(params: {
@@ -861,9 +943,11 @@ async function streamSingleAttempt(params: {
   config?: ProviderConfig;
   modelId: string;
   chatHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
+  systemPrompt: string;
   settings: AppSettings;
   authToken?: string;
   keyLabel?: string;
+  isFree?: boolean;
   notices: string[];
   signal: AbortSignal;
   onProgress: SendChatParams['onProgress'];
@@ -873,9 +957,11 @@ async function streamSingleAttempt(params: {
     config,
     modelId,
     chatHistory,
+    systemPrompt,
     settings,
     authToken,
     keyLabel,
+    isFree,
     notices,
     signal,
     onProgress,
@@ -886,7 +972,7 @@ async function streamSingleAttempt(params: {
     config,
     modelId,
     messages: chatHistory,
-    systemPrompt: settings.systemPrompt,
+    systemPrompt,
     temperature: settings.temperature,
     maxTokens: settings.maxTokens,
     authToken,
@@ -909,6 +995,7 @@ async function streamSingleAttempt(params: {
       providerId: provider.id,
       providerName: provider.name,
       modelId,
+      isFree,
       keyLabel,
       fallbackNotices: [...notices],
     });

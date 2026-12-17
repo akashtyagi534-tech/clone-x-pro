@@ -184,11 +184,15 @@ export function ModelPickerModal({
                 </div>
 
                 <div style={{ display: 'flex', gap: 5, alignItems: 'center', flexShrink: 0 }}>
-                  {(model.free || provider.freeTier) && (
-                    <span className="cx-badge free">free</span>
-                  )}
+                  {provider.authModes[0] === 'keyless' ? (
+                    <span className="cx-free-glow">
+                      <Zap size={10} /> FREE • No Key Needed
+                    </span>
+                  ) : (model.free || provider.freeTier) ? (
+                    <span className="cx-badge free">FREE</span>
+                  ) : null}
                   {connected && <span className="cx-badge connected">ready</span>}
-                  {active && <Check size={15} color="#7c8cff" />}
+                  {active && <Check size={15} color="#38bdf8" />}
                 </div>
               </button>
             );

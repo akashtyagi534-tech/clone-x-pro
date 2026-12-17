@@ -1342,7 +1342,13 @@ export function ProviderDrawer({
                     </div>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-                      {p.freeTier && <span className="cx-badge free">free</span>}
+                      {p.authModes[0] === 'keyless' ? (
+                        <span className="cx-free-glow">
+                          <Zap size={10} /> FREE • No Key
+                        </span>
+                      ) : p.freeTier ? (
+                        <span className="cx-badge free">FREE</span>
+                      ) : null}
                       {connected && (
                         <span className="cx-badge connected">
                           {enabledKeysCount > 1 ? `${enabledKeysCount} keys` : 'connected'}

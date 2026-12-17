@@ -17,6 +17,8 @@ import {
   selectNextApiKey,
 } from '../src/lib/keyRotation';
 import { buildRequestSpec, parseSsePayloadLine } from '../src/lib/aiClient';
+import { ELEVEN_AGENT_DEFINITIONS, extractGeneratedFiles } from '../src/lib/agentPipeline';
+import { RateLimitCooldownError, sanitizeUserFacingError } from '../src/lib/cooldown';
 import { splitThinkingBlocks } from '../src/lib/markdown';
 import { DEFAULT_PROVIDER_CONFIGS, DEFAULT_SETTINGS } from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
@@ -254,9 +256,46 @@ describe('Protocol Builders, SSE Parsing & Thinking Extraction', () => {
 });
 
 describe('Initial App Render Smoke Test', () => {
-  it('renders App safely without localStorage or fetched catalog', () => {
+  it('renders Antigravity IDE App safely without localStorage or fetched catalog', () => {
     const html = renderToString(createElement(App));
     expect(html).toContain('Clone X Pro');
     expect(html).toContain('openai-fast');
+    expect(html).toContain('11-Agent Build');
+    expect(html).toContain('Push to GitHub');
+    expect(html).toContain('FREE • No Key Needed');
+  });
+});
+
+describe('11-Agent Pipeline & Cooldown UX Helpers', () => {
+  it('defines all 11 sequential specialist agents cleanly', () => {
+    expect(ELEVEN_AGENT_DEFINITIONS.length).toBe(11);
+    expect(ELEVEN_AGENT_DEFINITIONS[0].name).toBe('Product Planner');
+    expect(ELEVEN_AGENT_DEFINITIONS[10].name).toBe('Release Reporter');
+  });
+
+  it('extracts <<<FILE>>> blocks and rejects path traversal', () => {
+    const sample = [
+      '<<<FILE path="src/App.tsx">>>',
+      'export const App = () => null;',
+      '<<<END_FILE>>>',
+      '<<<FILE path="../../etc/passwd">>>',
+      'bad',
+      '<<<END_FILE>>>',
+    ].join('\n');
+
+    const files = extractGeneratedFiles(sample, 'Core Frontend Engineer');
+    expect(files.length).toBe(1);
+    expect(files[0].path).toBe('src/App.tsx');
+    expect(files[0].content).toBe('export const App = () => null;');
+  });
+
+  it('sanitizes raw HTTP 429 and JSON errors cleanly', () => {
+    const err = new RateLimitCooldownError('Pollinations', 18_000);
+    expect(err.cooldownSeconds).toBe(18);
+    expect(err.message).not.toContain('429');
+
+    const clean = sanitizeUserFacingError('HTTP 429: {"error":{"message":"Too many requests"}}');
+    expect(clean).not.toContain('HTTP 429');
+    expect(clean).toContain('Free lane');
   });
 });

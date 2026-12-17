@@ -1,14 +1,14 @@
-# Clone X Pro (`com.clonex.pro`)
+# Clone X Pro IDE (`com.clonex.pro`)
 
-Dark-themed multi-AI aggregator & coding assistant Android application built with React, TypeScript, Vite, and Capacitor 9.
+Antigravity-inspired dark-themed multi-AI aggregator & autonomous mobile coding IDE built with React, TypeScript, Vite, and Capacitor 9.
 
 ## Features
 
-- **Connect a Provider (343+ Catalog):** OpenCode-style bottom sheet with live search (`Search 340 providers`), `models.dev` live sync, auth badges (`key`, `sign in`, `key · server login`), and **Custom OpenAI-Compatible Provider** creation.
-- **Free / Ready-to-Use Filter:** Dedicated chip at the top of the provider & model pickers to filter free-tier providers and zero-cost models, plus a **Use without an account / Free Built-in Endpoints** toggle for user-configured local/keyless gateways (Ollama, LM Studio, self-hosted proxies).
-- **Multi-Key Rotation & 429 Fallback:** Store multiple API keys per provider with **Failover** or **Round-Robin** rotation, automatic `429` cooldowns (`Retry-After` parsing), and cross-provider auto-fallback.
-- **Streaming Markdown & Developer UX:** `#0D0D12` / `#14141C` dark UI, collapsible reasoning traces, Highlight.js syntax-highlighted code blocks with one-tap Copy, custom system prompt presets, and local chat history export.
-- **Native Android Streaming (`NativeAiHttpPlugin`):** Eliminates WebView CORS limits while streaming SSE tokens chunk-by-chunk on Android.
+- **Antigravity Pro IDE Theme (`#0b0d12` / `#12161f`):** Crisp 1px `#1e2433` panel borders, electric cyan (`#38bdf8`) & emerald (`#10b981`) accents, monospace code/file-path/agent logs, collapsible **Thought Process** and **Action / Step Log** execution cards.
+- **11-Agent Autonomous Pipeline (`src/lib/agentPipeline.ts`):** Sequential orchestration across Product Planner → System Architect → UI/UX Designer → Core Frontend Engineer → Logic & API Engineer → Android/Capacitor Engineer → Security & Compliance Auditor → QA & Static Analyzer → Auto-Fixer → Git & CI/CD Engineer → Release Reporter.
+- **Live Files Drawer & Direct GitHub Push:** Preview generated files with syntax highlighting, copy/download files, and push commits atomically via GitHub REST API (`src/lib/githubClient.ts`).
+- **344+ Provider Catalog & Multi-Key Rotation:** OpenCode-style searchable directory (`models.dev` live sync + custom OpenAI-compatible endpoints), `key` / `sign in` / `server login` / `keyless` auth modes, and automatic `Failover` / `Round-Robin` key rotation.
+- **Free-Tier Countdown UX:** Glowing **`FREE • No Key Needed`** badges, out-of-the-box keyless Pollinations routing, single-lane queuing, and live ticking cooldown countdowns (`Wait 17s...`) instead of raw HTTP 429 error dumps.
 
 ## Local Development
 
@@ -21,4 +21,4 @@ pnpm run sync:android
 
 ## Automated APK Builds
 
-Every push to `main` triggers [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml), which runs unit tests, builds the Vite bundle, syncs Capacitor Android, compiles and signs `CloneXPro-v1.0.0.apk`, uploads it as a GitHub Actions artifact, and attaches it to the `v1.0.0` GitHub Release.
+Every push to `main` triggers [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml), running Vitest unit tests, building the bundle, syncing Capacitor Android, compiling and signing `CloneXPro-v1.1.0.apk`, uploading workflow artifacts, and publishing the GitHub Release.

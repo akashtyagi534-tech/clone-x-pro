@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APK_NAME: CloneXPro-v1.0.1.apk
+  APK_NAME: CloneXPro-v1.1.0.apk
 
 jobs:
   build-apk:
@@ -120,10 +120,10 @@ jobs:
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CloneXPro-v1.0.1-apk
+          name: CloneXPro-v1.1.0-apk
           path: |
-            artifacts/CloneXPro-v1.0.1.apk
-            artifacts/CloneXPro-v1.0.1.apk.sha256
+            artifacts/CloneXPro-v1.1.0.apk
+            artifacts/CloneXPro-v1.1.0.apk.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -131,26 +131,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.0.1"
+          TAG="v1.1.0"
           NOTES=$(cat <<'EOF'
-          ## Clone X Pro (`com.clonex.pro`) — v1.0.1
+          ## Clone X Pro IDE (`com.clonex.pro`) — v1.1.0
 
-          Fixes startup black-screen crash on initial render, sets relative Vite asset paths (`base: './'`), adds boot-time WebView error overlay + React ErrorBoundary, and keeps `#14141C` charcoal splash fallback.
+          Antigravity-style Pro IDE upgrade with an **11-Agent Autonomous Build-to-GitHub Pipeline**, Live Files drawer, GitHub REST push integration, glowing `FREE • No Key Needed` badges, and human-friendly live cooldown timers instead of raw HTTP 429 errors.
 
           ### Highlights
-          - **344+ Provider Directory (`models.dev` + custom):** Instant live search, auth badges (`key`, `sign in`, `key · server login`), and Custom OpenAI-Compatible Provider builder.
-          - **Keyless Out-of-the-Box + Free Tier 1-Click Setup:** Pre-configured keyless `pollinations` (`openai-fast`) plus instant 1-tap key setup for Gemini AI Studio, Groq, OpenRouter `:free`, Cerebras, and Mistral.
-          - **Multi-Key Rotation & 429 Fallback:** Save multiple API keys per provider with Failover or Round-Robin rotation and automatic `Retry-After` cooldowns.
-          - **Native Android SSE Streaming:** Custom `NativeAiHttp` Capacitor bridge enables CORS-free token streaming across all providers.
+          - **Antigravity Pro IDE UI:** Obsidian `#0b0d12` / `#12161f` theme, monospace code & logs, collapsible **Thought Process** and **Action / Step Log** cards with live `Running` / `Passed` / `Retrying` / `Done` pills.
+          - **11-Agent Autonomous Pipeline:** Sequential orchestration from Product Planner → System Architect → UI/UX → Frontend → Logic/API → Android/Capacitor → Security Audit → QA → Auto-Fixer → Git/CI/CD → Release Reporter.
+          - **Live Files & GitHub Push:** Inspect generated code with syntax highlighting, copy/download files, and push commits directly via GitHub PAT.
+          - **Free Tier Countdown UX:** Single-lane request queuing plus live ticking countdown timers (`Wait 17s...`) on busy free lanes instead of raw 429 errors.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" --clobber
-            gh release edit "$TAG" --title "Clone X Pro v1.0.1" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "Clone X Pro IDE v1.1.0" --notes "$NOTES" --latest
           else
             gh release create "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" \
               --target "$GITHUB_SHA" \
-              --title "Clone X Pro v1.0.1" \
+              --title "Clone X Pro IDE v1.1.0" \
               --notes "$NOTES" \
               --latest
           fi

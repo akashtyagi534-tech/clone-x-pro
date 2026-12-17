@@ -8,6 +8,10 @@ export type ApiProtocol =
   | 'search'
   | 'custom';
 
+export type ComposerMode = 'chat' | 'agent-pipeline' | 'fix-code' | 'push-github';
+
+export type StepStatus = 'pending' | 'running' | 'passed' | 'retrying' | 'done' | 'error';
+
 export interface CatalogModel {
   id: string;
   name: string;
@@ -74,18 +78,59 @@ export interface CustomProviderDefinition {
   allowKeyless?: boolean;
 }
 
+export interface AgentStepRecord {
+  id: number;
+  name: string;
+  role: string;
+  status: StepStatus;
+  summary: string;
+  thought?: string;
+  filesProduced: string[];
+  durationMs?: number;
+  cooldownRemainingSec?: number;
+}
+
+export interface GeneratedFile {
+  path: string;
+  content: string;
+  updatedAt: number;
+  agentName: string;
+}
+
+export interface GitHubPushSummary {
+  owner: string;
+  repo: string;
+  branch: string;
+  commitSha: string;
+  commitUrl: string;
+  actionsUrl: string;
+  releaseUrl?: string;
+  apkUrl?: string;
+  fileCount: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   reasoning?: string;
   createdAt: number;
+  mode?: ComposerMode;
   providerId?: string;
   providerName?: string;
   modelId?: string;
+  isFree?: boolean;
   keyLabel?: string;
   latencyMs?: number;
   fallbackNotices?: string[];
+  agentSteps?: AgentStepRecord[];
+  generatedFilesCount?: number;
+  githubPush?: GitHubPushSummary;
+  cooldownInfo?: {
+    seconds: number;
+    providerName: string;
+    pendingPrompt?: string;
+  };
   error?: string;
 }
 
@@ -100,12 +145,20 @@ export interface ChatThread {
 
 export type ChatThreadMessage = ChatMessage;
 
+export interface GitHubConfig {
+  username: string;
+  repo: string;
+  branch: string;
+  token: string;
+}
+
 export interface AppSettings {
   systemPrompt: string;
   temperature: number;
   maxTokens: number;
   useFreeBuiltInMode: boolean;
   autoFallbackProviders: boolean;
+  autoRetryAfterCooldown: boolean;
   freeEndpointPresets: Array<{
     id: string;
     name: string;
