@@ -213,6 +213,7 @@ export interface RunPipelineParams {
   onFilesProduced: (newFiles: GeneratedFile[]) => void;
   onCooldownTick?: (secondsRemaining: number, providerName: string) => void;
   onGitHubPushUpdate?: (summary: GitHubPushSummary) => void;
+  onModelAutoSwitched?: (providerId: string, modelId: string) => void;
 }
 
 export async function runElevenAgentPipeline(params: RunPipelineParams): Promise<{
@@ -243,6 +244,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     onFilesProduced,
     onCooldownTick,
     onGitHubPushUpdate,
+    onModelAutoSwitched,
   } = params;
 
   const stackDefs = getStackAgentDefinitions(targetStack);
@@ -354,6 +356,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
           systemPromptOverride: agentSystemPrompt,
           signal,
           onUpdateConfig,
+          onModelAutoSwitched,
           onProgress: (patch) => {
             steps[i] = {
               ...steps[i],

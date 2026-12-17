@@ -42,6 +42,10 @@ import {
 import { RateLimitCooldownError, sanitizeUserFacingError } from './lib/cooldown';
 import { pushLiveFilesToGitHub } from './lib/githubClient';
 import {
+  discoverLivePollinationsModels,
+  pickHealthyPollinationsModel,
+} from './lib/pollinationsDiscovery';
+import {
   loadActiveSelection,
   loadCustomProviders,
   loadGitHubConfig,
@@ -181,6 +185,39 @@ export function App() {
       .catch(() => {
         // Bootstrapped providers already available
       });
+
+    discoverLivePollinationsModels()
+      .then((discovered) => {
+        if (discovered.models.length > 0) {
+          setBaseProviders((prev) =>
+            prev.map((p) => (p.id === 'pollinations' ? { ...p, models: discovered.models } : p))
+          );
+        }
+        if (discovered.rankedCandidates.length > 0) {
+          setSelection((prev) => {
+            if (prev.providerId !== 'pollinations') return prev;
+            const preferred = discovered.rankedCandidates.includes(prev.modelId)
+              ? prev.modelId
+              : undefined;
+            const nextModel = pickHealthyPollinationsModel(preferred, discovered.rankedCandidates);
+            return nextModel !== prev.modelId ? { ...prev, modelId: nextModel } : prev;
+          });
+          setConfigs((prev) => {
+            const pol = prev.pollinations;
+            if (!pol) return prev;
+            const preferred =
+              pol.selectedModelId && discovered.rankedCandidates.includes(pol.selectedModelId)
+                ? pol.selectedModelId
+                : undefined;
+            const nextModel = pickHealthyPollinationsModel(preferred, discovered.rankedCandidates);
+            if (nextModel === pol.selectedModelId) return prev;
+            return { ...prev, pollinations: { ...pol, selectedModelId: nextModel } };
+          });
+        }
+      })
+      .catch(() => {
+        // Bundled fallback remains active
+      });
   }, []);
 
   // Live 1-second cooldown countdown timer
@@ -305,6 +342,22 @@ export function App() {
         roundRobinIndex: 0,
       };
       return { ...prev, [providerId]: updater(existing) };
+    });
+  };
+
+  const handleModelAutoSwitched = (providerId: string, modelId: string) => {
+    setSelection((prev) =>
+      prev.providerId === providerId && prev.modelId !== modelId
+        ? { ...prev, modelId }
+        : prev
+    );
+    setConfigs((prev) => {
+      const existing = prev[providerId];
+      if (!existing || existing.selectedModelId === modelId) return prev;
+      return {
+        ...prev,
+        [providerId]: { ...existing, selectedModelId: modelId },
+      };
     });
   };
 
@@ -551,6 +604,7 @@ export function App() {
           primaryModelId: selection.modelId,
           signal: controller.signal,
           onUpdateConfig: handleUpdateConfig,
+          onModelAutoSwitched: handleModelAutoSwitched,
           onStepsUpdate: (steps, summaryMd) => {
             createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
               content: summaryMd,
@@ -597,6 +651,7 @@ export function App() {
           messages: historyForRequest,
           signal: controller.signal,
           onUpdateConfig: handleUpdateConfig,
+          onModelAutoSwitched: handleModelAutoSwitched,
           onProgress: (patch) => {
             createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
             if (scrollRef.current) {

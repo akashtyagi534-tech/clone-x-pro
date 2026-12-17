@@ -37,6 +37,8 @@ export const SYSTEM_PROMPT_PRESETS: Array<{ id: string; label: string; prompt: s
   },
 ];
 
+export const DEFAULT_POLLINATIONS_MODEL = 'openai';
+
 export const DEFAULT_PROVIDER_CONFIGS: Record<string, ProviderConfig> = {
   pollinations: {
     providerId: 'pollinations',
@@ -45,7 +47,7 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<string, ProviderConfig> = {
     keys: [],
     rotationMode: 'failover',
     roundRobinIndex: 0,
-    selectedModelId: 'openai-fast',
+    selectedModelId: DEFAULT_POLLINATIONS_MODEL,
   },
 };
 
@@ -65,7 +67,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
       id: 'pollinations-free',
       name: 'Pollinations Free (Keyless Public)',
       baseUrl: 'https://text.pollinations.ai/openai',
-      modelId: 'openai-fast',
+      modelId: DEFAULT_POLLINATIONS_MODEL,
       apiKey: '',
       enabled: true,
     },
@@ -113,8 +115,20 @@ function writeJson<T>(key: string, value: T): void {
   }
 }
 
+export function migrateDeadPollinationsAlias(modelId?: string): string {
+  if (!modelId || modelId === 'openai-fast') return DEFAULT_POLLINATIONS_MODEL;
+  return modelId;
+}
+
 export function loadProviderConfigs(): Record<string, ProviderConfig> {
-  return readJson<Record<string, ProviderConfig>>(KEYS.PROVIDERS, DEFAULT_PROVIDER_CONFIGS);
+  const configs = readJson<Record<string, ProviderConfig>>(KEYS.PROVIDERS, DEFAULT_PROVIDER_CONFIGS);
+  if (configs.pollinations?.selectedModelId === 'openai-fast') {
+    configs.pollinations = {
+      ...configs.pollinations,
+      selectedModelId: DEFAULT_POLLINATIONS_MODEL,
+    };
+  }
+  return configs;
 }
 
 export function saveProviderConfigs(configs: Record<string, ProviderConfig>): void {
@@ -131,12 +145,17 @@ export function saveCustomProviders(list: CustomProviderDefinition[]): void {
 
 export function loadSettings(): AppSettings {
   const stored = readJson<Partial<AppSettings>>(KEYS.SETTINGS, {});
+  const presets = stored.freeEndpointPresets?.length
+    ? stored.freeEndpointPresets.map((ep) =>
+        ep.id === 'pollinations-free' || ep.baseUrl.includes('text.pollinations.ai')
+          ? { ...ep, modelId: migrateDeadPollinationsAlias(ep.modelId) }
+          : ep
+      )
+    : DEFAULT_SETTINGS.freeEndpointPresets;
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
-    freeEndpointPresets: stored.freeEndpointPresets?.length
-      ? stored.freeEndpointPresets
-      : DEFAULT_SETTINGS.freeEndpointPresets,
+    freeEndpointPresets: presets,
   };
 }
 
@@ -158,10 +177,17 @@ export interface ActiveSelection {
 }
 
 export function loadActiveSelection(): ActiveSelection {
-  return readJson<ActiveSelection>(KEYS.ACTIVE, {
+  const raw = readJson<ActiveSelection>(KEYS.ACTIVE, {
     providerId: 'pollinations',
-    modelId: 'openai-fast',
+    modelId: DEFAULT_POLLINATIONS_MODEL,
   });
+  if (raw.providerId === 'pollinations') {
+    return {
+      ...raw,
+      modelId: migrateDeadPollinationsAlias(raw.modelId),
+    };
+  }
+  return raw;
 }
 
 export function saveActiveSelection(sel: ActiveSelection): void {

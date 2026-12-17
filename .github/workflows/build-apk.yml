@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APK_NAME: CloneXPro-v1.3.0.apk
+  APK_NAME: CloneXPro-v1.4.0.apk
 
 jobs:
   build-apk:
@@ -120,10 +120,10 @@ jobs:
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CloneXPro-v1.3.0-apk
+          name: CloneXPro-v1.4.0-apk
           path: |
-            artifacts/CloneXPro-v1.3.0.apk
-            artifacts/CloneXPro-v1.3.0.apk.sha256
+            artifacts/CloneXPro-v1.4.0.apk
+            artifacts/CloneXPro-v1.4.0.apk.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -131,25 +131,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.3.0"
+          TAG="v1.4.0"
           NOTES=$(cat <<'EOF'
-          ## Clone X Pro IDE (`com.clonex.pro`) — v1.3.0
+          ## Clone X Pro IDE (`com.clonex.pro`) — v1.4.0
 
-          Adds **Multi-Account & Engine Manager (`Accounts`)**, **Bottom Quick-Dock Bar** (Settings, Theme Switcher, Grid Launcher, Overlapping Avatars + Accounts), and **Clean-Room APK / App Analyzer & Clone Builder (`Clone App`)**.
+          Implements a **Self-Healing Keyless Default Engine** so Pollinations model renames/alias deprecations never break chat or the 11-agent pipeline.
 
           ### Highlights
-          - **Accounts & Engines Modal:** Live-status cards for Free Keyless Pollinations, Google AI Studio/Gemini, OpenRouter/Groq/OpenCode, Codex/GitHub Copilot, and GitHub Auto-Push with live latency pings, `Switch`, `Sign out`, and `Auto-Fallback if Busy`.
-          - **Bottom Quick-Dock & Themes:** Gear, Palette (`Obsidian Dark` / `Midnight Purple` / `Neon Cyan`), Grid launcher, and `Accounts` pill inside Sessions drawer.
-          - **Clean-Room App Cloner (`jszip`):** Unpacks `.apk`/`.zip`/source bundles locally on-device (extracting manifest, permissions, screens, assets, and hex palette while redacting secrets) and drives the 11-agent Flutter/Capacitor rebuild pipeline.
+          - **Live Pollinations `/models` Discovery:** Fetches active keyless models on startup and before requests (`https://text.pollinations.ai/models` with `/openai/models` fallback), replacing dead `openai-fast` aliases (including `localStorage` migration).
+          - **Silent Model Auto-Fallback:** Automatically detects `Invalid model or alias`, `404`, and `5xx` errors, blacklists the broken alias for the session, retries cleanly on the next live candidate, and updates the model pill seamlessly.
+          - **Accurate Free-Lane Cooldown Parsing:** Parses `Retry after Xs` on Pollinations rate/free-limit responses into the live countdown card while keeping all `v1.3.0` IDE features intact (`Accounts`, `Clone App`, 11-Agent Flutter/Capacitor pipeline, TTS + Mic).
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" --clobber
-            gh release edit "$TAG" --title "Clone X Pro IDE v1.3.0" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "Clone X Pro IDE v1.4.0" --notes "$NOTES" --latest
           else
             gh release create "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" \
               --target "$GITHUB_SHA" \
-              --title "Clone X Pro IDE v1.3.0" \
+              --title "Clone X Pro IDE v1.4.0" \
               --notes "$NOTES" \
               --latest
           fi

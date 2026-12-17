@@ -398,7 +398,9 @@
       "freeNote": "100% free & keyless out-of-the-box endpoint (no account or billing required)",
       "featuredOrder": 0.5,
       "models": [
-        { "id": "openai-fast", "name": "GPT-6 Luna / OpenAI Fast (Keyless)", "free": true, "reasoning": true, "tools": true, "ctx": 128000, "out": 8192 }
+        { "id": "openai", "name": "Pollinations OpenAI (Keyless Auto)", "free": true, "reasoning": true, "tools": true, "ctx": 128000, "out": 8192 },
+        { "id": "gpt-oss", "name": "GPT-OSS (Pollinations Keyless)", "free": true, "reasoning": true, "tools": true, "ctx": 128000, "out": 8192 },
+        { "id": "ovh-reasoning", "name": "OVH Reasoning (Pollinations Keyless)", "free": true, "reasoning": true, "tools": true, "ctx": 128000, "out": 8192 }
       ]
     },
     {

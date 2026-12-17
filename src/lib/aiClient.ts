@@ -13,6 +13,12 @@ import {
   selectNextApiKey,
 } from './keyRotation';
 import { splitThinkingBlocks } from './markdown';
+import {
+  discoverLivePollinationsModels,
+  isInvalidModelError,
+  markPollinationsModelInvalid,
+  pickHealthyPollinationsModel,
+} from './pollinationsDiscovery';
 import type {
   AppSettings,
   CatalogModel,
@@ -234,18 +240,24 @@ export function buildRequestSpec(params: {
     }
   }
 
+  const isPollinations =
+    provider.id === 'pollinations' || url.includes('text.pollinations.ai');
+  const payload: Record<string, unknown> = {
+    model: modelId,
+    messages: chatMessages,
+    temperature,
+    stream: isPollinations ? false : stream,
+  };
+  if (!isPollinations) {
+    payload.max_tokens = maxTokens;
+  }
+
   return {
     url,
     method: 'POST',
     headers,
     protocol: 'openai',
-    body: JSON.stringify({
-      model: modelId,
-      messages: chatMessages,
-      temperature,
-      max_tokens: maxTokens,
-      stream,
-    }),
+    body: JSON.stringify(payload),
   };
 }
 
@@ -647,6 +659,7 @@ export interface SendChatParams {
   messages: ChatMessage[];
   systemPromptOverride?: string;
   signal: AbortSignal;
+  onModelAutoSwitched?: (providerId: string, modelId: string) => void;
   onUpdateConfig: (providerId: string, updater: (prev: ProviderConfig) => ProviderConfig) => void;
   onProgress: (patch: {
     content: string;
@@ -707,6 +720,7 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
     messages,
     systemPromptOverride,
     signal,
+    onModelAutoSwitched,
     onUpdateConfig,
     onProgress,
   } = params;
@@ -817,6 +831,89 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
         : isKeyless
           ? 'FREE • No Key Needed'
           : 'Preset Key';
+
+      const isPollinationsRoute =
+        provider.id === 'pollinations' ||
+        provider.id === 'free-preset:pollinations-free' ||
+        provider.api.includes('text.pollinations.ai');
+
+      if (isPollinationsRoute && !token) {
+        let discovery = await discoverLivePollinationsModels(false);
+        const initialCandidate = pickHealthyPollinationsModel(modelId, discovery.rankedCandidates);
+        const queue = Array.from(
+          new Set([initialCandidate, ...discovery.rankedCandidates])
+        );
+        let refreshedLive = false;
+
+        for (let qi = 0; qi < queue.length; qi++) {
+          const candidateModel = queue[qi];
+          try {
+            const result = await streamSingleAttempt({
+              provider,
+              config,
+              modelId: candidateModel,
+              chatHistory,
+              systemPrompt: systemPromptOverride ?? settings.systemPrompt,
+              settings,
+              authToken: undefined,
+              keyLabel: label,
+              isFree,
+              notices,
+              signal,
+              onProgress,
+            });
+            if (candidateModel !== primaryModelId) {
+              onModelAutoSwitched?.('pollinations', candidateModel);
+            }
+            return {
+              ...result,
+              providerId: provider.id,
+              providerName: provider.name,
+              modelId: candidateModel,
+              isFree,
+              keyLabel: label,
+              latencyMs: Date.now() - startedAt,
+              fallbackNotices: notices,
+            };
+          } catch (err) {
+            if ((err as Error).name === 'AbortError') throw err;
+            lastError = err as Error;
+            const errStatus = err instanceof HttpStatusError ? err.status : 0;
+            const errBody = err instanceof HttpStatusError ? err.responseBody : lastError.message;
+
+            if (
+              errStatus === 429 ||
+              errStatus === 402 ||
+              isRateLimitLikeMessage(`${lastError.message} ${errBody}`)
+            ) {
+              const retryMs = resolveFreeCooldownMs(
+                err instanceof HttpStatusError ? err.retryAfter : null,
+                errBody || lastError.message
+              );
+              lastRateLimitError = new RateLimitCooldownError(provider.name, retryMs);
+              notices.push(`${provider.name} free lane is busy → checking next route…`);
+              break;
+            }
+
+            if (isInvalidModelError(errStatus, `${lastError.message} ${errBody}`)) {
+              markPollinationsModelInvalid(candidateModel);
+              if (!refreshedLive) {
+                refreshedLive = true;
+                discovery = await discoverLivePollinationsModels(true);
+                for (const m of discovery.rankedCandidates) {
+                  if (!queue.includes(m)) queue.push(m);
+                }
+              }
+              continue;
+            }
+
+            notices.push(`${provider.name} unavailable → checking next fallback…`);
+            break;
+          }
+        }
+        continue;
+      }
+
       try {
         const result = await streamSingleAttempt({
           provider,
@@ -845,12 +942,16 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
       } catch (err) {
         if ((err as Error).name === 'AbortError') throw err;
         lastError = err as Error;
+        const errStatus = err instanceof HttpStatusError ? err.status : 0;
+        const errBody = err instanceof HttpStatusError ? err.responseBody : lastError.message;
         if (
-          (err instanceof HttpStatusError && err.status === 429) ||
-          isRateLimitLikeMessage(lastError.message)
+          errStatus === 429 ||
+          errStatus === 402 ||
+          isRateLimitLikeMessage(`${lastError.message} ${errBody}`)
         ) {
           const retryMs = resolveFreeCooldownMs(
-            err instanceof HttpStatusError ? err.retryAfter : null
+            err instanceof HttpStatusError ? err.retryAfter : null,
+            errBody || lastError.message
           );
           lastRateLimitError = new RateLimitCooldownError(provider.name, retryMs);
           notices.push(`${provider.name} free lane is busy → checking next route…`);

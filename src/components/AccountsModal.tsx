@@ -16,6 +16,7 @@ import {
 import { testProviderConnection } from '../lib/aiClient';
 import { isProviderConnected } from '../lib/catalog';
 import { testGitHubConnection } from '../lib/githubClient';
+import { DEFAULT_POLLINATIONS_MODEL } from '../lib/storage';
 import type {
   CatalogProvider,
   GitHubConfig,
@@ -76,8 +77,8 @@ export function AccountsModal({
     {
       id: 'pollinations',
       title: 'Free Keyless Engine',
-      subtitle: 'Pollinations Anonymous • No Key Needed',
-      defaultModel: 'openai-fast',
+      subtitle: 'Pollinations Live Auto • No Key Needed',
+      defaultModel: configs.pollinations?.selectedModelId || DEFAULT_POLLINATIONS_MODEL,
       tierLabel: 'FREE',
       accent: '#10b981',
       avatarText: 'P',

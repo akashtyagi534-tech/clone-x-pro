@@ -24,10 +24,25 @@ import {
   extractGeneratedFiles,
   getStackAgentDefinitions,
 } from '../src/lib/agentPipeline';
-import { RateLimitCooldownError, sanitizeUserFacingError } from '../src/lib/cooldown';
+import {
+  RateLimitCooldownError,
+  resolveFreeCooldownMs,
+  sanitizeUserFacingError,
+} from '../src/lib/cooldown';
 import { splitThinkingBlocks } from '../src/lib/markdown';
+import {
+  clearInvalidPollinationsModels,
+  isInvalidModelError,
+  markPollinationsModelInvalid,
+  parsePollinationsModelsResponse,
+  pickHealthyPollinationsModel,
+} from '../src/lib/pollinationsDiscovery';
 import { formatElapsedDuration, stripMarkdownForSpeech } from '../src/lib/voice';
-import { DEFAULT_PROVIDER_CONFIGS, DEFAULT_SETTINGS } from '../src/lib/storage';
+import {
+  DEFAULT_PROVIDER_CONFIGS,
+  DEFAULT_SETTINGS,
+  migrateDeadPollinationsAlias,
+} from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
 
 const catalogPath = path.resolve(process.cwd(), 'public/catalog.json');
@@ -266,7 +281,7 @@ describe('Initial App Render Smoke Test', () => {
   it('renders Antigravity IDE App safely without localStorage or fetched catalog', () => {
     const html = renderToString(createElement(App));
     expect(html).toContain('Clone X Pro');
-    expect(html).toContain('openai-fast');
+    expect(html).toContain('openai');
     expect(html).toContain('11-Agent Build');
     expect(html).toContain('Push to GitHub');
     expect(html).toContain('FREE • No Key Needed');
@@ -356,5 +371,61 @@ describe('11-Agent Pipeline, Flutter Stack, Voice & Cooldown Helpers', () => {
     const clean = sanitizeUserFacingError('HTTP 429: {"error":{"message":"Too many requests"}}');
     expect(clean).not.toContain('HTTP 429');
     expect(clean).toContain('Free lane');
+  });
+});
+
+describe('Self-Healing Pollinations Discovery & Fallback', () => {
+  it('parses live /models alias arrays and OpenAI list objects cleanly', () => {
+    const parsedAlias = parsePollinationsModelsResponse([
+      {
+        name: 'openai-fast',
+        description: 'GPT-6 Luna',
+        reasoning: true,
+        tools: true,
+        output_modalities: ['text'],
+        aliases: ['openai', 'gpt-oss', 'ovh-reasoning'],
+      },
+      {
+        name: 'flux-image',
+        output_modalities: ['image'],
+      },
+    ]);
+
+    expect(parsedAlias.models.map((m) => m.id)).toEqual(['openai']);
+    expect(parsedAlias.rankedCandidates[0]).toBe('openai');
+    expect(parsedAlias.rankedCandidates).toContain('gpt-oss');
+
+    const parsedOpenAi = parsePollinationsModelsResponse({
+      object: 'list',
+      data: [{ id: 'mistral' }, { id: 'qwen' }],
+    });
+    expect(parsedOpenAi.rankedCandidates).toEqual(['mistral', 'qwen']);
+  });
+
+  it('skips dead/invalid aliases, migrates openai-fast, and parses Retry after seconds', () => {
+    clearInvalidPollinationsModels();
+    expect(migrateDeadPollinationsAlias('openai-fast')).toBe('openai');
+    expect(migrateDeadPollinationsAlias('mistral')).toBe('mistral');
+
+    expect(
+      isInvalidModelError(
+        400,
+        'Invalid model or alias: "openai/gpt-6-luna:classic". Must be a valid model name or alias.'
+      )
+    ).toBe(true);
+    expect(isInvalidModelError(404, 'Not found')).toBe(true);
+    expect(isInvalidModelError(402, 'Free limit reached')).toBe(false);
+
+    markPollinationsModelInvalid('openai');
+    expect(pickHealthyPollinationsModel('openai', ['openai', 'gpt-oss', 'mistral'])).toBe(
+      'gpt-oss'
+    );
+    clearInvalidPollinationsModels();
+
+    const ms = resolveFreeCooldownMs(
+      null,
+      '{"error":"Free limit reached: 1 reply every 45 seconds per network. Retry after 23s"}'
+    );
+    expect(ms).toBe(23_000);
   });
 });

@@ -25,6 +25,7 @@ import {
 } from '../lib/catalog';
 import { testProviderConnection } from '../lib/aiClient';
 import { formatRemainingCooldown } from '../lib/keyRotation';
+import { DEFAULT_POLLINATIONS_MODEL } from '../lib/storage';
 import type {
   ApiKeyEntry,
   ApiProtocol,
@@ -1121,7 +1122,7 @@ export function ProviderDrawer({
                       className="cx-badge free"
                       style={{ cursor: 'pointer' }}
                       onClick={() => {
-                        onSelectModel('pollinations', 'openai-fast');
+                        onSelectModel('pollinations', DEFAULT_POLLINATIONS_MODEL);
                         onClose();
                       }}
                     >

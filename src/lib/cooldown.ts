@@ -23,16 +23,32 @@ export function isRateLimitLikeMessage(message: string): boolean {
     lower.includes('429') ||
     lower.includes('rate limit') ||
     lower.includes('rate-limit') ||
+    lower.includes('rate_limited') ||
     lower.includes('too many requests') ||
+    lower.includes('free_limit') ||
+    lower.includes('free limit reached') ||
+    lower.includes('previous request is still running') ||
     lower.includes('quota') ||
     lower.includes('freeusagelimit') ||
     lower.includes('capacity')
   );
 }
 
-export function resolveFreeCooldownMs(retryAfterHeader: string | null | undefined): number {
-  if (!retryAfterHeader) return FREE_DEFAULT_COOLDOWN_MS;
-  return parseRetryAfterMs(retryAfterHeader);
+export function resolveFreeCooldownMs(
+  retryAfterHeader: string | null | undefined,
+  errorBody?: string
+): number {
+  if (retryAfterHeader) return parseRetryAfterMs(retryAfterHeader);
+  if (errorBody) {
+    const match = errorBody.match(/retry\s+after\s+(\d+)\s*s/i);
+    if (match) {
+      const sec = Number(match[1]);
+      if (Number.isFinite(sec) && sec > 0) {
+        return Math.min(Math.max(sec * 1000, 3_000), 180_000);
+      }
+    }
+  }
+  return FREE_DEFAULT_COOLDOWN_MS;
 }
 
 export function sanitizeUserFacingError(rawMessage: string): string {
@@ -43,7 +59,6 @@ export function sanitizeUserFacingError(rawMessage: string): string {
     return 'Free lane is temporarily busy. Please wait for the countdown timer to unlock.';
   }
 
-  // Strip raw JSON payloads or HTTP status prefixes from user-visible error cards.
   const withoutHttp = trimmed.replace(/^HTTP\s+\d{3}:\s*/i, '');
   if (withoutHttp.startsWith('{') || withoutHttp.startsWith('[')) {
     try {
