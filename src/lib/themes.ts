@@ -316,15 +316,21 @@ export function resolveThemeCssVars(
   let isLight: boolean;
   let userBubbleBg: string;
 
+  let explicitBorderSubtle: string | undefined;
+  let explicitTextMuted: string | undefined;
+
   if (id === 'custom') {
     const custom = customTheme || DEFAULT_CUSTOM_THEME;
     canvas = custom.canvas || DEFAULT_CUSTOM_THEME.canvas;
     accentPrimary = custom.accent || DEFAULT_CUSTOM_THEME.accent;
     userBubbleBg = custom.bubble || DEFAULT_CUSTOM_THEME.bubble;
     isLight = isLightHex(canvas);
-    panel = isLight ? '#ffffff' : mixHex(canvas, '#ffffff', 0.045);
-    accentSecondary = mixHex(accentPrimary, isLight ? '#0f172a' : '#34d399', 0.35);
-    textPrimary = isLight ? '#0f172a' : '#f8fafc';
+    panel = custom.panel || (isLight ? '#ffffff' : mixHex(canvas, '#ffffff', 0.045));
+    accentSecondary =
+      custom.accentSecondary || mixHex(accentPrimary, isLight ? '#0f172a' : '#34d399', 0.35);
+    textPrimary = custom.textPrimary || (isLight ? '#0f172a' : '#f8fafc');
+    explicitBorderSubtle = custom.borderSubtle;
+    explicitTextMuted = custom.textMuted;
   } else {
     const def = THEME_BY_ID[id] || THEME_GALLERY[0];
     canvas = def.canvas;
@@ -340,18 +346,18 @@ export function resolveThemeCssVars(
 
   const elevated = isLight ? mixHex(panel, canvas, 0.55) : mixHex(panel, '#ffffff', 0.04);
   const hover = isLight ? mixHex(panel, accentPrimary, 0.08) : mixHex(panel, '#ffffff', 0.08);
-  const borderSubtle = isLight
-    ? mixHex(canvas, textPrimary, 0.12)
-    : mixHex(panel, '#ffffff', 0.09);
+  const borderSubtle =
+    explicitBorderSubtle ||
+    (isLight ? mixHex(canvas, textPrimary, 0.12) : mixHex(panel, '#ffffff', 0.09));
   const borderStrong = isLight
     ? mixHex(canvas, textPrimary, 0.24)
     : mixHex(panel, '#ffffff', 0.18);
   const textSecondary = isLight
     ? mixHex(textPrimary, panel, 0.28)
     : mixHex('#94a3b8', '#ffffff', 0.1);
-  const textMuted = isLight
-    ? mixHex(textPrimary, panel, 0.48)
-    : mixHex('#64748b', textPrimary, 0.12);
+  const textMuted =
+    explicitTextMuted ||
+    (isLight ? mixHex(textPrimary, panel, 0.48) : mixHex('#64748b', textPrimary, 0.12));
 
   const userBubbleIsLight = isLightHex(userBubbleBg);
   const userBubbleText = userBubbleIsLight ? '#0f172a' : '#f8fafc';

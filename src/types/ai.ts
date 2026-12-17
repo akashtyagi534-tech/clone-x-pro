@@ -47,6 +47,11 @@ export interface CustomThemeConfig {
   canvas: string;
   accent: string;
   bubble: string;
+  panel?: string;
+  borderSubtle?: string;
+  accentSecondary?: string;
+  textPrimary?: string;
+  textMuted?: string;
 }
 
 export interface AppBlueprint {
@@ -250,6 +255,39 @@ export interface GeneratedImageAsset {
   providerUsed: string;
 }
 
+export type SelfUpgradeStage =
+  | 'preflight'
+  | 'tree'
+  | 'patching'
+  | 'branch'
+  | 'ci'
+  | 'healing'
+  | 'merging'
+  | 'done'
+  | 'theme-applied'
+  | 'error';
+
+export interface SelfUpgradeFileDiff {
+  path: string;
+  lines: Array<{ type: 'same' | 'add' | 'remove'; text: string }>;
+}
+
+export interface SelfUpgradeStatus {
+  kind: 'theme' | 'code';
+  stage: SelfUpgradeStage;
+  stageLabel: string;
+  repoSlug: string;
+  branchName?: string;
+  checkpointNote?: string;
+  selectedFiles?: string[];
+  diffs?: SelfUpgradeFileDiff[];
+  ciStatus?: string;
+  ciRunUrl?: string;
+  apkDownloadUrl?: string;
+  mergeCommitSha?: string;
+  appliedThemeSummary?: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -273,6 +311,7 @@ export interface ChatMessage {
   guideSteps?: GuideStep[];
   generatedImages?: GeneratedImageAsset[];
   imageStudioPromptHint?: string;
+  selfUpgrade?: SelfUpgradeStatus;
   createdAt: number;
   mode?: ComposerMode;
   providerId?: string;

@@ -1,0 +1,1141 @@
+import { executeWithAutoFailover } from './aiClient';
+import { sleepWithAbort } from './cooldown';
+import { computeLineDiff } from './devopsTools';
+import { fetchFailedActionsJobLogs } from './githubClient';
+import { appendActivityLog } from './jobQueue';
+import { THEME_GALLERY, resolveThemeCssVars } from './themes';
+import type {
+  AppSettings,
+  CatalogProvider,
+  CustomThemeConfig,
+  GeneratedFile,
+  GitHubConfig,
+  ProviderConfig,
+  SelfUpgradeFileDiff,
+  SelfUpgradeStatus,
+} from '../types/ai';
+
+export const SELF_UPGRADE_REPO_OWNER = 'akashtyagi534-tech';
+export const SELF_UPGRADE_REPO_NAME = 'clone-x-pro';
+
+function encodeBase64Utf8(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function decodeBase64Utf8(b64: string): string {
+  const clean = b64.replace(/\s+/g, '');
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function selfGhRequest<T>(
+  path: string,
+  token: string,
+  init: RequestInit = {}
+): Promise<{ status: number; data: T; headers: Headers }> {
+  const res = await fetch(`https://api.github.com${path}`, {
+    ...init,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${token.trim()}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init.headers || {}),
+    },
+  });
+  const data = (await res.json().catch(() => ({}))) as T;
+  return { status: res.status, data, headers: res.headers };
+}
+
+export function detectSelfUpgradeIntent(rawText: string): {
+  isSelfUpgrade: boolean;
+  kind: 'theme' | 'code';
+} {
+  const text = rawText.trim().toLowerCase();
+  if (!text) return { isSelfUpgrade: false, kind: 'code' };
+
+  const selfPhrases = [
+    /apne\s+(andar|aap\s*ko|ui|code|theme|app)/,
+    /khud\s+(ke\s+andar|ko\s+(update|upgrade|modify|fix|change)|mein)/,
+    /apn[ia]\s+(theme|rang|color|ui|code)\s+(badl|change|update|fix|add|karo)/,
+    /\b(to|in|into|on)\s+yourself\b/,
+    /\b(modify|upgrade|update|fix|patch|customize|change)\s+yourself\b/,
+    /\byour\s+own\s+(ui|code|theme|colors|features|interface|app)\b/,
+    /\bclone\s*x\s*pro\s+(ke\s+andar|mein|ko)\b/,
+    /\bself[- ]?upgrade\b/,
+  ];
+
+  const isSelf = selfPhrases.some((re) => re.test(text));
+  if (!isSelf) return { isSelfUpgrade: false, kind: 'code' };
+
+  const explicitCodeWords =
+    /\.(ts|tsx|css|java|yml|yaml|json)\b|\b(component|modal|hook|gradle|workflow|github|button|feature|logic|function|bug|crash|api)\b/.test(
+      text
+    );
+  const themeWords =
+    /\b(theme|themes|color|colors|colour|colours|rang|palette|accent|background|dark mode|light mode|neon|cyberpunk|pink|gulabi|red|lal|blue|neela|green|hara|purple|violet|gold|golden|pastel|obsidian)\b/.test(
+      text
+    );
+
+  return {
+    isSelfUpgrade: true,
+    kind: themeWords && !explicitCodeWords ? 'theme' : 'code',
+  };
+}
+
+function normalizeHexColor(raw: string): string | null {
+  const clean = raw.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) return clean.toLowerCase();
+  const shortMatch = clean.match(/^#([0-9a-fA-F]{3})$/);
+  if (shortMatch) {
+    const [r, g, b] = shortMatch[1].split('');
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return null;
+}
+
+const CORE_THEME_VAR_KEYS = [
+  '--bg-canvas',
+  '--bg-panel',
+  '--border-subtle',
+  '--accent-primary',
+  '--accent-secondary',
+  '--text-primary',
+  '--text-muted',
+] as const;
+
+export function validateThemeCssVars(vars: Record<string, string>): {
+  ok: boolean;
+  error?: string;
+  normalized: Record<string, string>;
+} {
+  const normalized: Record<string, string> = {};
+  for (const key of CORE_THEME_VAR_KEYS) {
+    const val = vars[key];
+    const hex = typeof val === 'string' ? normalizeHexColor(val) : null;
+    if (!hex) {
+      return {
+        ok: false,
+        error: `Invalid or missing hex color for ${key}: "${String(val || '')}"`,
+        normalized: {},
+      };
+    }
+    normalized[key] = hex;
+  }
+  return { ok: true, normalized };
+}
+
+const NAMED_PALETTES: Array<{ test: RegExp; custom: CustomThemeConfig; label: string }> = [
+  {
+    test: /\b(lal|red|crimson|fire|lava)\b/i,
+    label: 'Crimson Dark',
+    custom: {
+      canvas: '#120608',
+      panel: '#210c10',
+      borderSubtle: '#3f1720',
+      accent: '#ef4444',
+      accentSecondary: '#f59e0b',
+      bubble: '#2b1016',
+      textPrimary: '#fef2f2',
+      textMuted: '#fca5a5',
+    },
+  },
+  {
+    test: /\b(pink|gulabi|rose|blossom|sakura)\b/i,
+    label: 'Sakura Rose',
+    custom: {
+      canvas: '#1a0d14',
+      panel: '#291420',
+      borderSubtle: '#4a2439',
+      accent: '#f472b6',
+      accentSecondary: '#fbcfe8',
+      bubble: '#36192a',
+      textPrimary: '#fdf2f8',
+      textMuted: '#f9a8d4',
+    },
+  },
+  {
+    test: /\b(green|hara|emerald|matrix|hacker)\b/i,
+    label: 'Emerald Matrix',
+    custom: {
+      canvas: '#050b07',
+      panel: '#0c1710',
+      borderSubtle: '#1a3323',
+      accent: '#22c55e',
+      accentSecondary: '#4ade80',
+      bubble: '#0f2417',
+      textPrimary: '#ecfdf5',
+      textMuted: '#86efac',
+    },
+  },
+  {
+    test: /\b(purple|violet|baingani|lavender)\b/i,
+    label: 'Electric Violet',
+    custom: {
+      canvas: '#0d0918',
+      panel: '#191130',
+      borderSubtle: '#2f2056',
+      accent: '#a855f7',
+      accentSecondary: '#ec4899',
+      bubble: '#231742',
+      textPrimary: '#faf5ff',
+      textMuted: '#d8b4fe',
+    },
+  },
+  {
+    test: /\b(gold|golden|royal|luxury|sunehra)\b/i,
+    label: 'Royal Gold',
+    custom: {
+      canvas: '#0d0b08',
+      panel: '#1a160f',
+      borderSubtle: '#362d1e',
+      accent: '#eab308',
+      accentSecondary: '#fde047',
+      bubble: '#262015',
+      textPrimary: '#fefce8',
+      textMuted: '#fde047',
+    },
+  },
+  {
+    test: /\b(light|white|safed|snow|day)\b/i,
+    label: 'Pure Light Studio',
+    custom: {
+      canvas: '#f8fafc',
+      panel: '#ffffff',
+      borderSubtle: '#cbd5e1',
+      accent: '#2563eb',
+      accentSecondary: '#0f172a',
+      bubble: '#e2e8f0',
+      textPrimary: '#0f172a',
+      textMuted: '#64748b',
+    },
+  },
+  {
+    test: /\b(cyber|cyberpunk|neon|blue|neela|cyan|arctic)\b/i,
+    label: 'Neon Cyan Pro',
+    custom: {
+      canvas: '#07131a',
+      panel: '#0f2430',
+      borderSubtle: '#1d4054',
+      accent: '#06b6d4',
+      accentSecondary: '#38bdf8',
+      bubble: '#122f40',
+      textPrimary: '#f0f9ff',
+      textMuted: '#7dd3fc',
+    },
+  },
+];
+
+export function extractCustomThemeFromPrompt(promptText: string): {
+  label: string;
+  customTheme: CustomThemeConfig;
+  cssVars: Record<string, string>;
+} {
+  const lower = promptText.toLowerCase();
+
+  // 1. Check named gallery theme exact/partial match
+  const matchedGallery = THEME_GALLERY.find((t) => lower.includes(t.name.toLowerCase()));
+  if (matchedGallery) {
+    const custom: CustomThemeConfig = {
+      canvas: matchedGallery.canvas,
+      panel: matchedGallery.panel,
+      borderSubtle: matchedGallery.isLight ? '#cbd5e1' : '#263147',
+      accent: matchedGallery.accentPrimary,
+      accentSecondary: matchedGallery.accentSecondary,
+      bubble: matchedGallery.isLight ? '#e2e8f0' : '#172033',
+      textPrimary: matchedGallery.textPrimary || (matchedGallery.isLight ? '#0f172a' : '#f8fafc'),
+      textMuted: matchedGallery.isLight ? '#64748b' : '#94a3b8',
+    };
+    const resolved = resolveThemeCssVars('custom', custom);
+    return { label: matchedGallery.name, customTheme: custom, cssVars: resolved.vars };
+  }
+
+  // 2. Check explicit CSS variable assignments or raw hexes in prompt
+  const hexes = (promptText.match(/#(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b/g) || [])
+    .map((h) => normalizeHexColor(h))
+    .filter((h): h is string => Boolean(h));
+
+  const explicitVar = (name: string): string | null => {
+    const m = promptText.match(new RegExp(`${name}\\s*[:=]\\s*(#[0-9a-fA-F]{3,6})`, 'i'));
+    return m ? normalizeHexColor(m[1]) : null;
+  };
+
+  if (hexes.length > 0 || explicitVar('--bg-canvas')) {
+    const canvas = explicitVar('--bg-canvas') || hexes[0] || '#0b0d12';
+    const isLight =
+      parseInt(canvas.slice(1, 3), 16) * 0.299 +
+        parseInt(canvas.slice(3, 5), 16) * 0.587 +
+        parseInt(canvas.slice(5, 7), 16) * 0.114 >
+      165;
+    const accent = explicitVar('--accent-primary') || hexes[1] || '#38bdf8';
+    const panel =
+      explicitVar('--bg-panel') || hexes[2] || (isLight ? '#ffffff' : '#12161f');
+    const custom: CustomThemeConfig = {
+      canvas,
+      panel,
+      borderSubtle: explicitVar('--border-subtle') || (isLight ? '#cbd5e1' : '#242e42'),
+      accent,
+      accentSecondary: explicitVar('--accent-secondary') || hexes[3] || accent,
+      bubble: isLight ? '#e2e8f0' : '#172033',
+      textPrimary: explicitVar('--text-primary') || (isLight ? '#0f172a' : '#f8fafc'),
+      textMuted: explicitVar('--text-muted') || (isLight ? '#64748b' : '#94a3b8'),
+    };
+    const resolved = resolveThemeCssVars('custom', custom);
+    return { label: 'Custom Hex Theme', customTheme: custom, cssVars: resolved.vars };
+  }
+
+  // 3. Named Hindi/Hinglish/English color keyword matching
+  const named = NAMED_PALETTES.find((p) => p.test.test(promptText));
+  const picked = named || NAMED_PALETTES[6];
+  const resolved = resolveThemeCssVars('custom', picked.custom);
+  return { label: picked.label, customTheme: picked.custom, cssVars: resolved.vars };
+}
+
+export interface SearchReplacePatchBlock {
+  filePath: string;
+  search: string;
+  replace: string;
+}
+
+export function parseSearchReplaceBlocks(
+  rawReply: string,
+  fallbackFilePath?: string
+): SearchReplacePatchBlock[] {
+  const blocks: SearchReplacePatchBlock[] = [];
+  const regex =
+    /(?:(?:^|\n)(?:FILE|Path)\s*:\s*([^\n]+)\s*\n+)?<<<<<<<\s*SEARCH\r?\n([\s\S]*?)\r?\n=======\r?\n([\s\S]*?)\r?\n>>>>>>>\s*REPLACE/gi;
+
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(rawReply)) !== null) {
+    const rawPath = (m[1] || fallbackFilePath || '').trim().replace(/^["'`]|["'`]$/g, '');
+    const cleanPath = rawPath.replace(/^\/+/, '');
+    if (!cleanPath || cleanPath.includes('..')) continue;
+    blocks.push({
+      filePath: cleanPath,
+      search: m[2],
+      replace: m[3],
+    });
+  }
+  return blocks;
+}
+
+export function applySurgicalSearchReplacePatches(params: {
+  originalFiles: Record<string, string>;
+  blocks: SearchReplacePatchBlock[];
+}): {
+  updatedFiles: Record<string, string>;
+  diffs: SelfUpgradeFileDiff[];
+} {
+  const { originalFiles, blocks } = params;
+  if (blocks.length === 0) {
+    throw new Error(
+      'Surgical patch rejected: AI did not return any valid <<<<<<< SEARCH / >>>>>>> REPLACE blocks.'
+    );
+  }
+
+  const working: Record<string, string> = { ...originalFiles };
+  const touchedPaths = new Set<string>();
+
+  for (const blk of blocks) {
+    const existing = working[blk.filePath];
+    if (existing === undefined) {
+      throw new Error(`Surgical patch rejected: file "${blk.filePath}" was not in fetched repository context.`);
+    }
+    if (!blk.search.trim()) {
+      throw new Error(`Surgical patch rejected: empty SEARCH block for "${blk.filePath}".`);
+    }
+
+    const matchIdx = existing.indexOf(blk.search);
+    if (matchIdx === -1) {
+      throw new Error(
+        `Surgical patch rejected: SEARCH block did not match "${blk.filePath}" verbatim (${blk.search.slice(0, 60).replace(/\s+/g, ' ')}…).`
+      );
+    }
+
+    // Anti-wipe guardrail: forbid deleting >80% of a substantial file
+    const nextContent =
+      existing.slice(0, matchIdx) + blk.replace + existing.slice(matchIdx + blk.search.length);
+    if (existing.length > 600 && nextContent.length < existing.length * 0.2) {
+      throw new Error(
+        `Surgical patch rejected (anti-wipe guardrail): patch would erase >80% of "${blk.filePath}".`
+      );
+    }
+
+    working[blk.filePath] = nextContent;
+    touchedPaths.add(blk.filePath);
+  }
+
+  const diffs = buildCompactDiffs(originalFiles, working, touchedPaths);
+  return { updatedFiles: working, diffs };
+}
+
+export function buildCompactDiffs(
+  originalFiles: Record<string, string>,
+  updatedFiles: Record<string, string>,
+  onlyPaths?: Iterable<string>
+): SelfUpgradeFileDiff[] {
+  const paths = onlyPaths
+    ? [...onlyPaths]
+    : Object.keys(updatedFiles).filter((p) => originalFiles[p] !== updatedFiles[p]);
+  const diffs: SelfUpgradeFileDiff[] = [];
+  for (const filePath of paths) {
+    const before = originalFiles[filePath] ?? '';
+    const after = updatedFiles[filePath] ?? '';
+    if (before === after) continue;
+    const rawDiff = computeLineDiff(before, after);
+    const compact: SelfUpgradeFileDiff['lines'] = [];
+    for (let i = 0; i < rawDiff.length; i++) {
+      const prevChanged = i > 0 && rawDiff[i - 1].type !== 'same';
+      const nextChanged = i + 1 < rawDiff.length && rawDiff[i + 1].type !== 'same';
+      if (rawDiff[i].type !== 'same' || prevChanged || nextChanged) {
+        compact.push(rawDiff[i]);
+      }
+      if (compact.length >= 60) break;
+    }
+    diffs.push({
+      path: filePath,
+      lines: compact.length > 0 ? compact : rawDiff.slice(0, 30),
+    });
+  }
+  return diffs;
+}
+
+export function selectRelevantRepoFiles(
+  treePaths: string[],
+  userPrompt: string,
+  maxFiles = 3
+): string[] {
+  const q = userPrompt.toLowerCase();
+  const eligible = treePaths.filter(
+    (p) =>
+      (p.startsWith('src/') || p.startsWith('.github/workflows/') || p === 'package.json') &&
+      /\.(ts|tsx|css|yml|json)$/.test(p)
+  );
+
+  const scorePath = (p: string): number => {
+    let score = 0;
+    const pl = p.toLowerCase();
+    if (/theme|color|style|css/.test(q) && (pl.includes('themes.ts') || pl.includes('index.css'))) {
+      score += 20;
+    }
+    if (/voice|mic|speech|tts/.test(q) && pl.includes('voice.ts')) score += 20;
+    if (/agent|pipeline/.test(q) && pl.includes('agentpipeline.ts')) score += 20;
+    if (/failover|provider|model|vision|router/.test(q) && pl.includes('aiclient.ts')) score += 20;
+    if (/clone|apk/.test(q) && (pl.includes('appcloner.ts') || pl.includes('cloneappmodal'))) score += 20;
+    if (/chat|bubble|markdown|guide/.test(q) && pl.includes('chatmessageview')) score += 18;
+    if (/setting|keystore|railway/.test(q) && pl.includes('settingsmodal')) score += 16;
+    if (/workflow|ci|action|build/.test(q) && pl.includes('build-apk.yml')) score += 18;
+    if (/media|video|image|studio/.test(q) && (pl.includes('mediaanalyzer') || pl.includes('imagestudio'))) {
+      score += 18;
+    }
+    if (pl === 'src/app.tsx') score += 5;
+    if (pl === 'src/index.css') score += 3;
+    return score;
+  };
+
+  const ranked = [...eligible]
+    .map((path) => ({ path, score: scorePath(path) }))
+    .sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+
+  const picked = ranked.filter((r) => r.score > 0).slice(0, maxFiles).map((r) => r.path);
+  if (picked.length > 0) return picked;
+  return eligible.includes('src/App.tsx') ? ['src/App.tsx'] : eligible.slice(0, Math.min(2, maxFiles));
+}
+
+export interface SelfUpgradeRunParams {
+  userPrompt: string;
+  githubConfig: GitHubConfig;
+  providersById: Record<string, CatalogProvider>;
+  configs: Record<string, ProviderConfig>;
+  settings: AppSettings;
+  primaryProviderId: string;
+  primaryModelId: string;
+  signal: AbortSignal;
+  pollIntervalMs?: number;
+  maxPollCycles?: number;
+  onUpdateConfig: (providerId: string, updater: (prev: ProviderConfig) => ProviderConfig) => void;
+  onModelAutoSwitched?: (providerId: string, modelId: string) => void;
+  onSaveCheckpoint?: (label: string, filesSnapshot: Record<string, GeneratedFile>) => void;
+  onStatusUpdate: (status: SelfUpgradeStatus, contentMd?: string) => void;
+}
+
+export async function verifySelfUpgradePreFlight(params: {
+  owner: string;
+  repo: string;
+  token: string;
+}): Promise<{ treePaths: string[]; baseSha: string; baseTreeSha: string }> {
+  const { owner, repo, token } = params;
+  if (!token.trim()) {
+    throw new Error(
+      'GitHub PAT missing. Open Settings → GitHub Auto-Push and add a PAT with `repo` and `workflow` scopes so Clone X Pro can upgrade itself safely.'
+    );
+  }
+
+  const userRes = await selfGhRequest<{ login?: string; message?: string }>('/user', token);
+  if (userRes.status >= 400 || !userRes.data.login) {
+    throw new Error(
+      `GitHub PAT check failed (${userRes.data.message || `HTTP ${userRes.status}`}). Update your PAT in Settings with repo + workflow scopes.`
+    );
+  }
+
+  const scopeHeader = userRes.headers.get('x-oauth-scopes');
+  if (scopeHeader && scopeHeader.trim().length > 0) {
+    const scopes = scopeHeader.split(',').map((s) => s.trim().toLowerCase());
+    const missing: string[] = [];
+    if (!scopes.includes('repo')) missing.push('repo');
+    if (!scopes.includes('workflow')) missing.push('workflow');
+    if (missing.length > 0) {
+      throw new Error(
+        `GitHub PAT is missing required scopes (${missing.join(', ')}). Update Settings with a token granting repo + workflow access.`
+      );
+    }
+  }
+
+  const repoRes = await selfGhRequest<{ default_branch?: string; permissions?: { push?: boolean }; message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`,
+    token
+  );
+  if (repoRes.status >= 400) {
+    throw new Error(
+      `Cannot access ${owner}/${repo} (${repoRes.data.message || `HTTP ${repoRes.status}`}). Verify repo & workflow permissions on your PAT.`
+    );
+  }
+  if (repoRes.data.permissions && repoRes.data.permissions.push === false) {
+    throw new Error(`Your GitHub PAT has read-only access to ${owner}/${repo}. Grant push/repo + workflow permissions.`);
+  }
+
+  const wfRes = await selfGhRequest<{ id?: number; message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/build-apk.yml`,
+    token
+  );
+  if (wfRes.status === 403) {
+    throw new Error(
+      `GitHub PAT lacks GitHub Actions workflow permission (HTTP 403 on build-apk.yml). Grant 'workflow' scope.`
+    );
+  }
+
+  const treeRes = await selfGhRequest<{
+    sha?: string;
+    tree?: Array<{ path: string; type: string }>;
+    message?: string;
+  }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/main?recursive=1`,
+    token
+  );
+  if (treeRes.status >= 400 || !treeRes.data.tree) {
+    throw new Error(treeRes.data.message || `Failed to read main git tree (${treeRes.status})`);
+  }
+
+  const mainRefRes = await selfGhRequest<{ object?: { sha: string }; message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/ref/heads/main`,
+    token
+  );
+  const baseSha = mainRefRes.data.object?.sha;
+  if (!baseSha) {
+    throw new Error(mainRefRes.data.message || 'Unable to resolve main branch HEAD SHA.');
+  }
+
+  const commitRes = await selfGhRequest<{ tree?: { sha: string } }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/commits/${baseSha}`,
+    token
+  );
+  const baseTreeSha = commitRes.data.tree?.sha || treeRes.data.sha || '';
+
+  const treePaths = treeRes.data.tree
+    .filter((entry) => entry.type === 'blob' && entry.path)
+    .map((entry) => entry.path);
+
+  return { treePaths, baseSha, baseTreeSha };
+}
+
+async function fetchRepoFilesByPath(params: {
+  owner: string;
+  repo: string;
+  token: string;
+  paths: string[];
+  ref?: string;
+}): Promise<Record<string, string>> {
+  const { owner, repo, token, paths, ref = 'main' } = params;
+  const out: Record<string, string> = {};
+  for (const p of paths) {
+    const res = await selfGhRequest<{ content?: string; encoding?: string; message?: string }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${p
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}?ref=${encodeURIComponent(ref)}`,
+      token
+    );
+    if (res.status >= 400 || typeof res.data.content !== 'string') {
+      throw new Error(`Failed to fetch ${p} (${res.data.message || res.status})`);
+    }
+    out[p] = decodeBase64Utf8(res.data.content);
+  }
+  return out;
+}
+
+async function commitPatchedFilesToBranch(params: {
+  owner: string;
+  repo: string;
+  token: string;
+  branchName: string;
+  parentSha: string;
+  baseTreeSha: string;
+  changedFiles: Record<string, string>;
+  commitMessage: string;
+}): Promise<{ commitSha: string; treeSha: string }> {
+  const {
+    owner,
+    repo,
+    token,
+    branchName,
+    parentSha,
+    baseTreeSha,
+    changedFiles,
+    commitMessage,
+  } = params;
+
+  const treeEntries: Array<{ path: string; mode: string; type: string; sha: string }> = [];
+  for (const [filePath, content] of Object.entries(changedFiles)) {
+    const blobRes = await selfGhRequest<{ sha?: string; message?: string }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/blobs`,
+      token,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          content: encodeBase64Utf8(content),
+          encoding: 'base64',
+        }),
+      }
+    );
+    if (!blobRes.data.sha) {
+      throw new Error(blobRes.data.message || `Blob creation failed for ${filePath}`);
+    }
+    treeEntries.push({
+      path: filePath,
+      mode: '100644',
+      type: 'blob',
+      sha: blobRes.data.sha,
+    });
+  }
+
+  const treeRes = await selfGhRequest<{ sha?: string; message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        base_tree: baseTreeSha,
+        tree: treeEntries,
+      }),
+    }
+  );
+  if (!treeRes.data.sha) {
+    throw new Error(treeRes.data.message || 'Tree creation failed');
+  }
+
+  const commitRes = await selfGhRequest<{ sha?: string; message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/commits`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        message: commitMessage,
+        tree: treeRes.data.sha,
+        parents: [parentSha],
+      }),
+    }
+  );
+  if (!commitRes.data.sha) {
+    throw new Error(commitRes.data.message || 'Commit creation failed');
+  }
+
+  const updateRes = await selfGhRequest<{ message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs/heads/${encodeURIComponent(branchName)}`,
+    token,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ sha: commitRes.data.sha, force: false }),
+    }
+  );
+  if (updateRes.status >= 400) {
+    throw new Error(updateRes.data.message || `Failed to advance branch ${branchName}`);
+  }
+
+  return { commitSha: commitRes.data.sha, treeSha: treeRes.data.sha };
+}
+
+async function dispatchAndPollBranchCi(params: {
+  owner: string;
+  repo: string;
+  token: string;
+  branchName: string;
+  commitSha: string;
+  signal: AbortSignal;
+  pollIntervalMs: number;
+  maxPollCycles: number;
+  onTick: (statusText: string, runUrl?: string) => void;
+}): Promise<{ runId?: number; conclusion: string; htmlUrl: string }> {
+  const {
+    owner,
+    repo,
+    token,
+    branchName,
+    commitSha,
+    signal,
+    pollIntervalMs,
+    maxPollCycles,
+    onTick,
+  } = params;
+
+  const dispatchRes = await selfGhRequest<{ message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/workflows/build-apk.yml/dispatches`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({ ref: branchName }),
+    }
+  );
+  if (dispatchRes.status >= 400) {
+    throw new Error(
+      `Failed to trigger build-apk.yml on ${branchName}: ${dispatchRes.data.message || `HTTP ${dispatchRes.status}`}`
+    );
+  }
+
+  let runUrl = `https://github.com/${owner}/${repo}/actions`;
+  let runId: number | undefined;
+  let conclusion = 'timed_out';
+
+  for (let i = 0; i < maxPollCycles; i++) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    await sleepWithAbort(pollIntervalMs, signal);
+
+    const runsRes = await selfGhRequest<{
+      workflow_runs?: Array<{
+        id: number;
+        status: string;
+        conclusion: string | null;
+        head_sha: string;
+        html_url: string;
+      }>;
+    }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?branch=${encodeURIComponent(branchName)}&per_page=5`,
+      token
+    );
+
+    const matched =
+      runsRes.data.workflow_runs?.find((r) => r.head_sha === commitSha) ||
+      runsRes.data.workflow_runs?.[0];
+
+    if (!matched) {
+      onTick('queued (waiting for GitHub runner)', runUrl);
+      continue;
+    }
+
+    runId = matched.id;
+    runUrl = matched.html_url;
+    if (matched.status === 'completed') {
+      conclusion = matched.conclusion || 'failure';
+      onTick(`completed (${conclusion})`, runUrl);
+      return { runId, conclusion, htmlUrl: runUrl };
+    }
+    onTick(matched.status || 'in_progress', runUrl);
+  }
+
+  return { runId, conclusion, htmlUrl: runUrl };
+}
+
+export async function runChatSelfUpgradePipeline(
+  params: SelfUpgradeRunParams
+): Promise<SelfUpgradeStatus> {
+  const {
+    userPrompt,
+    githubConfig,
+    providersById,
+    configs,
+    settings,
+    primaryProviderId,
+    primaryModelId,
+    signal,
+    pollIntervalMs = 8_000,
+    maxPollCycles = 24,
+    onUpdateConfig,
+    onModelAutoSwitched,
+    onSaveCheckpoint,
+    onStatusUpdate,
+  } = params;
+
+  const owner =
+    githubConfig.repo.trim() === SELF_UPGRADE_REPO_NAME && githubConfig.username.trim()
+      ? githubConfig.username.trim()
+      : SELF_UPGRADE_REPO_OWNER;
+  const repo = SELF_UPGRADE_REPO_NAME;
+  const repoSlug = `${owner}/${repo}`;
+  const token = githubConfig.token.trim();
+
+  const log = (level: 'info' | 'success' | 'warn' | 'error', msg: string) => {
+    appendActivityLog('GitHub', level, `[Self-Upgrade] ${msg}`);
+  };
+
+  // 1. Pre-flight check
+  onStatusUpdate({
+    kind: 'code',
+    stage: 'preflight',
+    stageLabel: 'Pre-flight: verifying GitHub PAT & fetching main file tree…',
+    repoSlug,
+  });
+  log('info', `Pre-flight check on ${repoSlug}…`);
+
+  const { treePaths, baseSha, baseTreeSha } = await verifySelfUpgradePreFlight({
+    owner,
+    repo,
+    token,
+  });
+
+  // 2. Selective context fetch (only 1-3 relevant files)
+  const targetPaths = selectRelevantRepoFiles(treePaths, userPrompt, 3);
+  onStatusUpdate({
+    kind: 'code',
+    stage: 'tree',
+    stageLabel: `Fetching ${targetPaths.length} target file(s)…`,
+    repoSlug,
+    selectedFiles: targetPaths,
+  });
+  log('info', `Fetching target files: ${targetPaths.join(', ')}`);
+
+  const originalFiles = await fetchRepoFilesByPath({
+    owner,
+    repo,
+    token,
+    paths: targetPaths,
+    ref: 'main',
+  });
+
+  // Save pre-upgrade checkpoint snapshot
+  const snapshotMap: Record<string, GeneratedFile> = {};
+  for (const [p, content] of Object.entries(originalFiles)) {
+    snapshotMap[p] = {
+      path: p,
+      content,
+      updatedAt: Date.now(),
+      agentName: 'Self-Upgrade Checkpoint',
+    };
+  }
+  const checkpointNote = `Checkpoint saved (${Object.keys(snapshotMap).length} files prior to self-upgrade)`;
+  onSaveCheckpoint?.(`Pre-Self-Upgrade (${targetPaths[0] || 'main'})`, snapshotMap);
+  log('info', checkpointNote);
+
+  // 3. Strict SEARCH / REPLACE surgical patch generation
+  onStatusUpdate({
+    kind: 'code',
+    stage: 'patching',
+    stageLabel: 'Generating surgical SEARCH / REPLACE patch…',
+    repoSlug,
+    selectedFiles: targetPaths,
+    checkpointNote,
+  });
+
+  const fileBundle = Object.entries(originalFiles)
+    .map(([p, content]) => `=== FILE: ${p} ===\n${content.slice(0, 12_000)}`)
+    .join('\n\n');
+
+  const patchPrompt = [
+    `Upgrade Clone X Pro (${repoSlug}) cleanly for this user request:`,
+    `"${userPrompt}"`,
+    ``,
+    `Return ONLY surgical SEARCH / REPLACE patch blocks using this EXACT syntax (never output full files):`,
+    `FILE: <exact file path>`,
+    `<<<<<<< SEARCH`,
+    `<exact verbatim lines copied from the file below>`,
+    `=======`,
+    `<replacement lines>`,
+    `>>>>>>> REPLACE`,
+    ``,
+    `Source files:`,
+    fileBundle,
+  ].join('\n');
+
+  const patchReply = await executeWithAutoFailover({
+    providersById,
+    configs,
+    settings,
+    primaryProviderId,
+    primaryModelId,
+    messages: [{ id: `su_${Date.now()}`, role: 'user', content: patchPrompt, createdAt: Date.now() }],
+    systemPromptOverride:
+      'You are an exact code-patching assistant. Emit ONLY FILE: + <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks matching the provided files character-for-character.',
+    signal,
+    onUpdateConfig,
+    onModelAutoSwitched,
+    onProgress: () => {},
+  });
+
+  const blocks = parseSearchReplaceBlocks(patchReply.content, targetPaths[0]);
+  let { updatedFiles, diffs } = applySurgicalSearchReplacePatches({
+    originalFiles,
+    blocks,
+  });
+  let currentFiles: Record<string, string> = { ...updatedFiles };
+
+  // 4. Create isolated temp branch self-upgrade/<timestamp> from main
+  const branchName = `self-upgrade/${Date.now()}`;
+  onStatusUpdate({
+    kind: 'code',
+    stage: 'branch',
+    stageLabel: `Creating branch ${branchName} & committing surgical patch…`,
+    repoSlug,
+    branchName,
+    selectedFiles: targetPaths,
+    checkpointNote,
+    diffs,
+  });
+  log('info', `Creating isolated branch ${branchName} from main (${baseSha.slice(0, 7)})`);
+
+  const createRefRes = await selfGhRequest<{ message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ref: `refs/heads/${branchName}`,
+        sha: baseSha,
+      }),
+    }
+  );
+  if (createRefRes.status >= 400) {
+    throw new Error(
+      `Failed to create branch ${branchName}: ${createRefRes.data.message || `HTTP ${createRefRes.status}`}`
+    );
+  }
+
+  let changedOnly: Record<string, string> = {};
+  for (const [p, content] of Object.entries(currentFiles)) {
+    if (originalFiles[p] !== content) changedOnly[p] = content;
+  }
+
+  let committed = await commitPatchedFilesToBranch({
+    owner,
+    repo,
+    token,
+    branchName,
+    parentSha: baseSha,
+    baseTreeSha,
+    changedFiles: changedOnly,
+    commitMessage: `feat(self-upgrade): ${userPrompt.slice(0, 60)}`,
+  });
+
+  // 5. Branch CI Gate + Max 2 Auto-Heal Retries
+  let ciResult = await dispatchAndPollBranchCi({
+    owner,
+    repo,
+    token,
+    branchName,
+    commitSha: committed.commitSha,
+    signal,
+    pollIntervalMs,
+    maxPollCycles,
+    onTick: (statusText, runUrl) => {
+      onStatusUpdate({
+        kind: 'code',
+        stage: 'ci',
+        stageLabel: `Running CI build on ${branchName} (${statusText})…`,
+        repoSlug,
+        branchName,
+        selectedFiles: targetPaths,
+        checkpointNote,
+        diffs,
+        ciStatus: statusText,
+        ciRunUrl: runUrl,
+      });
+      log('info', `CI ${branchName}: ${statusText}`);
+    },
+  });
+
+  for (let healAttempt = 1; healAttempt <= 2 && ciResult.conclusion !== 'success'; healAttempt++) {
+    if (!ciResult.runId) break;
+    log('warn', `CI failed (${ciResult.conclusion}) — auto-heal attempt ${healAttempt}/2`);
+    onStatusUpdate({
+      kind: 'code',
+      stage: 'healing',
+      stageLabel: `CI failed — auto-healing build (${healAttempt}/2)…`,
+      repoSlug,
+      branchName,
+      selectedFiles: targetPaths,
+      checkpointNote,
+      diffs,
+      ciStatus: `healing (${healAttempt}/2)`,
+      ciRunUrl: ciResult.htmlUrl,
+    });
+
+    const errLogs = await fetchFailedActionsJobLogs(
+      { username: owner, repo, branch: branchName, token },
+      ciResult.runId
+    );
+    const healBundle = Object.entries(changedOnly)
+      .map(([p, content]) => `=== FILE: ${p} ===\n${content.slice(0, 12_000)}`)
+      .join('\n\n');
+
+    const healReply = await executeWithAutoFailover({
+      providersById,
+      configs,
+      settings,
+      primaryProviderId,
+      primaryModelId,
+      messages: [
+        {
+          id: `su_heal_${Date.now()}`,
+          role: 'user',
+          content: [
+            `CI build on branch ${branchName} failed with:`,
+            errLogs || `Conclusion: ${ciResult.conclusion}`,
+            ``,
+            `Fix this using strict FILE: + <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks ONLY:`,
+            healBundle,
+          ].join('\n'),
+          createdAt: Date.now(),
+        },
+      ],
+      systemPromptOverride:
+        'Fix the failing TypeScript/Vitest/Gradle CI error using exact SEARCH / REPLACE blocks only.',
+      signal,
+      onUpdateConfig,
+      onModelAutoSwitched,
+      onProgress: () => {},
+    });
+
+    const healBlocks = parseSearchReplaceBlocks(healReply.content, Object.keys(changedOnly)[0]);
+    const healed = applySurgicalSearchReplacePatches({
+      originalFiles: currentFiles,
+      blocks: healBlocks,
+    });
+    currentFiles = healed.updatedFiles;
+    diffs = buildCompactDiffs(originalFiles, currentFiles);
+
+    changedOnly = {};
+    for (const [p, content] of Object.entries(currentFiles)) {
+      if (originalFiles[p] !== content) changedOnly[p] = content;
+    }
+
+    committed = await commitPatchedFilesToBranch({
+      owner,
+      repo,
+      token,
+      branchName,
+      parentSha: committed.commitSha,
+      baseTreeSha: committed.treeSha,
+      changedFiles: changedOnly,
+      commitMessage: `fix(self-upgrade): auto-heal attempt ${healAttempt}`,
+    });
+
+    ciResult = await dispatchAndPollBranchCi({
+      owner,
+      repo,
+      token,
+      branchName,
+      commitSha: committed.commitSha,
+      signal,
+      pollIntervalMs,
+      maxPollCycles,
+      onTick: (statusText, runUrl) => {
+        onStatusUpdate({
+          kind: 'code',
+          stage: 'ci',
+          stageLabel: `Re-running CI after heal #${healAttempt} (${statusText})…`,
+          repoSlug,
+          branchName,
+          selectedFiles: targetPaths,
+          checkpointNote,
+          diffs,
+          ciStatus: statusText,
+          ciRunUrl: runUrl,
+        });
+      },
+    });
+  }
+
+  if (ciResult.conclusion !== 'success') {
+    log('error', `CI did not pass on ${branchName} (${ciResult.conclusion}). Main left untouched.`);
+    throw new Error(
+      `Self-upgrade stopped cleanly before merging to main because CI reported "${ciResult.conclusion}". Inspect logs: ${ciResult.htmlUrl}`
+    );
+  }
+
+  // 6. Merge verified branch into main
+  onStatusUpdate({
+    kind: 'code',
+    stage: 'merging',
+    stageLabel: `CI passed! Merging ${branchName} → main…`,
+    repoSlug,
+    branchName,
+    selectedFiles: targetPaths,
+    checkpointNote,
+    diffs,
+    ciStatus: 'success',
+    ciRunUrl: ciResult.htmlUrl,
+  });
+  log('success', `Branch CI passed! Merging ${branchName} → main`);
+
+  const mergeRes = await selfGhRequest<{ sha?: string; message?: string }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/merges`,
+    token,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        base: 'main',
+        head: branchName,
+        commit_message: `chore(self-upgrade): merge verified upgrade ${branchName}`,
+      }),
+    }
+  );
+  if (mergeRes.status >= 400 || !mergeRes.data.sha) {
+    throw new Error(
+      `Failed to merge ${branchName} into main: ${mergeRes.data.message || `HTTP ${mergeRes.status}`}`
+    );
+  }
+
+  // 7. Fetch latest release APK asset URL
+  let apkDownloadUrl: string | undefined;
+  try {
+    const rel = await selfGhRequest<{
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
+      token
+    );
+    apkDownloadUrl = rel.data.assets?.find((a) => a.name?.endsWith('.apk'))?.browser_download_url;
+  } catch {
+    // Release link falls back to repo releases URL below
+  }
+
+  const finalApkUrl =
+    apkDownloadUrl || `https://github.com/${owner}/${repo}/releases/latest`;
+  log('success', `Merged to main (${mergeRes.data.sha.slice(0, 7)}). APK: ${finalApkUrl}`);
+
+  const finalStatus: SelfUpgradeStatus = {
+    kind: 'code',
+    stage: 'done',
+    stageLabel: 'Self-upgrade merged & APK ready!',
+    repoSlug,
+    branchName,
+    selectedFiles: targetPaths,
+    checkpointNote,
+    diffs,
+    ciStatus: 'success',
+    ciRunUrl: ciResult.htmlUrl,
+    mergeCommitSha: mergeRes.data.sha,
+    apkDownloadUrl: finalApkUrl,
+  };
+  onStatusUpdate(
+    finalStatus,
+    `Self-upgrade complete! Verified on branch \`${branchName}\` via GitHub Actions and merged cleanly to \`main\` (\`${mergeRes.data.sha.slice(0, 7)}\`).`
+  );
+  return finalStatus;
+}

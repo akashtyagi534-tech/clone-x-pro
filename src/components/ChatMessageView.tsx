@@ -335,6 +335,139 @@ export function ChatMessageView({
           </div>
         )}
 
+        {/* Chat-Driven Self-Upgrade Progress, Red/Green Diff & Release APK Card */}
+        {message.selfUpgrade && (
+          <div
+            style={{
+              padding: 11,
+              borderRadius: 11,
+              background:
+                message.selfUpgrade.stage === 'done' || message.selfUpgrade.stage === 'theme-applied'
+                  ? 'rgba(16, 185, 129, 0.08)'
+                  : 'var(--bg-elevated)',
+              border:
+                message.selfUpgrade.stage === 'done' || message.selfUpgrade.stage === 'theme-applied'
+                  ? '1px solid rgba(16, 185, 129, 0.4)'
+                  : '1px solid var(--border-strong)',
+              marginBottom: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              fontSize: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span style={{ fontWeight: 700, color: 'var(--accent-primary)' }}>
+                {message.selfUpgrade.kind === 'theme'
+                  ? 'Live Theme Self-Upgrade'
+                  : `Self-Upgrade Pipeline (${message.selfUpgrade.repoSlug})`}
+              </span>
+              <span className="cx-mono cx-badge connected">{message.selfUpgrade.stage}</span>
+            </div>
+
+            <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+              {message.selfUpgrade.stageLabel}
+            </div>
+
+            {message.selfUpgrade.checkpointNote && (
+              <div className="cx-mono" style={{ fontSize: 11, color: '#34d399' }}>
+                ✓ {message.selfUpgrade.checkpointNote}
+              </div>
+            )}
+
+            {message.selfUpgrade.branchName && (
+              <div className="cx-mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                Branch: {message.selfUpgrade.branchName}
+                {message.selfUpgrade.ciStatus ? ` • CI: ${message.selfUpgrade.ciStatus}` : ''}
+                {message.selfUpgrade.mergeCommitSha
+                  ? ` • Merged: ${message.selfUpgrade.mergeCommitSha.slice(0, 8)}`
+                  : ''}
+              </div>
+            )}
+
+            {message.selfUpgrade.diffs && message.selfUpgrade.diffs.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {message.selfUpgrade.diffs.map((d) => (
+                  <div
+                    key={d.path}
+                    style={{
+                      borderRadius: 8,
+                      overflow: 'hidden',
+                      border: '1px solid var(--border-subtle)',
+                      background: '#06090f',
+                    }}
+                  >
+                    <div
+                      className="cx-mono"
+                      style={{
+                        padding: '4px 8px',
+                        fontSize: 11,
+                        background: 'var(--code-header-bg)',
+                        color: 'var(--accent-primary)',
+                        borderBottom: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      {d.path}
+                    </div>
+                    <div className="cx-mono" style={{ maxHeight: 160, overflowY: 'auto', fontSize: 10.5 }}>
+                      {d.lines.map((ln, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            padding: '1px 8px',
+                            whiteSpace: 'pre',
+                            overflowX: 'auto',
+                            background:
+                              ln.type === 'add'
+                                ? 'rgba(16, 185, 129, 0.16)'
+                                : ln.type === 'remove'
+                                  ? 'rgba(239, 68, 68, 0.16)'
+                                  : 'transparent',
+                            color:
+                              ln.type === 'add'
+                                ? '#6ee7b7'
+                                : ln.type === 'remove'
+                                  ? '#fca5a5'
+                                  : '#94a3b8',
+                          }}
+                        >
+                          {ln.type === 'add' ? '+ ' : ln.type === 'remove' ? '- ' : '  '}
+                          {ln.text}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {message.selfUpgrade.ciRunUrl && (
+                <a
+                  href={message.selfUpgrade.ciRunUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cx-badge connected"
+                  style={{ textDecoration: 'none' }}
+                >
+                  Actions Run <ExternalLink size={11} />
+                </a>
+              )}
+              {message.selfUpgrade.apkDownloadUrl && (
+                <a
+                  href={message.selfUpgrade.apkDownloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cx-primary-btn"
+                  style={{ textDecoration: 'none', padding: '6px 12px', fontSize: 12 }}
+                >
+                  <Download size={13} /> Download Self-Upgraded APK
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* GitHub Push & Auto-Built APK Card */}
         {!message.easyProgress && message.githubPush && (
           <div

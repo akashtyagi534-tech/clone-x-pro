@@ -104,6 +104,12 @@ import {
   discoverLivePollinationsModels,
   pickHealthyPollinationsModel,
 } from './lib/pollinationsDiscovery';
+import {
+  detectSelfUpgradeIntent,
+  extractCustomThemeFromPrompt,
+  runChatSelfUpgradePipeline,
+  validateThemeCssVars,
+} from './lib/selfUpgrade';
 import { deployProjectToRailway } from './lib/railwayClient';
 import {
   createNewWorkspace,
@@ -876,7 +882,12 @@ export function App({ initialUiMode }: AppProps) {
       );
     }
 
+    const selfIntent = !hasAttachedMedia
+      ? detectSelfUpgradeIntent(trimmedInput)
+      : { isSelfUpgrade: false, kind: 'code' as const };
+
     if (
+      !selfIntent.isSelfUpgrade &&
       overrideMode === undefined &&
       isEasyMode &&
       composerMode === 'chat' &&
@@ -1125,7 +1136,59 @@ export function App({ initialUiMode }: AppProps) {
     abortRef.current = controller;
 
     try {
-      if (modeToRun === 'agent-pipeline' || modeToRun === 'clone-app' || modeToRun === 'fix-code') {
+      if (selfIntent.isSelfUpgrade) {
+        if (selfIntent.kind === 'theme') {
+          const extracted = extractCustomThemeFromPrompt(trimmedInput);
+          const validated = validateThemeCssVars(extracted.cssVars);
+          if (!validated.ok) {
+            throw new Error(validated.error || 'Unable to validate custom theme hex tokens.');
+          }
+          setSettings((prev) => ({
+            ...prev,
+            themePreset: 'custom',
+            customTheme: extracted.customTheme,
+          }));
+          applyThemeToDocument('custom', extracted.customTheme);
+          handleAppendLog(
+            'AI',
+            'success',
+            `[Self-Upgrade] Hot-applied "${extracted.label}" (${validated.normalized['--accent-primary']}) with zero APK rebuild.`
+          );
+          const tokenLines = Object.entries(validated.normalized)
+            .map(([k, v]) => `- \`${k}\`: \`${v}\``)
+            .join('\n');
+          createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+            content: `Applied **"${extracted.label}"** live right now — saved persistently without rebuilding the APK:\n${tokenLines}`,
+            selfUpgrade: {
+              kind: 'theme',
+              stage: 'theme-applied',
+              stageLabel: `Applied "${extracted.label}" live & saved persistently`,
+              repoSlug: `${githubConfig.username || 'akashtyagi534-tech'}/clone-x-pro`,
+              appliedThemeSummary: `${validated.normalized['--bg-canvas']} / ${validated.normalized['--accent-primary']}`,
+            },
+          });
+        } else {
+          await runChatSelfUpgradePipeline({
+            userPrompt: trimmedInput,
+            githubConfig,
+            providersById,
+            configs,
+            settings,
+            primaryProviderId: selection.providerId,
+            primaryModelId: selection.modelId,
+            signal: controller.signal,
+            onUpdateConfig: handleUpdateConfig,
+            onModelAutoSwitched: handleModelAutoSwitched,
+            onSaveCheckpoint: (label, snapFiles) => handleSaveCheckpoint(label, snapFiles),
+            onStatusUpdate: (selfUpgrade, contentMd) => {
+              createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+                selfUpgrade,
+                ...(contentMd ? { content: contentMd } : {}),
+              });
+            },
+          });
+        }
+      } else if (modeToRun === 'agent-pipeline' || modeToRun === 'clone-app' || modeToRun === 'fix-code') {
         const pipeStarted = Date.now();
         const result = await runElevenAgentPipeline({
           userPrompt: trimmed,
