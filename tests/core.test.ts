@@ -26,6 +26,13 @@ import {
   parseSsePayloadLine,
 } from '../src/lib/aiClient';
 import { ChatMessageView } from '../src/components/ChatMessageView';
+import { ThemeModal } from '../src/components/ThemeModal';
+import {
+  THEME_CATEGORIES,
+  THEME_GALLERY,
+  normalizeThemeId,
+  resolveThemeCssVars,
+} from '../src/lib/themes';
 import {
   ELEVEN_AGENT_DEFINITIONS,
   extractGeneratedFiles,
@@ -795,5 +802,77 @@ describe('Instant Multi-Provider Auto-Failover Router', () => {
       globalThis.fetch = originalFetch;
       clearAllRouteCooldowns();
     }
+  });
+});
+
+describe('Theme Studio & 18-Theme Gallery', () => {
+  it('defines all 18 curated themes across 5 categories plus legacy normalization', () => {
+    expect(THEME_GALLERY.length).toBe(18);
+    expect(THEME_CATEGORIES.map((c) => c.label)).toEqual([
+      'All',
+      'Pro Dark',
+      'Neon / Gamer',
+      'Cute / Pastel',
+      'Royal',
+      'Light / Minimal',
+    ]);
+
+    expect(THEME_GALLERY.filter((t) => t.category === 'pro-dark').length).toBe(4);
+    expect(THEME_GALLERY.filter((t) => t.category === 'neon-gamer').length).toBe(4);
+    expect(THEME_GALLERY.filter((t) => t.category === 'cute-pastel').length).toBe(4);
+    expect(THEME_GALLERY.filter((t) => t.category === 'royal').length).toBe(3);
+    expect(THEME_GALLERY.filter((t) => t.category === 'light-minimal').length).toBe(3);
+
+    expect(normalizeThemeId('obsidian')).toBe('obsidian-pro');
+    expect(normalizeThemeId('midnight-purple')).toBe('electric-violet');
+    expect(normalizeThemeId('neon-cyan')).toBe('arctic-frost');
+    expect(normalizeThemeId('custom')).toBe('custom');
+
+    const snow = resolveThemeCssVars('pure-snow');
+    expect(snow.isLight).toBe(true);
+    expect(snow.vars['--bg-canvas']).toBe('#f8fafc');
+    expect(snow.vars['--bg-panel']).toBe('#ffffff');
+    expect(snow.vars['--accent-primary']).toBe('#2563eb');
+    expect(snow.vars['--text-primary']).toBe('#0f172a');
+
+    const cyber = resolveThemeCssVars('cyberpunk-2077');
+    expect(cyber.isLight).toBe(false);
+    expect(cyber.vars['--bg-canvas']).toBe('#090612');
+    expect(cyber.vars['--accent-primary']).toBe('#ff007f');
+    expect(cyber.vars['--accent-secondary']).toBe('#00f0ff');
+
+    const customLight = resolveThemeCssVars('custom', {
+      canvas: '#fff0f5',
+      accent: '#d946ef',
+      bubble: '#1f1229',
+    });
+    expect(customLight.vars['--bg-canvas']).toBe('#fff0f5');
+    expect(customLight.vars['--accent-primary']).toBe('#d946ef');
+    expect(customLight.vars['--user-bubble-bg']).toBe('#1f1229');
+    expect(customLight.vars['--text-primary']).toBe('#0f172a');
+    expect(customLight.vars['--user-bubble-text']).toBe('#f8fafc');
+  });
+
+  it('renders ThemeModal with all 18 cards, filter tabs, and My Custom Theme color pickers', () => {
+    const html = renderToString(
+      createElement(ThemeModal, {
+        open: true,
+        activeTheme: 'obsidian-pro',
+        onClose: () => {},
+        onSelectTheme: () => {},
+        onUpdateCustomTheme: () => {},
+      })
+    );
+
+    expect(html).toContain('Theme Studio');
+    expect(html).toContain('Obsidian Pro');
+    expect(html).toContain('Cyberpunk 2077');
+    expect(html).toContain('Blossom Pink');
+    expect(html).toContain('Royal Gold');
+    expect(html).toContain('Rose Quartz Light');
+    expect(html).toContain('My Custom Theme');
+    expect(html).toContain('Background');
+    expect(html).toContain('Accent');
+    expect(html).toContain('Bubble');
   });
 });

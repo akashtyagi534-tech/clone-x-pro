@@ -11,6 +11,7 @@ import {
   MessageSquarePlus,
   Mic,
   MicOff,
+  Palette,
   Plug,
   Send,
   Settings,
@@ -29,6 +30,7 @@ import { LiveFilesDrawer } from './components/LiveFilesDrawer';
 import { ModelPickerModal } from './components/ModelPickerModal';
 import { ProviderDrawer } from './components/ProviderDrawer';
 import { SettingsModal } from './components/SettingsModal';
+import { ThemeModal } from './components/ThemeModal';
 import { runElevenAgentPipeline } from './lib/agentPipeline';
 import {
   clearRouteCooldown,
@@ -45,6 +47,7 @@ import {
 } from './lib/catalog';
 import { RateLimitCooldownError, sanitizeUserFacingError } from './lib/cooldown';
 import { pushLiveFilesToGitHub } from './lib/githubClient';
+import { applyThemeToDocument } from './lib/themes';
 import {
   discoverLivePollinationsModels,
   pickHealthyPollinationsModel,
@@ -82,7 +85,6 @@ import type {
   GitHubConfig,
   ProviderConfig,
   TargetStack,
-  ThemePreset,
   ThinkingLevel,
 } from './types/ai';
 
@@ -158,6 +160,7 @@ export function App() {
   const [providersOpen, setProvidersOpen] = useState(false);
   const [providerDrawerInitialId, setProviderDrawerInitialId] = useState<string | null>(null);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
@@ -177,10 +180,8 @@ export function App() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
-    if (typeof document !== 'undefined') {
-      document.documentElement.setAttribute('data-theme', settings.themePreset || 'obsidian');
-    }
-  }, [settings.themePreset]);
+    applyThemeToDocument(settings.themePreset, settings.customTheme);
+  }, [settings.themePreset, settings.customTheme]);
 
   useEffect(() => {
     loadInitialCatalog()
@@ -896,12 +897,6 @@ export function App() {
     setSettings((prev) => ({ ...prev, targetStack: next }));
   };
 
-  const cycleThemePreset = () => {
-    const order: ThemePreset[] = ['obsidian', 'midnight-purple', 'neon-cyan'];
-    const next = order[(order.indexOf(settings.themePreset || 'obsidian') + 1) % order.length];
-    setSettings((prev) => ({ ...prev, themePreset: next }));
-  };
-
   const handleAnalyzeCloneFile = async (file: File | undefined) => {
     if (!file) return;
     setAnalyzingArchive(true);
@@ -975,7 +970,7 @@ export function App() {
             <span className="cx-model-pill-provider">
               <span>{activeProvider?.name || selection.providerId}</span>
               {activeIsKeyless && (
-                <span style={{ color: '#34d399', fontWeight: 700 }}>• FREE</span>
+                <span style={{ color: 'var(--free-green-text)', fontWeight: 700 }}>• FREE</span>
               )}
             </span>
             <span className="cx-model-pill-name cx-mono">{selection.modelId}</span>
@@ -1226,6 +1221,13 @@ export function App() {
             </button>
             <button
               type="button"
+              className="cx-chip"
+              onClick={() => setThemeModalOpen(true)}
+            >
+              <Palette size={11} /> Themes
+            </button>
+            <button
+              type="button"
               className={`cx-chip ${composerMode === 'fix-code' ? 'active' : ''}`}
               onClick={() => setComposerMode('fix-code')}
             >
@@ -1370,12 +1372,12 @@ export function App() {
                 fontSize: 11.5,
               }}
             >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#34d399' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: 'var(--free-green-text)' }}>
                 <Clock size={13} />
                 Free lane busy ({cooldownProviderName || 'Free'}) — ready in{' '}
                 <strong className="cx-mono">{cooldownSeconds}s</strong>
               </span>
-              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: '#cbd5e1', cursor: 'pointer' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
                   checked={settings.autoRetryAfterCooldown}
@@ -1477,7 +1479,7 @@ export function App() {
         activeThreadId={activeThreadId}
         connectedCount={connectedCount}
         totalProviders={allProviders.length}
-        themePreset={settings.themePreset || 'obsidian'}
+        themePreset={settings.themePreset || 'obsidian-pro'}
         liveFilesCount={liveFilesCount}
         onClose={() => setHistoryOpen(false)}
         onNewChat={handleNewChat}
@@ -1491,7 +1493,7 @@ export function App() {
           setProvidersOpen(true);
         }}
         onOpenSettings={() => setSettingsOpen(true)}
-        onCycleTheme={cycleThemePreset}
+        onOpenThemeStudio={() => setThemeModalOpen(true)}
         onOpenLiveFiles={() => setLiveFilesOpen(true)}
         onStartAgentBuild={() => setComposerMode('agent-pipeline')}
         onStartCloneApp={() => setComposerMode('clone-app')}
@@ -1588,10 +1590,28 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         onSave={setSettings}
         onSaveGitHub={setGithubConfig}
+        onOpenThemeStudio={() => setThemeModalOpen(true)}
         onClearAllThreads={() => {
           setThreads([]);
           setActiveThreadId(null);
         }}
+      />
+
+      <ThemeModal
+        open={themeModalOpen}
+        activeTheme={settings.themePreset || 'obsidian-pro'}
+        customTheme={settings.customTheme}
+        onClose={() => setThemeModalOpen(false)}
+        onSelectTheme={(themeId) =>
+          setSettings((prev) => ({ ...prev, themePreset: themeId }))
+        }
+        onUpdateCustomTheme={(custom) =>
+          setSettings((prev) => ({
+            ...prev,
+            themePreset: 'custom',
+            customTheme: custom,
+          }))
+        }
       />
     </div>
   );

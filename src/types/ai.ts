@@ -15,7 +15,39 @@ export type ComposerMode =
   | 'fix-code'
   | 'push-github';
 
-export type ThemePreset = 'obsidian' | 'midnight-purple' | 'neon-cyan';
+export type ThemeCategory =
+  | 'pro-dark'
+  | 'neon-gamer'
+  | 'cute-pastel'
+  | 'royal'
+  | 'light-minimal';
+
+export type ThemePreset =
+  | 'obsidian-pro'
+  | 'matrix-terminal'
+  | 'midnight-slate'
+  | 'graphite-ember'
+  | 'cyberpunk-2077'
+  | 'electric-violet'
+  | 'lava-crimson'
+  | 'arctic-frost'
+  | 'blossom-pink'
+  | 'lavender-dream'
+  | 'peach-sunset'
+  | 'mint-matcha'
+  | 'royal-gold'
+  | 'emerald-velvet'
+  | 'sapphire-luxe'
+  | 'pure-snow'
+  | 'warm-cream'
+  | 'rose-quartz-light'
+  | 'custom';
+
+export interface CustomThemeConfig {
+  canvas: string;
+  accent: string;
+  bubble: string;
+}
 
 export interface AppBlueprint {
   fileName: string;
@@ -201,6 +233,7 @@ export interface AppSettings {
   thinkingLevel: ThinkingLevel;
   targetStack: TargetStack;
   themePreset: ThemePreset;
+  customTheme?: CustomThemeConfig;
   freeEndpointPresets: Array<{
     id: string;
     name: string;

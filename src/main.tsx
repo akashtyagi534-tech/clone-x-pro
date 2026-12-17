@@ -1,7 +1,16 @@
 import { StrictMode, Component, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { loadSettings } from './lib/storage';
+import { applyThemeToDocument } from './lib/themes';
 import './index.css';
+
+try {
+  const initialSettings = loadSettings();
+  applyThemeToDocument(initialSettings.themePreset, initialSettings.customTheme);
+} catch {
+  // Default CSS theme variables remain active if localStorage is restricted
+}
 
 interface ErrorBoundaryState {
   error: Error | null;

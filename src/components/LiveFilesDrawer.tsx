@@ -223,7 +223,7 @@ export function LiveFilesDrawer({
                 padding: '8px 12px',
                 overflowX: 'auto',
                 borderBottom: '1px solid var(--border-subtle)',
-                background: '#0d1017',
+                background: 'var(--bg-elevated)',
               }}
             >
               {fileList.map((file) => {
@@ -302,7 +302,7 @@ export function LiveFilesDrawer({
                     margin: 0,
                     padding: 12,
                     overflow: 'auto',
-                    background: '#080a0f',
+                    background: 'var(--code-bg)',
                     fontFamily: 'var(--font-mono)',
                     fontSize: 12,
                     lineHeight: 1.55,

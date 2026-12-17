@@ -1,3 +1,4 @@
+import { DEFAULT_CUSTOM_THEME, normalizeThemeId } from './themes';
 import type {
   AppSettings,
   ChatThread,
@@ -61,7 +62,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   turboMode: false,
   thinkingLevel: 'high',
   targetStack: 'flutter',
-  themePreset: 'obsidian',
+  themePreset: 'obsidian-pro',
+  customTheme: { ...DEFAULT_CUSTOM_THEME },
   freeEndpointPresets: [
     {
       id: 'pollinations-free',
@@ -155,6 +157,10 @@ export function loadSettings(): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    themePreset: normalizeThemeId(stored.themePreset),
+    customTheme: stored.customTheme
+      ? { ...DEFAULT_CUSTOM_THEME, ...stored.customTheme }
+      : { ...DEFAULT_CUSTOM_THEME },
     freeEndpointPresets: presets,
   };
 }

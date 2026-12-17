@@ -13,6 +13,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { resolveThemeDisplayName } from '../lib/themes';
 import type { ChatThread, ThemePreset } from '../types/ai';
 
 interface HistoryDrawerProps {
@@ -29,7 +30,7 @@ interface HistoryDrawerProps {
   onDeleteThread: (id: string) => void;
   onOpenConnect: () => void;
   onOpenSettings: () => void;
-  onCycleTheme: () => void;
+  onOpenThemeStudio: () => void;
   onOpenLiveFiles: () => void;
   onStartAgentBuild: () => void;
   onStartCloneApp: () => void;
@@ -50,7 +51,7 @@ export function HistoryDrawer({
   onDeleteThread,
   onOpenConnect,
   onOpenSettings,
-  onCycleTheme,
+  onOpenThemeStudio,
   onOpenLiveFiles,
   onStartAgentBuild,
   onStartCloneApp,
@@ -78,12 +79,7 @@ export function HistoryDrawer({
     URL.revokeObjectURL(url);
   };
 
-  const themeLabel =
-    themePreset === 'midnight-purple'
-      ? 'Midnight Purple'
-      : themePreset === 'neon-cyan'
-        ? 'Neon Cyan'
-        : 'Obsidian Dark';
+  const themeLabel = resolveThemeDisplayName(themePreset);
 
   return (
     <div className="cx-drawer-backdrop" onClick={onClose}>
@@ -99,7 +95,7 @@ export function HistoryDrawer({
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontWeight: 700, fontSize: 15 }}>Sessions</span>
-            <span className="cx-badge connected cx-mono">v1.3</span>
+            <span className="cx-badge connected cx-mono">v1.6</span>
           </div>
           <button type="button" className="cx-icon-btn" onClick={onClose} aria-label="Close drawer">
             <X size={16} />
@@ -229,7 +225,7 @@ export function HistoryDrawer({
               margin: '0 10px 8px',
               padding: 10,
               borderRadius: 12,
-              background: '#0d1017',
+              background: 'var(--bg-canvas)',
               border: '1px solid var(--border-strong)',
               display: 'grid',
               gridTemplateColumns: '1fr 1fr',
@@ -317,10 +313,14 @@ export function HistoryDrawer({
             <button
               type="button"
               className="cx-dock-icon"
-              title={`Cycle Theme (${themeLabel})`}
-              onClick={onCycleTheme}
+              title={`Theme Studio (${themeLabel})`}
+              aria-label="Open Theme Studio"
+              onClick={() => {
+                onClose();
+                onOpenThemeStudio();
+              }}
             >
-              <Palette size={16} color="var(--accent-cyan)" />
+              <Palette size={16} color="var(--accent-primary)" />
             </button>
             <button
               type="button"

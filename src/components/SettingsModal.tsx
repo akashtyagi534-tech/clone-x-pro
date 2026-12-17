@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { GitBranch, Plus, Trash2, Wifi, X } from 'lucide-react';
+import { GitBranch, Palette, Plus, Trash2, Wifi, X } from 'lucide-react';
 import { testGitHubConnection } from '../lib/githubClient';
 import { SYSTEM_PROMPT_PRESETS } from '../lib/storage';
+import { resolveThemeDisplayName } from '../lib/themes';
 import type { AppSettings, GitHubConfig } from '../types/ai';
 
 interface SettingsModalProps {
@@ -11,6 +12,7 @@ interface SettingsModalProps {
   onClose: () => void;
   onSave: (next: AppSettings) => void;
   onSaveGitHub: (next: GitHubConfig) => void;
+  onOpenThemeStudio: () => void;
   onClearAllThreads: () => void;
 }
 
@@ -21,6 +23,7 @@ export function SettingsModal({
   onClose,
   onSave,
   onSaveGitHub,
+  onOpenThemeStudio,
   onClearAllThreads,
 }: SettingsModalProps) {
   const [newName, setNewName] = useState('');
@@ -88,6 +91,43 @@ export function SettingsModal({
             gap: 16,
           }}
         >
+          {/* Appearance & Theme Studio Launcher */}
+          <div
+            style={{
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              <Palette size={17} color="var(--accent-primary)" />
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  Appearance: {resolveThemeDisplayName(settings.themePreset)}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  18 curated themes + My Custom Theme color studio
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="cx-primary-btn"
+              style={{ padding: '7px 12px', fontSize: 12 }}
+              onClick={() => {
+                onClose();
+                onOpenThemeStudio();
+              }}
+            >
+              <Palette size={13} /> Customize
+            </button>
+          </div>
+
           {/* GitHub Push & CI/CD Credentials */}
           <div
             style={{

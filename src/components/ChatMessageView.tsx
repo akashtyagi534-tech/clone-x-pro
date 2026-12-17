@@ -110,7 +110,7 @@ export function ChatMessageView({
       <div className="cx-assistant-wrap" onClick={handleContainerClick}>
         {/* Header Metadata */}
         <div className="cx-assistant-meta">
-          <span style={{ fontWeight: 700, color: '#f8fafc' }}>
+          <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
             {message.providerName || 'Clone X Pro'}
           </span>
           {message.isFree && (
@@ -205,9 +205,9 @@ export function ChatMessageView({
               }}
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Terminal size={13} color="#38bdf8" /> Action / Step Log
+                <Terminal size={13} color="var(--accent-primary)" /> Action / Step Log
               </span>
-              <span className="cx-mono" style={{ fontSize: 11, color: '#34d399' }}>
+              <span className="cx-mono" style={{ fontSize: 11, color: 'var(--free-green-text)' }}>
                 {message.agentSteps.filter((s) => s.status === 'done' || s.status === 'passed').length}/
                 {message.agentSteps.length} complete
               </span>
@@ -227,10 +227,10 @@ export function ChatMessageView({
                     >
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                          <span className="cx-mono" style={{ fontSize: 11, color: '#38bdf8' }}>
+                          <span className="cx-mono" style={{ fontSize: 11, color: 'var(--accent-primary)' }}>
                             #{step.id}
                           </span>
-                          <span style={{ fontSize: 12.5, fontWeight: 600, color: '#f8fafc' }}>
+                          <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
                             {step.name}
                           </span>
                         </div>
@@ -295,7 +295,7 @@ export function ChatMessageView({
                 alignItems: 'center',
                 gap: 6,
                 fontWeight: 700,
-                color: '#34d399',
+                color: 'var(--free-green-text)',
               }}
             >
               <GitCommit size={15} />
@@ -304,7 +304,7 @@ export function ChatMessageView({
                 {message.githubPush.repo} ({message.githubPush.branch})
               </span>
             </div>
-            <div className="cx-mono" style={{ fontSize: 11.5, color: '#cbd5e1' }}>
+            <div className="cx-mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
               Commit: {message.githubPush.commitSha.slice(0, 10)}
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 2 }}>
@@ -358,7 +358,7 @@ export function ChatMessageView({
                   alignItems: 'center',
                   gap: 7,
                   fontWeight: 600,
-                  color: '#34d399',
+                  color: 'var(--free-green-text)',
                   fontSize: 13,
                 }}
               >
@@ -396,7 +396,7 @@ export function ChatMessageView({
                     alignItems: 'center',
                     gap: 6,
                     fontSize: 12,
-                    color: '#cbd5e1',
+                    color: 'var(--text-secondary)',
                     cursor: 'pointer',
                   }}
                 >
