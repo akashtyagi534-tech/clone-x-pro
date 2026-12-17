@@ -1,0 +1,153 @@
+import type {
+  AppSettings,
+  ChatThread,
+  CustomProviderDefinition,
+  ProviderConfig,
+} from '../types/ai';
+
+const KEYS = {
+  PROVIDERS: 'clonex_pro_providers_v1',
+  CUSTOM_PROVIDERS: 'clonex_pro_custom_providers_v1',
+  SETTINGS: 'clonex_pro_settings_v1',
+  THREADS: 'clonex_pro_threads_v1',
+  ACTIVE: 'clonex_pro_active_v1',
+} as const;
+
+export const SYSTEM_PROMPT_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
+  {
+    id: 'coding',
+    label: 'Coding Assistant',
+    prompt:
+      'You are Clone X Pro, a senior full-stack and mobile software engineer. Give clear, concise, production-ready answers with complete runnable code blocks and sharp debugging insight.',
+  },
+  {
+    id: 'android',
+    label: 'Android Architect',
+    prompt:
+      'You are an Android & Capacitor/Kotlin systems architect. Focus on clean mobile UX, coroutine/async safety, Gradle compatibility, and minimal battery/network overhead.',
+  },
+  {
+    id: 'terse',
+    label: 'Ultra Concise',
+    prompt: 'Answer directly with minimal filler. Prefer bullet points and clean code snippets.',
+  },
+];
+
+export const DEFAULT_PROVIDER_CONFIGS: Record<string, ProviderConfig> = {
+  pollinations: {
+    providerId: 'pollinations',
+    authMode: 'keyless',
+    allowKeyless: true,
+    keys: [],
+    rotationMode: 'failover',
+    roundRobinIndex: 0,
+    selectedModelId: 'openai-fast',
+  },
+};
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  systemPrompt: SYSTEM_PROMPT_PRESETS[0].prompt,
+  temperature: 0.4,
+  maxTokens: 4096,
+  useFreeBuiltInMode: true,
+  autoFallbackProviders: true,
+  freeEndpointPresets: [
+    {
+      id: 'pollinations-free',
+      name: 'Pollinations Free (Keyless Public)',
+      baseUrl: 'https://text.pollinations.ai/openai',
+      modelId: 'openai-fast',
+      apiKey: '',
+      enabled: true,
+    },
+    {
+      id: 'local-ollama',
+      name: 'Local Ollama (Device / LAN)',
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      modelId: 'qwen2.5-coder:7b',
+      apiKey: '',
+      enabled: false,
+    },
+    {
+      id: 'local-lmstudio',
+      name: 'LM Studio Local Server',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      modelId: 'local-model',
+      apiKey: '',
+      enabled: false,
+    },
+  ],
+};
+
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJson<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota overflow gracefully.
+  }
+}
+
+export function loadProviderConfigs(): Record<string, ProviderConfig> {
+  return readJson<Record<string, ProviderConfig>>(KEYS.PROVIDERS, DEFAULT_PROVIDER_CONFIGS);
+}
+
+export function saveProviderConfigs(configs: Record<string, ProviderConfig>): void {
+  writeJson(KEYS.PROVIDERS, configs);
+}
+
+export function loadCustomProviders(): CustomProviderDefinition[] {
+  return readJson<CustomProviderDefinition[]>(KEYS.CUSTOM_PROVIDERS, []);
+}
+
+export function saveCustomProviders(list: CustomProviderDefinition[]): void {
+  writeJson(KEYS.CUSTOM_PROVIDERS, list);
+}
+
+export function loadSettings(): AppSettings {
+  const stored = readJson<Partial<AppSettings>>(KEYS.SETTINGS, {});
+  return {
+    ...DEFAULT_SETTINGS,
+    ...stored,
+    freeEndpointPresets: stored.freeEndpointPresets?.length
+      ? stored.freeEndpointPresets
+      : DEFAULT_SETTINGS.freeEndpointPresets,
+  };
+}
+
+export function saveSettings(settings: AppSettings): void {
+  writeJson(KEYS.SETTINGS, settings);
+}
+
+export function loadThreads(): ChatThread[] {
+  return readJson<ChatThread[]>(KEYS.THREADS, []);
+}
+
+export function saveThreads(threads: ChatThread[]): void {
+  writeJson(KEYS.THREADS, threads);
+}
+
+export interface ActiveSelection {
+  providerId: string;
+  modelId: string;
+}
+
+export function loadActiveSelection(): ActiveSelection {
+  return readJson<ActiveSelection>(KEYS.ACTIVE, {
+    providerId: 'pollinations',
+    modelId: 'openai-fast',
+  });
+}
+
+export function saveActiveSelection(sel: ActiveSelection): void {
+  writeJson(KEYS.ACTIVE, sel);
+}

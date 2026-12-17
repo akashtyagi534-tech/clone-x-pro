@@ -1,0 +1,251 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  customDefinitionToProvider,
+  filterProviders,
+  isProviderConnected,
+  resolveProviderBaseUrl,
+} from '../src/lib/catalog';
+import {
+  applyKeyRateLimit,
+  applyKeySuccess,
+  parseRetryAfterMs,
+  selectNextApiKey,
+} from '../src/lib/keyRotation';
+import { buildRequestSpec, parseSsePayloadLine } from '../src/lib/aiClient';
+import { splitThinkingBlocks } from '../src/lib/markdown';
+import { DEFAULT_PROVIDER_CONFIGS, DEFAULT_SETTINGS } from '../src/lib/storage';
+import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
+
+const catalogPath = path.resolve(process.cwd(), 'public/catalog.json');
+const catalogData = JSON.parse(fs.readFileSync(catalogPath, 'utf8')) as {
+  providerCount: number;
+  providers: CatalogProvider[];
+};
+
+describe('340+ Provider Catalog', () => {
+  it('contains 340+ providers and valid endpoints for key platforms', () => {
+    expect(catalogData.providerCount).toBeGreaterThanOrEqual(340);
+    expect(catalogData.providers.length).toBe(catalogData.providerCount);
+
+    const requiredIds = [
+      'pollinations',
+      'openrouter',
+      'google',
+      'groq',
+      'deepseek',
+      'anthropic',
+      'openai',
+      'cerebras',
+      'fireworks-ai',
+      'huggingface',
+      'mistral',
+      'perplexity',
+      'perplexity-agent',
+      'xai',
+      'cohere',
+      'novita-ai',
+      'nvidia',
+      'togetherai',
+      'siliconflow',
+      'sambanova',
+      'scaleway',
+      'vultr',
+      'alibaba',
+      'github-copilot',
+      'gitlab',
+      'claude-agent',
+      'amazon-bedrock',
+      'digitalocean',
+      'poe',
+      'github-models',
+      'cloudflare-workers-ai',
+      'lmstudio',
+      'ollama-cloud',
+      'ollama-local',
+      'akijo',
+      'butler',
+      'decision-models',
+      'kein',
+      'turion',
+    ];
+
+    const ids = new Set(catalogData.providers.map((p) => p.id));
+    for (const req of requiredIds) {
+      expect(ids.has(req), `Missing required provider ${req}`).toBe(true);
+    }
+  });
+
+  it('filters by search aliases, free chip, sign-in chip, and connected state', () => {
+    const configs: Record<string, ProviderConfig> = {
+      groq: {
+        providerId: 'groq',
+        authMode: 'key',
+        keys: [{ id: 'k1', label: 'Primary', key: 'gsk_123456', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+      },
+    };
+
+    const geminiMatches = filterProviders(catalogData.providers, 'gemini', 'all', configs);
+    expect(geminiMatches.some((p) => p.id === 'google')).toBe(true);
+
+    const freeMatches = filterProviders(catalogData.providers, '', 'free', configs);
+    expect(freeMatches.length).toBeGreaterThanOrEqual(20);
+    expect(freeMatches.every((p) => p.freeTier)).toBe(true);
+
+    const signInMatches = filterProviders(catalogData.providers, '', 'sign_in', configs);
+    expect(signInMatches.some((p) => p.id === 'github-copilot')).toBe(true);
+    expect(signInMatches.some((p) => p.id === 'gitlab')).toBe(true);
+
+    const connectedMatches = filterProviders(catalogData.providers, '', 'connected', configs);
+    expect(connectedMatches.map((p) => p.id)).toEqual(['pollinations', 'groq']);
+
+    const custom = customDefinitionToProvider({
+      id: 'custom-local',
+      name: 'My Local vLLM',
+      api: 'http://192.168.1.10:8000/v1',
+      protocol: 'openai',
+      modelId: 'qwen-coder',
+      allowKeyless: true,
+    });
+    expect(isProviderConnected(custom, { providerId: 'custom-local', authMode: 'keyless', allowKeyless: true, keys: [], rotationMode: 'failover', roundRobinIndex: 0 })).toBe(true);
+  });
+
+  it('resolves template parameters in server base URLs', () => {
+    const cf = catalogData.providers.find((p) => p.id === 'cloudflare-workers-ai')!;
+    const resolved = resolveProviderBaseUrl(cf, {
+      providerId: cf.id,
+      authMode: 'server_login',
+      keys: [],
+      rotationMode: 'failover',
+      roundRobinIndex: 0,
+      serverParams: { accountId: 'acc_999' },
+    });
+    expect(resolved).toBe('https://api.cloudflare.com/client/v4/accounts/acc_999/ai/v1');
+  });
+});
+
+describe('Multi-Key Rotation & 429 Fallback', () => {
+  const baseConfig: ProviderConfig = {
+    providerId: 'openrouter',
+    authMode: 'key',
+    rotationMode: 'failover',
+    roundRobinIndex: 0,
+    keys: [
+      { id: 'k1', label: 'Key 1', key: 'sk-1', enabled: true, requestsCount: 0 },
+      { id: 'k2', label: 'Key 2', key: 'sk-2', enabled: true, requestsCount: 0 },
+      { id: 'k3', label: 'Key 3', key: 'sk-3', enabled: false, requestsCount: 0 },
+    ],
+  };
+
+  it('rotates away from 429 cooldown keys and respects round-robin', () => {
+    const now = 1_000_000;
+    const first = selectNextApiKey(baseConfig, new Set(), now);
+    expect(first.entry?.id).toBe('k1');
+
+    const cooledKeys = applyKeyRateLimit(baseConfig.keys, 'k1', 'HTTP 429', 30_000, now);
+    const second = selectNextApiKey({ ...baseConfig, keys: cooledKeys }, new Set(), now + 1000);
+    expect(second.entry?.id).toBe('k2');
+    expect(second.usedFallbackCooldownKey).toBe(false);
+
+    // Recovers after cooldown expires and clears error on success
+    const recovered = selectNextApiKey({ ...baseConfig, keys: cooledKeys }, new Set(), now + 35_000);
+    expect(recovered.entry?.id).toBe('k1');
+
+    const afterSuccess = applyKeySuccess(cooledKeys, 'k1', now + 35_000);
+    expect(afterSuccess[0].cooldownUntil).toBeUndefined();
+    expect(afterSuccess[0].requestsCount).toBe(1);
+
+    const rrConfig: ProviderConfig = { ...baseConfig, rotationMode: 'round-robin', roundRobinIndex: 1 };
+    const rrPick = selectNextApiKey(rrConfig, new Set(), now);
+    expect(rrPick.entry?.id).toBe('k2');
+    expect(rrPick.nextRoundRobinIndex).toBe(0);
+  });
+
+  it('parses Retry-After seconds cleanly', () => {
+    expect(parseRetryAfterMs('12')).toBe(12_000);
+    expect(parseRetryAfterMs(null)).toBe(60_000);
+  });
+});
+
+describe('Protocol Builders, SSE Parsing & Thinking Extraction', () => {
+  it('builds OpenAI, Anthropic, and Gemini requests accurately', () => {
+    const openai = catalogData.providers.find((p) => p.id === 'openrouter')!;
+    const oaiSpec = buildRequestSpec({
+      provider: openai,
+      modelId: 'deepseek/deepseek-r1:free',
+      messages: [{ role: 'user', content: 'hi' }],
+      systemPrompt: 'sys',
+      temperature: 0.2,
+      maxTokens: 1024,
+      authToken: 'sk-or-test',
+      stream: true,
+    });
+    expect(oaiSpec.url).toBe('https://openrouter.ai/api/v1/chat/completions');
+    expect(oaiSpec.headers.Authorization).toBe('Bearer sk-or-test');
+
+    const anthropic = catalogData.providers.find((p) => p.id === 'anthropic')!;
+    const antSpec = buildRequestSpec({
+      provider: anthropic,
+      modelId: 'claude-sonnet-4-5',
+      messages: [{ role: 'user', content: 'hi' }],
+      systemPrompt: 'sys',
+      temperature: 0.2,
+      maxTokens: 1024,
+      authToken: 'sk-ant-test',
+      stream: true,
+    });
+    expect(antSpec.url).toBe('https://api.anthropic.com/v1/messages');
+    expect(antSpec.headers['x-api-key']).toBe('sk-ant-test');
+
+    const gemini = catalogData.providers.find((p) => p.id === 'google')!;
+    const gemSpec = buildRequestSpec({
+      provider: gemini,
+      modelId: 'gemini-2.5-flash',
+      messages: [{ role: 'user', content: 'hi' }],
+      systemPrompt: 'sys',
+      temperature: 0.2,
+      maxTokens: 1024,
+      authToken: 'AIzaTest',
+      stream: true,
+    });
+    expect(gemSpec.url).toContain('models/gemini-2.5-flash:streamGenerateContent?alt=sse&key=AIzaTest');
+
+    const pollinations = catalogData.providers.find((p) => p.id === 'pollinations')!;
+    expect(pollinations.exactChatEndpoint).toBe(true);
+    expect(isProviderConnected(pollinations)).toBe(true);
+    const polSpec = buildRequestSpec({
+      provider: pollinations,
+      modelId: 'openai-fast',
+      messages: [{ role: 'user', content: 'hi' }],
+      systemPrompt: 'sys',
+      temperature: 0.2,
+      maxTokens: 1024,
+      stream: true,
+    });
+    expect(polSpec.url).toBe('https://text.pollinations.ai/openai');
+    expect(polSpec.headers.Authorization).toBeUndefined();
+    expect(DEFAULT_SETTINGS.useFreeBuiltInMode).toBe(true);
+    expect(DEFAULT_PROVIDER_CONFIGS.pollinations.keys).toEqual([]);
+  });
+
+  it('parses SSE deltas and splits <think> tags', () => {
+    const oaiDelta = parseSsePayloadLine(
+      'data: {"choices":[{"delta":{"content":"Hello","reasoning_content":"Step 1"}}]}',
+      'openai'
+    );
+    expect(oaiDelta).toEqual({ text: 'Hello', reasoning: 'Step 1' });
+
+    const antDelta = parseSsePayloadLine(
+      'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"World"}}',
+      'anthropic'
+    );
+    expect(antDelta).toEqual({ text: 'World', reasoning: '' });
+
+    const split = splitThinkingBlocks('<think>Analyzing bug</think>Fixed code here.');
+    expect(split.reasoning).toBe('Analyzing bug');
+    expect(split.content).toBe('Fixed code here.');
+  });
+});

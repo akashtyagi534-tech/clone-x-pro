@@ -1,0 +1,24 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+.env
+.env.*
+
+# Capacitor generated web assets inside android/ (populated on CI via cap sync)
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/app/src/main/res/xml/config.xml
+
+# Gradle / Android Studio build outputs
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12

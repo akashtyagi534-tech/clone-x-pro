@@ -1,0 +1,80 @@
+import { Marked } from 'marked';
+import hljs from 'highlight.js/lib/common';
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+const markedInstance = new Marked({
+  breaks: true,
+  gfm: true,
+});
+
+markedInstance.use({
+  renderer: {
+    code({ text, lang }) {
+      const normalizedLang = (lang || '').trim().toLowerCase();
+      const validLang =
+        normalizedLang && hljs.getLanguage(normalizedLang) ? normalizedLang : '';
+      const highlighted = validLang
+        ? hljs.highlight(text, { language: validLang }).value
+        : hljs.highlightAuto(text).value;
+      const displayLang = normalizedLang || 'text';
+      const encodedRaw = encodeURIComponent(text);
+
+      return `
+        <div class="cx-code-block">
+          <div class="cx-code-header">
+            <span class="cx-code-lang">${escapeHtml(displayLang)}</span>
+            <button type="button" class="cx-copy-btn" data-copy-code="${encodedRaw}">
+              Copy
+            </button>
+          </div>
+          <pre><code class="hljs language-${escapeHtml(displayLang)}">${highlighted}</code></pre>
+        </div>
+      `;
+    },
+    link({ href, title, text }) {
+      const safeHref =
+        href && /^(https?:|mailto:)/i.test(href) ? escapeHtml(href) : '#';
+      const titleAttr = title ? ` title="${escapeHtml(title)}"` : '';
+      return `<a href="${safeHref}"${titleAttr} target="_blank" rel="noopener noreferrer" class="cx-md-link">${text}</a>`;
+    },
+  },
+});
+
+export function renderMarkdownHtml(markdownText: string): string {
+  if (!markdownText) return '';
+  return markedInstance.parse(markdownText) as string;
+}
+
+export function splitThinkingBlocks(raw: string): {
+  content: string;
+  reasoning: string;
+} {
+  if (!raw) return { content: '', reasoning: '' };
+  const thinkMatches: string[] = [];
+  let cleaned = raw.replace(/<think>([\s\S]*?)<\/think>/gi, (_, inner: string) => {
+    const trimmed = inner.trim();
+    if (trimmed) thinkMatches.push(trimmed);
+    return '';
+  });
+
+  // Handle still-streaming unclosed <think> tag cleanly.
+  const openIdx = cleaned.toLowerCase().indexOf('<think>');
+  if (openIdx !== -1) {
+    const partial = cleaned.slice(openIdx + 7).trim();
+    if (partial) thinkMatches.push(partial);
+    cleaned = cleaned.slice(0, openIdx);
+  }
+
+  return {
+    content: cleaned.trimStart(),
+    reasoning: thinkMatches.join('\n\n'),
+  };
+}
