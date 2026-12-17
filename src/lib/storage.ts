@@ -30,6 +30,7 @@ const KEYS = {
   ACTIVE_WORKSPACE: 'clonex_pro_active_ws_v1',
   SNIPPETS: 'clonex_pro_snippets_v1',
   QUOTA_USAGE: 'clonex_pro_quota_v1',
+  GOOGLE_ACCOUNT: 'clonex_pro_google_account_v1',
 } as const;
 
 export const SYSTEM_PROMPT_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
@@ -131,6 +132,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   systemPrompt: SYSTEM_PROMPT_PRESETS[0].prompt,
   temperature: 0.4,
   maxTokens: 4096,
+  googleOAuthClientId: '',
   useFreeBuiltInMode: true,
   autoFallbackProviders: true,
   autoRetryAfterCooldown: false,

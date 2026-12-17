@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
+  CheckCircle2,
   Clock,
   Cloud,
   Code2,
@@ -15,6 +16,8 @@ import {
   HelpCircle,
   History,
   Layers,
+  LogIn,
+  LogOut,
   Megaphone,
   Menu,
   MessageSquarePlus,
@@ -44,6 +47,7 @@ import { ChatMessageView } from './components/ChatMessageView';
 import { CloneAppModal } from './components/CloneAppModal';
 import { CodeEditorModal } from './components/CodeEditorModal';
 import { EasyModeToggle, EasyModeVoiceHero } from './components/EasyModeToggle';
+import { GoogleGeminiModal } from './components/GoogleGeminiModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { IdeToolsModal, type IdeWorkbenchTab } from './components/IdeToolsModal';
 import { ImageStudioModal } from './components/ImageStudioModal';
@@ -144,6 +148,13 @@ import {
   validateThemeCssVars,
 } from './lib/selfUpgrade';
 import {
+  connectFreeGeminiForAccount,
+  isGeminiReady,
+  loadGoogleAccount,
+  saveGoogleAccount,
+  signInWithGoogleOAuth,
+} from './lib/googleAuth';
+import {
   deployToActiveTarget,
   getDeployTargetMeta,
   isDeployTargetConfigured,
@@ -193,6 +204,7 @@ import type {
   EffortLevel,
   GeneratedFile,
   GitHubConfig,
+  GoogleAccountProfile,
   ImageAttachment,
   McpToolId,
   PrivateSpaceEntry,
@@ -326,6 +338,14 @@ export function App({ initialUiMode }: AppProps) {
   const [modelPickerTab, setModelPickerTab] = useState<ModelChip>('free');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsFocusSection, setSettingsFocusSection] = useState<'api-keys' | null>(null);
+  const [googleAccount, setGoogleAccount] = useState<GoogleAccountProfile | null>(() =>
+    loadGoogleAccount()
+  );
+  const [googleModalOpen, setGoogleModalOpen] = useState(false);
+  const [googleModalView, setGoogleModalView] = useState<'account' | 'gemini'>('account');
+  const [googleSigningIn, setGoogleSigningIn] = useState(false);
+  const [googleAuthMsg, setGoogleAuthMsg] = useState<string | null>(null);
+  const [googleAuthErr, setGoogleAuthErr] = useState<string | null>(null);
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [editorState, setEditorState] = useState<{ open: boolean; path: string | null }>({
@@ -925,6 +945,121 @@ export function App({ initialUiMode }: AppProps) {
   const handleOpenSettingsApiKeys = () => {
     setSettingsFocusSection('api-keys');
     setSettingsOpen(true);
+  };
+
+  const geminiReady = isGeminiReady(configs.google, googleAccount);
+
+  const handleSignInGoogle = async (includeGeminiScope = true) => {
+    setGoogleSigningIn(true);
+    setGoogleAuthErr(null);
+    setGoogleAuthMsg(null);
+    try {
+      const res = await signInWithGoogleOAuth({
+        oauthClientId: settings.googleOAuthClientId,
+        includeGeminiScope,
+        loginHint: googleAccount?.email,
+      });
+      setGoogleAccount(res.profile);
+      if (res.geminiOAuthReady && res.profile.accessToken) {
+        clearRouteCooldown('provider:google');
+        setConfigs((prev) => ({
+          ...prev,
+          google: {
+            ...(prev.google || {
+              providerId: 'google',
+              keys: [],
+              rotationMode: 'failover' as const,
+              roundRobinIndex: 0,
+            }),
+            providerId: 'google',
+            authMode: 'sign_in' as const,
+            oauthToken: res.profile.accessToken,
+            selectedModelId: 'gemini-2.5-flash',
+          },
+        }));
+        setSelection({ providerId: 'google', modelId: 'gemini-2.5-flash' });
+        setGoogleAuthMsg(`Signed in as ${res.profile.email} — Gemini Ready ✓`);
+      } else {
+        setGoogleAuthMsg(`Signed in as ${res.profile.email}. Tap "Connect Free Gemini" below.`);
+      }
+    } catch (err) {
+      const msg = (err as Error).message || 'Google Sign-In failed.';
+      if (msg === 'GOOGLE_CLIENT_ID_REQUIRED') {
+        setGoogleAuthErr(
+          'On desktop/web browsers, enter a Google OAuth Client ID (optional) OR tap "Connect Free Gemini" below to paste a free AI Studio key.'
+        );
+      } else {
+        setGoogleAuthErr(msg);
+      }
+      setGoogleModalView('account');
+      setGoogleModalOpen(true);
+    } finally {
+      setGoogleSigningIn(false);
+    }
+  };
+
+  const handleSignOutGoogle = () => {
+    saveGoogleAccount(null);
+    setGoogleAccount(null);
+    setGoogleAuthMsg(null);
+    setGoogleAuthErr(null);
+    setConfigs((prev) => {
+      const g = prev.google;
+      if (!g || g.authMode !== 'sign_in') return prev;
+      return {
+        ...prev,
+        google: {
+          ...g,
+          authMode: g.keys.length > 0 ? 'key' : 'keyless',
+          oauthToken: '',
+        },
+      };
+    });
+  };
+
+  const handleConnectFreeGemini = async () => {
+    setGoogleAuthErr(null);
+    const res = await connectFreeGeminiForAccount({
+      account: googleAccount,
+      googleConfig: configs.google,
+      onActivateExistingKey: () => {
+        clearRouteCooldown('provider:google');
+        setSelection({ providerId: 'google', modelId: 'gemini-2.5-flash' });
+      },
+      onActivateOAuthToken: (accessToken) => {
+        clearRouteCooldown('provider:google');
+        setConfigs((prev) => ({
+          ...prev,
+          google: {
+            ...(prev.google || {
+              providerId: 'google',
+              keys: [],
+              rotationMode: 'failover' as const,
+              roundRobinIndex: 0,
+            }),
+            providerId: 'google',
+            authMode: 'sign_in' as const,
+            oauthToken: accessToken,
+            selectedModelId: 'gemini-2.5-flash',
+          },
+        }));
+        setSelection({ providerId: 'google', modelId: 'gemini-2.5-flash' });
+      },
+    });
+    setGoogleAuthMsg(res.message);
+    if (res.connected) {
+      setVoiceToast(res.message);
+      setTimeout(() => setVoiceToast(null), 2600);
+    } else {
+      setGoogleModalView('gemini');
+      setGoogleModalOpen(true);
+    }
+  };
+
+  const handleSaveGeminiKeyFromModal = (apiKey: string) => {
+    handleUpdateUnifiedApiKey('google', apiKey);
+    handleSwitchActiveEngine('google', 'gemini-2.5-flash');
+    setGoogleAuthMsg('Gemini Ready ✓ Saved & switched to gemini-2.5-flash.');
   };
 
   const handleUpdateConfig = (
@@ -1988,153 +2123,271 @@ export function App({ initialUiMode }: AppProps) {
     <div className="cx-app">
       {/* Fixed Wallpaper Backdrop behind BOTH main chat & sidebar drawer */}
       <div className="cx-wallpaper-layer" aria-hidden="true" />
-      {/* Compact Top Header Bar with Easy / Pro IDE Toggle */}
+      {/* Compact Top Header Bar with Brand Logo, Gmail Account & Gemini Ready Pill */}
       <header className="cx-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          <button
-            type="button"
-            className="cx-icon-btn"
-            onClick={() => setHistoryOpen(true)}
-            aria-label="Open chat history"
-            title="Chats & Workspaces"
-          >
-            <Menu size={17} />
-          </button>
-          <EasyModeToggle
-            uiMode={uiMode}
-            onChange={(nextMode) =>
-              setSettings((prev) => ({ ...prev, uiMode: nextMode }))
-            }
-          />
-          {!isEasyMode && (
+        <div className="cx-header-row">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
             <button
               type="button"
               className="cx-icon-btn"
               onClick={() => setHistoryOpen(true)}
-              aria-label="Workspaces"
-              title={`Workspace: ${activeWorkspace?.name || 'Workspaces'}`}
-              style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+              aria-label="Open chat history"
+              title="Chats & Workspaces"
             >
-              <FolderKanban size={14} color="#38bdf8" />
-              <span style={{ fontSize: 11, fontWeight: 600 }}>Workspaces</span>
+              <Menu size={17} />
             </button>
-          )}
-          <button
-            type="button"
-            className="cx-icon-btn"
-            onClick={handleNewChat}
-            aria-label="New chat"
-            title="New Chat"
-          >
-            <MessageSquarePlus size={16} />
-          </button>
-        </div>
-
-        {/* Project / Model Switcher Pill */}
-        <button
-          type="button"
-          className="cx-model-pill"
-          onClick={() => {
-            setModelPickerTab('free');
-            setModelPickerOpen(true);
-          }}
-          title="Switch model or filter Free / Ready-to-Use"
-        >
-          <span className={`cx-status-dot ${activeReady ? 'ready' : 'missing'}`} />
-          <div className="cx-model-pill-text">
-            <span className="cx-model-pill-provider">
-              <span>{activeProvider?.name || selection.providerId}</span>
-              {activeIsKeyless && (
-                <span style={{ color: 'var(--free-green-text)', fontWeight: 700 }}>• FREE</span>
-              )}
-            </span>
-            <span className="cx-model-pill-name cx-mono">{selection.modelId}</span>
-          </div>
-          <ChevronDown size={14} color="#94a3b8" style={{ flexShrink: 0 }} />
-        </button>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          {!isEasyMode && (
-            <button
-              type="button"
-              className={`cx-icon-btn ${composerMode === 'clone-app' ? 'active-cyan' : ''}`}
-              onClick={() => setCloneModalOpen(true)}
-              title="Clone App (Installed APKs / ZIP / Screenshot)"
-              style={{ width: 'auto', padding: '0 8px', gap: 4 }}
-            >
-              <CopyPlus size={14} color="#c084fc" />
-              <span style={{ fontSize: 11, fontWeight: 600 }}>Clone App</span>
-            </button>
-          )}
-
-          {/* Live Preview Shortcut */}
-          <button
-            type="button"
-            className="cx-icon-btn"
-            onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
-            title="Live Sandboxed App Preview"
-            style={{ width: 'auto', padding: '0 8px', gap: 4 }}
-          >
-            <Eye size={14} color="#34d399" />
-            <span style={{ fontSize: 11, fontWeight: 600 }}>Preview</span>
-          </button>
-
-          {/* Live Files Drawer Button */}
-          <button
-            type="button"
-            className={`cx-icon-btn ${liveFilesCount > 0 ? 'active-cyan' : ''}`}
-            onClick={() => setLiveFilesOpen(true)}
-            title="Live Files & Push to GitHub"
-            style={{ width: 'auto', padding: '0 8px', gap: 4 }}
-          >
-            <FileCode2 size={15} />
-            <span className="cx-mono" style={{ fontSize: 11.5, fontWeight: 700 }}>
-              {liveFilesCount}
-            </span>
-          </button>
-
-          {!isEasyMode && (
-            <>
-              <button
-                type="button"
-                className={`cx-icon-btn ${composerMode === 'agent-pipeline' ? 'active-cyan' : ''}`}
-                onClick={() =>
-                  setComposerMode((m) => (m === 'agent-pipeline' ? 'chat' : 'agent-pipeline'))
-                }
-                title="Toggle 11-Agent Autonomous Pipeline"
-              >
-                <Cpu size={16} />
-              </button>
-
+            <img
+              src="./logo.png"
+              alt="Clone X Pro"
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 7,
+                objectFit: 'cover',
+                flexShrink: 0,
+              }}
+            />
+            <EasyModeToggle
+              uiMode={uiMode}
+              onChange={(nextMode) =>
+                setSettings((prev) => ({ ...prev, uiMode: nextMode }))
+              }
+            />
+            {!isEasyMode && (
               <button
                 type="button"
                 className="cx-icon-btn"
-                onClick={() => setProvidersOpen(true)}
-                aria-label="Connect a provider"
-                title="Connect a provider (344)"
-                style={{
-                  width: 'auto',
-                  padding: '0 8px',
-                  gap: 4,
-                  borderColor: connectedCount > 0 ? 'rgba(16, 185, 129, 0.35)' : undefined,
-                }}
+                onClick={() => setHistoryOpen(true)}
+                aria-label="Workspaces"
+                title={`Workspace: ${activeWorkspace?.name || 'Workspaces'}`}
+                style={{ width: 'auto', padding: '0 8px', gap: 4 }}
               >
-                <Plug size={14} color={connectedCount > 0 ? '#34d399' : '#94a3b8'} />
-                <span className="cx-mono" style={{ fontSize: 11.5, fontWeight: 600 }}>
-                  {connectedCount}
-                </span>
+                <FolderKanban size={14} color="#38bdf8" />
+                <span style={{ fontSize: 11, fontWeight: 600 }}>Workspaces</span>
               </button>
-            </>
-          )}
+            )}
+            <button
+              type="button"
+              className="cx-icon-btn"
+              onClick={handleNewChat}
+              aria-label="New chat"
+              title="New Chat"
+            >
+              <MessageSquarePlus size={16} />
+            </button>
+          </div>
 
+          {/* Project / Model Switcher Pill */}
           <button
             type="button"
-            className="cx-icon-btn"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Settings"
+            className="cx-model-pill"
+            onClick={() => {
+              setModelPickerTab('free');
+              setModelPickerOpen(true);
+            }}
+            title="Switch model or filter Free / Ready-to-Use"
           >
-            <Settings size={16} />
+            <span className={`cx-status-dot ${activeReady ? 'ready' : 'missing'}`} />
+            <div className="cx-model-pill-text">
+              <span className="cx-model-pill-provider">
+                <span>{activeProvider?.name || selection.providerId}</span>
+                {activeIsKeyless && (
+                  <span style={{ color: 'var(--free-green-text)', fontWeight: 700 }}>• FREE</span>
+                )}
+              </span>
+              <span className="cx-model-pill-name cx-mono">{selection.modelId}</span>
+            </div>
+            <ChevronDown size={14} color="#94a3b8" style={{ flexShrink: 0 }} />
           </button>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            {!isEasyMode && (
+              <button
+                type="button"
+                className={`cx-icon-btn ${composerMode === 'clone-app' ? 'active-cyan' : ''}`}
+                onClick={() => setCloneModalOpen(true)}
+                title="Clone App (Installed APKs / ZIP / Screenshot)"
+                style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+              >
+                <CopyPlus size={14} color="#c084fc" />
+                <span style={{ fontSize: 11, fontWeight: 600 }}>Clone App</span>
+              </button>
+            )}
+
+            {/* Live Preview Shortcut */}
+            <button
+              type="button"
+              className="cx-icon-btn"
+              onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
+              title="Live Sandboxed App Preview"
+              style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+            >
+              <Eye size={14} color="#34d399" />
+              <span style={{ fontSize: 11, fontWeight: 600 }}>Preview</span>
+            </button>
+
+            {/* Live Files Drawer Button */}
+            <button
+              type="button"
+              className={`cx-icon-btn ${liveFilesCount > 0 ? 'active-cyan' : ''}`}
+              onClick={() => setLiveFilesOpen(true)}
+              title="Live Files & Push to GitHub"
+              style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+            >
+              <FileCode2 size={15} />
+              <span className="cx-mono" style={{ fontSize: 11.5, fontWeight: 700 }}>
+                {liveFilesCount}
+              </span>
+            </button>
+
+            {!isEasyMode && (
+              <>
+                <button
+                  type="button"
+                  className={`cx-icon-btn ${composerMode === 'agent-pipeline' ? 'active-cyan' : ''}`}
+                  onClick={() =>
+                    setComposerMode((m) => (m === 'agent-pipeline' ? 'chat' : 'agent-pipeline'))
+                  }
+                  title="Toggle 11-Agent Autonomous Pipeline"
+                >
+                  <Cpu size={16} />
+                </button>
+
+                <button
+                  type="button"
+                  className="cx-icon-btn"
+                  onClick={() => setProvidersOpen(true)}
+                  aria-label="Connect a provider"
+                  title="Connect a provider (344)"
+                  style={{
+                    width: 'auto',
+                    padding: '0 8px',
+                    gap: 4,
+                    borderColor: connectedCount > 0 ? 'rgba(16, 185, 129, 0.35)' : undefined,
+                  }}
+                >
+                  <Plug size={14} color={connectedCount > 0 ? '#34d399' : '#94a3b8'} />
+                  <span className="cx-mono" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                    {connectedCount}
+                  </span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              className="cx-icon-btn"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Settings"
+            >
+              <Settings size={16} />
+            </button>
+          </div>
+        </div>
+
+        {/* Visible Gmail Account & 1-Tap Gemini Free Status Bar */}
+        <div className="cx-header-account-bar">
+          {googleAccount ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+              <button
+                type="button"
+                className="cx-chip"
+                onClick={() => {
+                  setGoogleModalView('account');
+                  setGoogleModalOpen(true);
+                }}
+                aria-label="Google account"
+                title="Switch or sign out Google account"
+                style={{ maxWidth: 230, overflow: 'hidden', gap: 6 }}
+              >
+                {googleAccount.avatarUrl ? (
+                  <img
+                    src={googleAccount.avatarUrl}
+                    alt={googleAccount.email}
+                    style={{ width: 16, height: 16, borderRadius: '50%', flexShrink: 0 }}
+                  />
+                ) : (
+                  <span
+                    style={{
+                      width: 16,
+                      height: 16,
+                      borderRadius: '50%',
+                      background: 'linear-gradient(135deg, #38bdf8, #10b981)',
+                      color: '#05080d',
+                      fontSize: 10,
+                      fontWeight: 800,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {googleAccount.email.charAt(0).toUpperCase()}
+                  </span>
+                )}
+                <span
+                  className="cx-mono"
+                  style={{
+                    fontSize: 11,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {googleAccount.email}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className={`cx-badge ${geminiReady ? 'free' : 'warn'}`}
+                onClick={() => void handleConnectFreeGemini()}
+                style={{
+                  cursor: 'pointer',
+                  border: geminiReady
+                    ? '1px solid rgba(16, 185, 129, 0.45)'
+                    : '1px solid rgba(245, 158, 11, 0.45)',
+                  gap: 4,
+                }}
+                title={geminiReady ? 'Switch to Gemini 2.5 Flash' : '1-Tap Free Gemini Connect'}
+              >
+                {geminiReady ? <CheckCircle2 size={11} /> : <Sparkles size={11} />}
+                <span>{geminiReady ? 'Gemini Ready ✓' : 'Connect Gemini'}</span>
+              </button>
+
+              <button
+                type="button"
+                className="cx-copy-btn"
+                onClick={handleSignOutGoogle}
+                style={{ padding: '2px 7px', fontSize: 10.5 }}
+                title="Sign Out"
+              >
+                <LogOut size={10} /> Sign Out
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="cx-chip"
+                onClick={() => void handleSignInGoogle(true)}
+                disabled={googleSigningIn}
+                style={{ gap: 5 }}
+              >
+                <LogIn size={11} color="#38bdf8" />
+                <span>{googleSigningIn ? 'Signing in…' : 'Sign in with Gmail'}</span>
+              </button>
+              <button
+                type="button"
+                className={`cx-badge ${geminiReady ? 'free' : 'connected'}`}
+                onClick={() => void handleConnectFreeGemini()}
+                style={{ cursor: 'pointer', border: '1px solid var(--accent-soft-border)', gap: 4 }}
+              >
+                {geminiReady ? <CheckCircle2 size={11} /> : <Sparkles size={11} />}
+                <span>{geminiReady ? 'Gemini Ready ✓' : 'Connect Gemini'}</span>
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
@@ -2197,30 +2450,12 @@ export function App({ initialUiMode }: AppProps) {
             />
           ) : (
             <div className="cx-empty-hero">
-            <div className="cx-brand-mark">
-              <svg width="30" height="30" viewBox="0 0 32 32" fill="none">
-                <defs>
-                  <linearGradient
-                    id="cxLogoGrad"
-                    x1="4"
-                    y1="4"
-                    x2="28"
-                    y2="28"
-                    gradientUnits="userSpaceOnUse"
-                  >
-                    <stop stopColor="#38BDF8" />
-                    <stop offset="1" stopColor="#10B981" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M7 7L14.5 16L7 25M25 7L17.5 16L25 25"
-                  stroke="url(#cxLogoGrad)"
-                  strokeWidth="3.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-                <circle cx="16" cy="16" r="2.2" fill="#E0F2FE" />
-              </svg>
+            <div className="cx-brand-mark" style={{ padding: 0, overflow: 'hidden' }}>
+              <img
+                src="./logo.png"
+                alt="Clone X Pro"
+                style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: 14 }}
+              />
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
@@ -3083,6 +3318,14 @@ export function App({ initialUiMode }: AppProps) {
           setCloneModalOpen(true);
         }}
         onOpenAccounts={() => setAccountsOpen(true)}
+        googleAccount={googleAccount}
+        geminiReady={geminiReady}
+        onOpenGoogleAuth={() => {
+          setGoogleModalView('account');
+          setGoogleModalOpen(true);
+        }}
+        onConnectFreeGemini={() => void handleConnectFreeGemini()}
+        onSignOutGoogle={handleSignOutGoogle}
       />
 
       <AccountsModal
@@ -3094,6 +3337,11 @@ export function App({ initialUiMode }: AppProps) {
         autoFallbackProviders={settings.autoFallbackProviders}
         githubConfig={githubConfig}
         railwayConfig={settings.railway}
+        googleAccount={googleAccount}
+        onOpenGoogleAuth={() => {
+          setGoogleModalView('account');
+          setGoogleModalOpen(true);
+        }}
         onClose={() => setAccountsOpen(false)}
         onSwitchEngine={handleSwitchActiveEngine}
         onOpenProviderSettings={(providerId) => {
@@ -3427,6 +3675,26 @@ export function App({ initialUiMode }: AppProps) {
             customTheme: custom,
           }));
         }}
+      />
+
+      <GoogleGeminiModal
+        open={googleModalOpen}
+        initialView={googleModalView}
+        googleAccount={googleAccount}
+        geminiReady={geminiReady}
+        oauthClientId={settings.googleOAuthClientId || ''}
+        signingIn={googleSigningIn}
+        authMessage={googleAuthMsg}
+        authError={googleAuthErr}
+        onUpdateOAuthClientId={(clientId) =>
+          setSettings((prev) => ({ ...prev, googleOAuthClientId: clientId }))
+        }
+        onSignInGoogle={(withScope) => void handleSignInGoogle(withScope)}
+        onSignOutGoogle={handleSignOutGoogle}
+        onConnectFreeGemini={() => void handleConnectFreeGemini()}
+        onSaveGeminiKey={handleSaveGeminiKeyFromModal}
+        onUseGeminiPrimary={() => handleSwitchActiveEngine('google', 'gemini-2.5-flash')}
+        onClose={() => setGoogleModalOpen(false)}
       />
     </div>
   );

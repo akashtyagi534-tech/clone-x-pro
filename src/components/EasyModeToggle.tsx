@@ -136,6 +136,17 @@ export function EasyModeVoiceHero({
 }: EasyModeVoiceHeroProps) {
   return (
     <div className="cx-empty-hero">
+      <img
+        src="./logo.png"
+        alt="Clone X Pro Logo"
+        style={{
+          width: 60,
+          height: 60,
+          borderRadius: 15,
+          objectFit: 'cover',
+          boxShadow: '0 8px 24px rgba(56, 189, 248, 0.2)',
+        }}
+      />
       <div
         style={{
           display: 'inline-flex',

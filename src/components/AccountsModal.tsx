@@ -21,6 +21,7 @@ import { DEFAULT_POLLINATIONS_MODEL, loadAllProviderUsage } from '../lib/storage
 import type {
   CatalogProvider,
   GitHubConfig,
+  GoogleAccountProfile,
   ProviderConfig,
   RailwayConfig,
 } from '../types/ai';
@@ -34,6 +35,8 @@ interface AccountsModalProps {
   autoFallbackProviders: boolean;
   githubConfig: GitHubConfig;
   railwayConfig?: RailwayConfig;
+  googleAccount?: GoogleAccountProfile | null;
+  onOpenGoogleAuth?: () => void;
   onClose: () => void;
   onSwitchEngine: (providerId: string, modelId: string) => void;
   onOpenProviderSettings: (providerId: string) => void;
@@ -64,6 +67,8 @@ export function AccountsModal({
   autoFallbackProviders,
   githubConfig,
   railwayConfig,
+  googleAccount = null,
+  onOpenGoogleAuth,
   onClose,
   onSwitchEngine,
   onOpenProviderSettings,
@@ -97,10 +102,12 @@ export function AccountsModal({
     },
     {
       id: 'google',
-      title: 'Google AI Studio / Gemini',
+      title: googleAccount ? `Google (${googleAccount.email})` : 'Google AI Studio / Gemini',
       subtitle: configs.google?.keys.length
         ? `${configs.google.keys[0].label || 'Saved Key'} (${configs.google.keys.length} key${configs.google.keys.length > 1 ? 's' : ''})`
-        : 'Gemini 2.5 Flash & Pro API key',
+        : configs.google?.authMode === 'sign_in' && configs.google?.oauthToken
+          ? 'Connected via Google OAuth'
+          : 'Gemini 2.5 Flash & Pro API key',
       defaultModel: configs.google?.selectedModelId || 'gemini-2.5-flash',
       tierLabel: 'Free Tier',
       accent: '#38bdf8',
@@ -278,11 +285,26 @@ export function AccountsModal({
               </div>
             </div>
           </div>
-          <input
-            type="checkbox"
-            checked={autoFallbackProviders}
-            onChange={(e) => onToggleAutoFallback(e.target.checked)}
-          />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {onOpenGoogleAuth && (
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                style={{ padding: '4px 8px', fontSize: 11 }}
+                onClick={() => {
+                  onClose();
+                  onOpenGoogleAuth();
+                }}
+              >
+                {googleAccount ? 'Gmail Connected ✓' : 'Gmail Sign-In'}
+              </button>
+            )}
+            <input
+              type="checkbox"
+              checked={autoFallbackProviders}
+              onChange={(e) => onToggleAutoFallback(e.target.checked)}
+            />
+          </div>
         </div>
 
         {/* Stacked Engine & Account Cards */}

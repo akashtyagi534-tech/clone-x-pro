@@ -13,10 +13,11 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeAiHttpPlugin.class);
         registerPlugin(NativeSpeechPlugin.class);
         registerPlugin(InstalledAppsPlugin.class);
+        registerPlugin(GoogleAuthPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         if (this.bridge != null && this.bridge.getWebView() != null) {
-            this.bridge.getWebView().setBackgroundColor(Color.parseColor("#0b0d12"));
+            this.bridge.getWebView().setBackgroundColor(Color.parseColor("#05080D"));
         }
         WindowInsetsControllerCompat controller =
             new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { ChatMessageView } from '../src/components/ChatMessageView';
+import { GoogleGeminiModal } from '../src/components/GoogleGeminiModal';
 import { HistoryDrawer } from '../src/components/HistoryDrawer';
 import { IdeToolsModal } from '../src/components/IdeToolsModal';
 import { ModelPickerModal } from '../src/components/ModelPickerModal';
@@ -30,6 +31,13 @@ import {
   detectAmbiguousBuildPrompt,
   looksLikeAppBuildRequest,
 } from '../src/lib/mediaAnalyzer';
+import {
+  connectFreeGeminiForAccount,
+  isGeminiReady,
+  loadGoogleAccount,
+  saveGoogleAccount,
+  testGeminiOAuthScope,
+} from '../src/lib/googleAuth';
 import { detectSelfUpgradeIntent } from '../src/lib/selfUpgrade';
 import { ALL_THEME_GALLERY, THEME_GALLERY } from '../src/lib/themes';
 import {
@@ -1034,6 +1042,138 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
       expect(modalHtml).toContain('Hugging Face Router');
       expect(modalHtml).toContain('Saved ✓');
       expect(modalHtml).toContain('Active');
+    } finally {
+      globalThis.fetch = origFetch;
+      mock.restore();
+    }
+  });
+
+  it('includes Clone X Pro brand logo/mipmap/splash assets and renders Gmail Header/Drawer Sign-In & 1-Tap Free Gemini Connect', async () => {
+    for (const rel of [
+      'scripts/brand-logo.png',
+      'public/favicon.png',
+      'public/logo.png',
+      'public/icon-192.png',
+      'public/icon-512.png',
+      'public/manifest.webmanifest',
+      'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png',
+      'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png',
+      'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_foreground.png',
+      'android/app/src/main/res/drawable-port-xxxhdpi/splash.png',
+      'android/app/src/main/java/com/clonex/pro/GoogleAuthPlugin.java',
+    ]) {
+      const abs = path.resolve(process.cwd(), rel);
+      expect(fs.existsSync(abs)).toBe(true);
+      expect(fs.statSync(abs).size).toBeGreaterThan(200);
+    }
+
+    const mock = installMockLocalStorage();
+    const origFetch = globalThis.fetch;
+    try {
+      const acct = {
+        email: 'akash.dev@gmail.com',
+        name: 'Akash Dev',
+        accessToken: 'ya29.test_oauth_tok',
+        expiresAt: Date.now() + 3600_000,
+        signedInAt: Date.now(),
+        authMethod: 'oauth2' as const,
+      };
+      saveGoogleAccount(acct);
+      expect(loadGoogleAccount()?.email).toBe('akash.dev@gmail.com');
+      expect(isGeminiReady(undefined, acct)).toBe(false);
+
+      // OAuth scope enabled -> activates cleanly
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ models: [{ name: 'models/gemini-2.5-flash' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as typeof fetch;
+
+      expect(await testGeminiOAuthScope('ya29.test_oauth_tok')).toBe(true);
+      let activatedOAuth = false;
+      const oauthConnectRes = await connectFreeGeminiForAccount({
+        account: acct,
+        googleConfig: undefined,
+        onActivateOAuthToken: () => {
+          activatedOAuth = true;
+        },
+        onActivateExistingKey: () => {},
+      });
+      expect(oauthConnectRes.connected).toBe(true);
+      expect(oauthConnectRes.method).toBe('oauth');
+      expect(activatedOAuth).toBe(true);
+
+      // OAuth scope unavailable -> cleanly prompts 1-tap AI Studio key flow (never scraps keys)
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: { status: 'PERMISSION_DENIED' } }), {
+          status: 403,
+        })) as typeof fetch;
+      const fallbackRes = await connectFreeGeminiForAccount({
+        account: acct,
+        googleConfig: undefined,
+        onActivateOAuthToken: () => {},
+        onActivateExistingKey: () => {},
+      });
+      expect(fallbackRes.connected).toBe(false);
+      expect(fallbackRes.needsApiKeyPrompt).toBe(true);
+
+      const modalHtml = renderToString(
+        createElement(GoogleGeminiModal, {
+          open: true,
+          initialView: 'gemini',
+          googleAccount: acct,
+          geminiReady: false,
+          oauthClientId: '',
+          onUpdateOAuthClientId: () => {},
+          onSignInGoogle: () => {},
+          onSignOutGoogle: () => {},
+          onConnectFreeGemini: () => {},
+          onSaveGeminiKey: () => {},
+          onUseGeminiPrimary: () => {},
+          onClose: () => {},
+        })
+      );
+      expect(modalHtml).toContain('akash.dev@gmail.com');
+      expect(modalHtml).toContain('Get Free Gemini Key (1-Tap)');
+      expect(modalHtml).toContain('https://aistudio.google.com/apikey');
+      expect(modalHtml).toContain('Paste &amp; Save');
+
+      const ws = createNewWorkspace({ name: 'Gmail WS' });
+      const drawerHtml = renderToString(
+        createElement(HistoryDrawer, {
+          open: true,
+          workspaces: [ws],
+          activeWorkspaceId: ws.id,
+          threads: [],
+          activeThreadId: null,
+          connectedCount: 2,
+          totalProviders: 344,
+          themePreset: 'obsidian-pro',
+          liveFilesCount: 0,
+          googleAccount: acct,
+          geminiReady: true,
+          onOpenGoogleAuth: () => {},
+          onConnectFreeGemini: () => {},
+          onSignOutGoogle: () => {},
+          onClose: () => {},
+          onSwitchWorkspace: () => {},
+          onCreateWorkspace: () => {},
+          onNewChat: () => {},
+          onSelectThread: () => {},
+          onDeleteThread: () => {},
+          onOpenConnect: () => {},
+          onOpenSettings: () => {},
+          onOpenThemeStudio: () => {},
+          onOpenLiveFiles: () => {},
+          onOpenWorkbench: () => {},
+          onStartAgentBuild: () => {},
+          onStartCloneApp: () => {},
+          onOpenAccounts: () => {},
+        })
+      );
+      expect(drawerHtml).toContain('akash.dev@gmail.com');
+      expect(drawerHtml).toContain('Gemini Ready ✓');
+      expect(drawerHtml).toContain('Sign Out Google account');
     } finally {
       globalThis.fetch = origFetch;
       mock.restore();

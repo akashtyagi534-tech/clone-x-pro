@@ -8,17 +8,25 @@ import {
   FileCode2,
   FolderKanban,
   LayoutGrid,
+  LogIn,
+  LogOut,
   MessageSquarePlus,
   Palette,
   Plus,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   X,
   Zap,
 } from 'lucide-react';
 import { resolveThemeDisplayName } from '../lib/themes';
-import type { ChatThread, ThemePreset, WorkspaceProject } from '../types/ai';
+import type {
+  ChatThread,
+  GoogleAccountProfile,
+  ThemePreset,
+  WorkspaceProject,
+} from '../types/ai';
 
 interface HistoryDrawerProps {
   open: boolean;
@@ -44,6 +52,11 @@ interface HistoryDrawerProps {
   onStartAgentBuild: () => void;
   onStartCloneApp: () => void;
   onOpenAccounts: () => void;
+  googleAccount?: GoogleAccountProfile | null;
+  geminiReady?: boolean;
+  onOpenGoogleAuth?: () => void;
+  onConnectFreeGemini?: () => void;
+  onSignOutGoogle?: () => void;
 }
 
 export function HistoryDrawer({
@@ -70,6 +83,11 @@ export function HistoryDrawer({
   onStartAgentBuild,
   onStartCloneApp,
   onOpenAccounts,
+  googleAccount = null,
+  geminiReady = false,
+  onOpenGoogleAuth,
+  onConnectFreeGemini,
+  onSignOutGoogle,
 }: HistoryDrawerProps) {
   const [search, setSearch] = useState('');
   const [gridOpen, setGridOpen] = useState(false);
@@ -457,6 +475,141 @@ export function HistoryDrawer({
           <div style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', padding: '0 4px' }}>
             <span>Theme: {themeLabel}</span>
             <span>{connectedCount} ready</span>
+          </div>
+
+          {/* Drawer Footer: Logged-in Gmail Account & 1-Tap Gemini Status */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '7px 8px',
+              borderRadius: 10,
+              background: 'var(--bg-canvas)',
+              border: '1px solid var(--border-subtle)',
+            }}
+          >
+            {googleAccount ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenGoogleAuth?.();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    minWidth: 0,
+                    flex: 1,
+                    background: 'transparent',
+                    border: 'none',
+                    padding: 0,
+                    color: 'inherit',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  {googleAccount.avatarUrl ? (
+                    <img
+                      src={googleAccount.avatarUrl}
+                      alt={googleAccount.email}
+                      style={{ width: 24, height: 24, borderRadius: '50%', flexShrink: 0 }}
+                    />
+                  ) : (
+                    <span
+                      style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: '50%',
+                        background: 'linear-gradient(135deg, #38bdf8, #10b981)',
+                        color: '#05080d',
+                        fontSize: 11,
+                        fontWeight: 800,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {googleAccount.email.charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      className="cx-mono"
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: 'var(--text-primary)',
+                        whiteSpace: 'nowrap',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                      }}
+                    >
+                      {googleAccount.email}
+                    </div>
+                    <div style={{ fontSize: 10, color: geminiReady ? '#34d399' : '#fbbf24' }}>
+                      {geminiReady ? 'Gemini Ready ✓' : 'Connect Gemini'}
+                    </div>
+                  </div>
+                </button>
+                {onConnectFreeGemini && !geminiReady && (
+                  <button
+                    type="button"
+                    className="cx-copy-btn"
+                    style={{ fontSize: 10, padding: '3px 6px' }}
+                    onClick={() => {
+                      onClose();
+                      onConnectFreeGemini();
+                    }}
+                  >
+                    <Sparkles size={10} /> Connect
+                  </button>
+                )}
+                {onSignOutGoogle && (
+                  <button
+                    type="button"
+                    className="cx-icon-btn"
+                    style={{ width: 26, height: 26, color: '#f87171' }}
+                    title="Sign Out"
+                    aria-label="Sign Out Google account"
+                    onClick={onSignOutGoogle}
+                  >
+                    <LogOut size={12} />
+                  </button>
+                )}
+              </>
+            ) : (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ flex: 1, justifyContent: 'center', padding: '5px 8px', fontSize: 11 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenGoogleAuth?.();
+                  }}
+                >
+                  <LogIn size={12} color="#38bdf8" /> Sign in with Gmail
+                </button>
+                {onConnectFreeGemini && (
+                  <button
+                    type="button"
+                    className="cx-badge free"
+                    style={{ cursor: 'pointer', border: '1px solid rgba(16,185,129,0.4)' }}
+                    onClick={() => {
+                      onClose();
+                      onConnectFreeGemini();
+                    }}
+                  >
+                    {geminiReady ? 'Gemini Ready ✓' : 'Connect Gemini'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="cx-dock-bar">

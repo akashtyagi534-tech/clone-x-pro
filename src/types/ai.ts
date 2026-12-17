@@ -595,10 +595,23 @@ export interface InstalledAppInfo {
   iconBase64?: string;
 }
 
+export interface GoogleAccountProfile {
+  email: string;
+  name?: string;
+  avatarUrl?: string;
+  accessToken?: string;
+  expiresAt?: number;
+  hasGeminiOAuthScope?: boolean;
+  oauthClientId?: string;
+  signedInAt: number;
+  authMethod: 'oauth2' | 'android-account' | 'web-gis';
+}
+
 export interface AppSettings {
   uiMode?: UiExperienceMode;
   appLanguage?: AppLanguage;
   translateRepliesWithAi?: boolean;
+  googleOAuthClientId?: string;
   agentProfile?: AgentProfileMode;
   effortLevel?: EffortLevel;
   allowLocalhostFailover?: boolean;

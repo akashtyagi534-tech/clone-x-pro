@@ -4,9 +4,9 @@ const config: CapacitorConfig = {
   appId: 'com.clonex.pro',
   appName: 'Clone X Pro',
   webDir: 'dist',
-  backgroundColor: '#14141C',
+  backgroundColor: '#05080D',
   android: {
-    backgroundColor: '#14141C',
+    backgroundColor: '#05080D',
     allowMixedContent: true,
     captureInput: true,
     webContentsDebuggingEnabled: false
