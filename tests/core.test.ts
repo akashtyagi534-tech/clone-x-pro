@@ -17,9 +17,14 @@ import {
   selectNextApiKey,
 } from '../src/lib/keyRotation';
 import { buildRequestSpec, parseSsePayloadLine } from '../src/lib/aiClient';
-import { ELEVEN_AGENT_DEFINITIONS, extractGeneratedFiles } from '../src/lib/agentPipeline';
+import {
+  ELEVEN_AGENT_DEFINITIONS,
+  extractGeneratedFiles,
+  getStackAgentDefinitions,
+} from '../src/lib/agentPipeline';
 import { RateLimitCooldownError, sanitizeUserFacingError } from '../src/lib/cooldown';
 import { splitThinkingBlocks } from '../src/lib/markdown';
+import { formatElapsedDuration, stripMarkdownForSpeech } from '../src/lib/voice';
 import { DEFAULT_PROVIDER_CONFIGS, DEFAULT_SETTINGS } from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
 
@@ -263,14 +268,35 @@ describe('Initial App Render Smoke Test', () => {
     expect(html).toContain('11-Agent Build');
     expect(html).toContain('Push to GitHub');
     expect(html).toContain('FREE • No Key Needed');
+    expect(html).toContain('Turbo');
+    expect(html).toContain('Thinking');
+    expect(html).toContain('Context');
+    expect(html).toContain('Stack:');
+    expect(html).toContain('Start voice input');
   });
 });
 
-describe('11-Agent Pipeline & Cooldown UX Helpers', () => {
-  it('defines all 11 sequential specialist agents cleanly', () => {
+describe('11-Agent Pipeline, Flutter Stack, Voice & Cooldown Helpers', () => {
+  it('defines all 11 sequential specialist agents and Flutter stack files', () => {
     expect(ELEVEN_AGENT_DEFINITIONS.length).toBe(11);
     expect(ELEVEN_AGENT_DEFINITIONS[0].name).toBe('Product Planner');
     expect(ELEVEN_AGENT_DEFINITIONS[10].name).toBe('Release Reporter');
+
+    const flutterDefs = getStackAgentDefinitions('flutter');
+    expect(flutterDefs[1].suggestedFiles).toContain('pubspec.yaml');
+    expect(flutterDefs[3].suggestedFiles).toContain('lib/main.dart');
+
+    const capDefs = getStackAgentDefinitions('capacitor');
+    expect(capDefs[3].suggestedFiles).toContain('src/App.tsx');
+  });
+
+  it('formats elapsed durations and cleans markdown for TTS', () => {
+    expect(formatElapsedDuration(32_400)).toBe('32.4s');
+    expect(formatElapsedDuration(134_000)).toBe('2m 14s');
+    const clean = stripMarkdownForSpeech('## Hello\nUse `flutter run` ```dart\nvoid main(){}\n```');
+    expect(clean).toContain('Hello');
+    expect(clean).toContain('Code snippet included.');
+    expect(clean).not.toContain('```');
   });
 
   it('extracts <<<FILE>>> blocks and rejects path traversal', () => {

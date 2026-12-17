@@ -56,6 +56,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   useFreeBuiltInMode: true,
   autoFallbackProviders: true,
   autoRetryAfterCooldown: false,
+  turboMode: false,
+  thinkingLevel: 'high',
+  targetStack: 'flutter',
   freeEndpointPresets: [
     {
       id: 'pollinations-free',

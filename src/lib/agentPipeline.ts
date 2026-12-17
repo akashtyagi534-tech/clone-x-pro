@@ -1,11 +1,16 @@
 import { sendChatWithRotation, type SendChatParams } from './aiClient';
-import { RateLimitCooldownError, sleepWithAbort } from './cooldown';
+import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from './cooldown';
+import { pollGitHubActionsAndRelease, pushLiveFilesToGitHub } from './githubClient';
 import type {
   AgentStepRecord,
   AppSettings,
   CatalogProvider,
   GeneratedFile,
+  GitHubConfig,
+  GitHubPushSummary,
   ProviderConfig,
+  TargetStack,
+  TokenUsageStats,
 } from '../types/ai';
 
 export interface AgentDefinition {
@@ -16,96 +21,129 @@ export interface AgentDefinition {
   suggestedFiles: string[];
 }
 
-export const ELEVEN_AGENT_DEFINITIONS: AgentDefinition[] = [
-  {
-    id: 1,
-    name: 'Product Planner',
-    role: 'Specs, user flows & MVP scope',
-    objective:
-      'Define concise product requirements, core user flows, screens, and MVP scope.',
-    suggestedFiles: ['docs/01-product-spec.md'],
-  },
-  {
-    id: 2,
-    name: 'System Architect',
-    role: 'Folder tree, stack & dependencies',
-    objective:
-      'Design the repository directory structure, tech stack, and package manifest.',
-    suggestedFiles: ['docs/02-architecture.md', 'package.json'],
-  },
-  {
-    id: 3,
-    name: 'UI/UX Designer',
-    role: 'Theme tokens, responsive layout & components',
-    objective:
-      'Author dark obsidian theme CSS tokens, typography scale, and mobile-first layout styles.',
-    suggestedFiles: ['src/theme/tokens.css'],
-  },
-  {
-    id: 4,
-    name: 'Core Frontend Engineer',
-    role: 'Screens, state management & interactions',
-    objective:
-      'Implement the primary UI screens, interactive state, and component layout cleanly.',
-    suggestedFiles: ['src/App.tsx'],
-  },
-  {
-    id: 5,
-    name: 'Logic & API Engineer',
-    role: 'Integrations, storage & streaming handlers',
-    objective:
-      'Implement API clients, local persistence, rate-limit handling, and core business logic.',
-    suggestedFiles: ['src/lib/apiClient.ts'],
-  },
-  {
-    id: 6,
-    name: 'Android / Capacitor Engineer',
-    role: 'Manifest, Gradle, permissions & native bridge',
-    objective:
-      'Produce mobile config, Android manifest permissions, and Capacitor WebView settings.',
-    suggestedFiles: ['capacitor.config.ts', 'android/app/src/main/AndroidManifest.xml'],
-  },
-  {
-    id: 7,
-    name: 'Security & Compliance Auditor',
-    role: 'Cleartext, exported components & secret scan',
-    objective:
-      'Audit generated code for cleartext hazards, exported Android components, XSS, and leaked secrets.',
-    suggestedFiles: ['docs/07-security-audit.md'],
-  },
-  {
-    id: 8,
-    name: 'QA & Static Analyzer',
-    role: 'Bug hunt, missing imports & type checks',
-    objective:
-      'Inspect all generated files for broken imports, undefined dereferences, and edge-case bugs.',
-    suggestedFiles: ['docs/08-qa-report.md'],
-  },
-  {
-    id: 9,
-    name: 'Auto-Fixer',
-    role: 'Patch issues flagged by QA & Security',
-    objective:
-      'Apply concrete code patches resolving every issue raised by Security and QA.',
-    suggestedFiles: ['src/App.tsx'],
-  },
-  {
-    id: 10,
-    name: 'Git & CI/CD Engineer',
-    role: 'GitHub Actions APK workflow & commit prep',
-    objective:
-      'Generate a complete `.github/workflows/build-apk.yml` pipeline to test and build the APK.',
-    suggestedFiles: ['.github/workflows/build-apk.yml'],
-  },
-  {
-    id: 11,
-    name: 'Release Reporter',
-    role: 'Change summary, file inventory & build status',
-    objective:
-      'Summarize the built architecture, list every generated file, and outline release verification steps.',
-    suggestedFiles: ['README.md'],
-  },
-];
+export function getStackAgentDefinitions(stack: TargetStack = 'flutter'): AgentDefinition[] {
+  const isFlutter = stack === 'flutter';
+  const isHtml5 = stack === 'html5';
+
+  return [
+    {
+      id: 1,
+      name: 'Product Planner',
+      role: 'Specs, user flows & MVP scope',
+      objective:
+        'Define concise product requirements, core user flows, screens, and MVP scope.',
+      suggestedFiles: ['docs/01-product-spec.md'],
+    },
+    {
+      id: 2,
+      name: 'System Architect',
+      role: `Folder tree, ${stack} stack & dependencies`,
+      objective: isFlutter
+        ? 'Design the Flutter project directory structure and generate pubspec.yaml dependencies.'
+        : 'Design the repository directory structure, tech stack, and package.json manifest.',
+      suggestedFiles: isFlutter
+        ? ['docs/02-architecture.md', 'pubspec.yaml']
+        : ['docs/02-architecture.md', 'package.json'],
+    },
+    {
+      id: 3,
+      name: 'UI/UX Designer',
+      role: 'Theme tokens, responsive layout & components',
+      objective: isFlutter
+        ? 'Author dark obsidian Material 3 ThemeData tokens in lib/theme/app_theme.dart.'
+        : 'Author dark obsidian theme CSS tokens, typography scale, and responsive layout styles.',
+      suggestedFiles: isFlutter ? ['lib/theme/app_theme.dart'] : ['src/theme/tokens.css'],
+    },
+    {
+      id: 4,
+      name: 'Core Frontend Engineer',
+      role: 'Screens, state management & interactions',
+      objective: isFlutter
+        ? 'Implement the complete runnable Flutter app entry, screens, and state in lib/main.dart.'
+        : isHtml5
+          ? 'Implement the complete responsive HTML5 Canvas/DOM experience in www/index.html.'
+          : 'Implement the primary React/TypeScript screens, state, and interactions in src/App.tsx.',
+      suggestedFiles: isFlutter
+        ? ['lib/main.dart']
+        : isHtml5
+          ? ['www/index.html']
+          : ['src/App.tsx'],
+    },
+    {
+      id: 5,
+      name: 'Logic & API Engineer',
+      role: 'Integrations, storage & streaming handlers',
+      objective: isFlutter
+        ? 'Implement local persistence, API client, and state helpers in lib/services/app_service.dart.'
+        : isHtml5
+          ? 'Implement core game/app loop and local storage state in www/app.js.'
+          : 'Implement API clients, local persistence, and business logic in src/lib/apiClient.ts.',
+      suggestedFiles: isFlutter
+        ? ['lib/services/app_service.dart']
+        : isHtml5
+          ? ['www/app.js']
+          : ['src/lib/apiClient.ts'],
+    },
+    {
+      id: 6,
+      name: 'Android / Capacitor Engineer',
+      role: 'Manifest, Gradle, permissions & native bridge',
+      objective: isFlutter
+        ? 'Produce AndroidManifest.xml and Gradle settings for Flutter Android builds.'
+        : 'Produce capacitor.config.ts and AndroidManifest.xml permissions for Capacitor WebView.',
+      suggestedFiles: isFlutter
+        ? ['android/app/src/main/AndroidManifest.xml']
+        : ['capacitor.config.ts', 'android/app/src/main/AndroidManifest.xml'],
+    },
+    {
+      id: 7,
+      name: 'Security & Compliance Auditor',
+      role: 'Cleartext, exported components & secret scan',
+      objective:
+        'Audit generated code for cleartext hazards, exported Android components, XSS, and leaked secrets.',
+      suggestedFiles: ['docs/07-security-audit.md'],
+    },
+    {
+      id: 8,
+      name: 'QA & Static Analyzer',
+      role: 'Bug hunt, missing imports & type checks',
+      objective:
+        'Inspect all generated files for broken imports, undefined dereferences, and edge-case bugs.',
+      suggestedFiles: ['docs/08-qa-report.md'],
+    },
+    {
+      id: 9,
+      name: 'Auto-Fixer',
+      role: 'Patch issues flagged by QA & Security',
+      objective:
+        'Apply concrete code patches resolving every issue raised by Security and QA.',
+      suggestedFiles: isFlutter
+        ? ['lib/main.dart']
+        : isHtml5
+          ? ['www/index.html']
+          : ['src/App.tsx'],
+    },
+    {
+      id: 10,
+      name: 'Git & CI/CD Engineer',
+      role: 'GitHub Actions APK workflow & commit prep',
+      objective: isFlutter
+        ? 'Generate `.github/workflows/build-apk.yml` using `subosito/flutter-action@v2`, `flutter build apk --release`, and GitHub Release APK upload.'
+        : 'Generate `.github/workflows/build-apk.yml` to build, sync Capacitor, compile the release APK, and attach it to a GitHub Release.',
+      suggestedFiles: ['.github/workflows/build-apk.yml'],
+    },
+    {
+      id: 11,
+      name: 'Release Reporter',
+      role: 'Change summary, file inventory & build status',
+      objective:
+        'Summarize the built architecture, list every generated file, and outline release verification steps.',
+      suggestedFiles: ['README.md'],
+    },
+  ];
+}
+
+export const ELEVEN_AGENT_DEFINITIONS: AgentDefinition[] = getStackAgentDefinitions('flutter');
 
 function sanitizeGeneratedPath(rawPath: string): string | null {
   const cleaned = rawPath
@@ -124,14 +162,12 @@ export function extractGeneratedFiles(
   const byPath = new Map<string, GeneratedFile>();
   const now = Date.now();
 
-  // Pattern 1: Explicit <<<FILE path="...">>> ... <<<END_FILE>>>
   const markerRegex = /<<<FILE\s+path=["']([^"']+)["']\s*>>>\s*([\s\S]*?)<<<END_FILE>>>/gi;
   let match: RegExpExecArray | null;
   while ((match = markerRegex.exec(rawText)) !== null) {
     const cleanPath = sanitizeGeneratedPath(match[1]);
     if (!cleanPath) continue;
     let body = match[2].replace(/^\r?\n/, '').replace(/\r?\n$/, '');
-    // Unwrap accidental outer markdown fence if model wrapped content inside <<<FILE>>>
     const outerFence = body.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
     if (outerFence) body = outerFence[1];
     byPath.set(cleanPath, {
@@ -142,7 +178,6 @@ export function extractGeneratedFiles(
     });
   }
 
-  // Pattern 2 fallback: Heading/label with path immediately followed by fenced code block
   if (byPath.size === 0) {
     const mdFileRegex =
       /(?:^|\n)(?:#{1,4}\s+|(?:\*\*|`)?)([a-zA-Z0-9._/-]+\.[a-zA-Z0-9]{1,8})(?:\*\*|`)?:?\s*\n+```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)```/g;
@@ -164,7 +199,9 @@ export function extractGeneratedFiles(
 export interface RunPipelineParams {
   userPrompt: string;
   mode: 'agent-pipeline' | 'fix-code';
+  targetStack: TargetStack;
   existingFiles: Record<string, GeneratedFile>;
+  githubConfig?: GitHubConfig;
   providersById: Record<string, CatalogProvider>;
   configs: Record<string, ProviderConfig>;
   settings: AppSettings;
@@ -175,6 +212,7 @@ export interface RunPipelineParams {
   onStepsUpdate: (steps: AgentStepRecord[], summaryMarkdown: string) => void;
   onFilesProduced: (newFiles: GeneratedFile[]) => void;
   onCooldownTick?: (secondsRemaining: number, providerName: string) => void;
+  onGitHubPushUpdate?: (summary: GitHubPushSummary) => void;
 }
 
 export async function runElevenAgentPipeline(params: RunPipelineParams): Promise<{
@@ -185,11 +223,15 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
   providerName: string;
   modelId: string;
   isFree: boolean;
+  usage: TokenUsageStats;
+  githubPush?: GitHubPushSummary;
 }> {
   const {
     userPrompt,
     mode,
+    targetStack,
     existingFiles,
+    githubConfig,
     providersById,
     configs,
     settings,
@@ -200,12 +242,12 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     onStepsUpdate,
     onFilesProduced,
     onCooldownTick,
+    onGitHubPushUpdate,
   } = params;
 
+  const stackDefs = getStackAgentDefinitions(targetStack);
   const selectedDefs =
-    mode === 'fix-code'
-      ? ELEVEN_AGENT_DEFINITIONS.filter((d) => [8, 9, 11].includes(d.id))
-      : ELEVEN_AGENT_DEFINITIONS;
+    mode === 'fix-code' ? stackDefs.filter((d) => [8, 9, 11].includes(d.id)) : stackDefs;
 
   const steps: AgentStepRecord[] = selectedDefs.map((def) => ({
     id: def.id,
@@ -223,18 +265,26 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
   let lastProviderName = providersById[primaryProviderId]?.name || primaryProviderId;
   let lastModelId = primaryModelId;
   let lastIsFree = true;
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let lastContextLimit = 128_000;
 
-  const buildProgressMarkdown = (activeIndex: number) => {
+  const stackLabel =
+    targetStack === 'flutter'
+      ? 'Flutter'
+      : targetStack === 'html5'
+        ? 'HTML5 Game'
+        : 'Capacitor + React';
+
+  const buildProgressMarkdown = (activeIndex: number, extraLine = '') => {
     const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'passed').length;
     const header =
       mode === 'fix-code'
-        ? `### Auto-Fix Cycle (${doneCount}/${steps.length} agents complete)`
-        : `### 11-Agent Autonomous Pipeline (${doneCount}/${steps.length} agents complete)`;
+        ? `### Auto-Fix Cycle · ${stackLabel} (${doneCount}/${steps.length} complete)`
+        : `### 11-Agent Autonomous Pipeline · ${stackLabel} (${doneCount}/${steps.length} complete)`;
     const active = steps[activeIndex];
-    const line = active
-      ? `\n\nActive: **${active.id}. ${active.name}** — ${active.summary}`
-      : '';
-    return `${header}${line}`;
+    const line = active ? `\n\nActive: **${active.id}. ${active.name}** — ${active.summary}` : '';
+    return `${header}${line}${extraLine ? `\n\n${extraLine}` : ''}`;
   };
 
   onStepsUpdate([...steps], buildProgressMarkdown(0));
@@ -260,7 +310,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
 
     const recentDigests = stepDigests.slice(-4).join('\n\n');
     const agentSystemPrompt = [
-      `You are Agent #${def.id}: ${def.name} (${def.role}) inside Clone X Pro.`,
+      `You are Agent #${def.id}: ${def.name} (${def.role}) targeting ${stackLabel}.`,
       `Objective: ${def.objective}`,
       `Emit concrete files using exact marker tags:`,
       `<<<FILE path="${def.suggestedFiles[0]}">>>`,
@@ -270,6 +320,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     ].join('\n');
 
     const stepPrompt = [
+      `Target Stack: ${stackLabel}`,
       `User Request: ${userPrompt}`,
       existingManifest ? `\nCurrent Workspace Files:\n${existingManifest}` : '',
       recentDigests ? `\nPrevious Agent Findings:\n${recentDigests}` : '',
@@ -349,6 +400,9 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     lastProviderName = stepResult.providerName;
     lastModelId = stepResult.modelId;
     lastIsFree = stepResult.isFree;
+    totalInputTokens += stepResult.usage.inputTokens;
+    totalOutputTokens += stepResult.usage.outputTokens;
+    lastContextLimit = stepResult.usage.contextLimit;
 
     const extracted = extractGeneratedFiles(stepResult.content, def.name);
     for (const file of extracted) {
@@ -389,20 +443,73 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     onStepsUpdate([...steps], buildProgressMarkdown(i));
   }
 
-  const allFilePaths = Object.keys(workingFiles);
+  let githubPush: GitHubPushSummary | undefined;
+  let gitExtraNote = '';
+  const allFilesCount = Object.keys(workingFiles).length;
+
+  // Fully autonomous GitHub Push + GitHub Actions APK polling if PAT is configured
+  if (
+    mode === 'agent-pipeline' &&
+    githubConfig?.token.trim() &&
+    githubConfig.username.trim() &&
+    githubConfig.repo.trim() &&
+    allFilesCount > 0
+  ) {
+    try {
+      onStepsUpdate(
+        [...steps],
+        buildProgressMarkdown(steps.length - 1, 'Pushing generated files to GitHub automatically…')
+      );
+      githubPush = await pushLiveFilesToGitHub({
+        config: githubConfig,
+        files: workingFiles,
+        commitMessage: `feat: autonomous ${stackLabel} build via Clone X Pro 11-Agent Pipeline`,
+        onStatus: (msg) => {
+          onStepsUpdate([...steps], buildProgressMarkdown(steps.length - 1, msg));
+        },
+      });
+      onGitHubPushUpdate?.(githubPush);
+
+      if (workingFiles['.github/workflows/build-apk.yml']) {
+        const pollRes = await pollGitHubActionsAndRelease({
+          config: githubConfig,
+          commitSha: githubPush.commitSha,
+          signal,
+          onStatus: (msg) => {
+            onStepsUpdate([...steps], buildProgressMarkdown(steps.length - 1, msg));
+          },
+        });
+        githubPush = {
+          ...githubPush,
+          actionsUrl: pollRes.actionsUrl,
+          releaseUrl: pollRes.releaseUrl || githubPush.releaseUrl,
+          apkUrl: pollRes.apkUrl || githubPush.apkUrl,
+        };
+        onGitHubPushUpdate?.(githubPush);
+        gitExtraNote = pollRes.apkUrl
+          ? `\n- **APK Ready:** [Download Built APK](${pollRes.apkUrl})`
+          : `\n- **GitHub Actions:** [${pollRes.conclusion}](${pollRes.actionsUrl})`;
+      }
+    } catch (err) {
+      gitExtraNote = `\n- **GitHub Auto-Push Note:** ${sanitizeUserFacingError((err as Error).message)}`;
+    }
+  } else if (mode === 'agent-pipeline' && allFilesCount > 0) {
+    gitExtraNote =
+      '\n- **GitHub Auto-Push:** Add your GitHub PAT in Settings to push and compile APKs automatically.';
+  }
+
   const finalSummary = [
-    `### ${mode === 'fix-code' ? 'Auto-Fix Complete' : '11-Agent Autonomous Build Complete'}`,
-    `- **Workspace Files Ready:** ${allFilePaths.length} total (${totalProduced} generated/updated in this run)`,
+    `### ${mode === 'fix-code' ? 'Auto-Fix Complete' : `11-Agent Autonomous Build Complete (${stackLabel})`}`,
+    `- **Workspace Files Ready:** ${allFilesCount} total (${totalProduced} generated/updated in this run)`,
     `- **Engine:** ${lastProviderName} · \`${lastModelId}\``,
-    allFilePaths.length > 0
-      ? `\nOpen **Live Files** in the top bar to inspect, copy, or **Push to GitHub**.`
-      : '',
+    gitExtraNote,
   ]
     .filter(Boolean)
     .join('\n');
 
   onStepsUpdate([...steps], finalSummary);
 
+  const totalTokens = totalInputTokens + totalOutputTokens;
   return {
     steps,
     summary: finalSummary,
@@ -411,5 +518,13 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     providerName: lastProviderName,
     modelId: lastModelId,
     isFree: lastIsFree,
+    usage: {
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      totalTokens,
+      contextLimit: lastContextLimit,
+      contextPercent: Math.min(100, Math.max(1, Math.round((totalTokens / lastContextLimit) * 100))),
+    },
+    githubPush,
   };
 }

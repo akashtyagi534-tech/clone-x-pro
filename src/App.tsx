@@ -5,13 +5,17 @@ import {
   Cpu,
   FileCode2,
   GitBranch,
+  Layers,
   Menu,
   MessageSquarePlus,
+  Mic,
+  MicOff,
   Plug,
   Send,
   Settings,
   Sparkles,
   Square,
+  Volume2,
   Wrench,
   Zap,
 } from 'lucide-react';
@@ -48,6 +52,11 @@ import {
   saveSettings,
   saveThreads,
 } from './lib/storage';
+import {
+  speakMessageAloud,
+  startVoiceDictation,
+  stopSpeakingAloud,
+} from './lib/voice';
 import type {
   AppSettings,
   CatalogProvider,
@@ -58,6 +67,8 @@ import type {
   GeneratedFile,
   GitHubConfig,
   ProviderConfig,
+  TargetStack,
+  ThinkingLevel,
 } from './types/ai';
 
 const STARTER_PROMPTS: Array<{
@@ -134,8 +145,12 @@ export function App() {
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
   const [pushingGitHub, setPushingGitHub] = useState(false);
   const [pushGitHubStatus, setPushGitHubStatus] = useState<string | null>(null);
+  const [listening, setListening] = useState(false);
+  const [voiceToast, setVoiceToast] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const speechStopRef = useRef<(() => void) | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -212,6 +227,15 @@ export function App() {
     () => threads.find((t) => t.id === activeThreadId) || null,
     [threads, activeThreadId]
   );
+
+  const threadContextPercent = useMemo(() => {
+    const limit = activeModelMeta?.ctx || 128_000;
+    const totalChars =
+      settings.systemPrompt.length +
+      (activeThread?.messages || []).reduce((sum, m) => sum + m.content.length, 0);
+    const estTokens = Math.ceil(totalChars / 4);
+    return Math.min(100, Math.max(0, Math.round((estTokens / limit) * 100)));
+  }, [activeThread, activeModelMeta, settings.systemPrompt]);
 
   useEffect(() => {
     saveProviderConfigs(configs);
@@ -484,7 +508,9 @@ export function App() {
         const result = await runElevenAgentPipeline({
           userPrompt: trimmed,
           mode: modeToRun,
+          targetStack: settings.targetStack,
           existingFiles: liveFiles,
+          githubConfig,
           providersById,
           configs,
           settings,
@@ -509,12 +535,19 @@ export function App() {
             setCooldownSeconds(sec);
             setCooldownProviderName(pName);
           },
+          onGitHubPushUpdate: (summary) => {
+            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+              githubPush: summary,
+            });
+          },
         });
 
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
           content: result.summary,
           agentSteps: result.steps,
           generatedFilesCount: result.filesProducedCount,
+          githubPush: result.githubPush,
+          usage: result.usage,
           providerId: result.providerId,
           providerName: result.providerName,
           modelId: result.modelId,
@@ -550,6 +583,7 @@ export function App() {
           isFree: result.isFree,
           keyLabel: result.keyLabel,
           latencyMs: result.latencyMs,
+          usage: result.usage,
           fallbackNotices: result.fallbackNotices,
         });
       }
@@ -583,8 +617,80 @@ export function App() {
 
   const handleNewChat = () => {
     if (abortRef.current) abortRef.current.abort();
+    stopSpeakingAloud();
+    setSpeakingMsgId(null);
     setActiveThreadId(null);
     setStreamingMsgId(null);
+  };
+
+  const handleToggleSpeak = (msg: ChatMessage) => {
+    if (speakingMsgId === msg.id) {
+      stopSpeakingAloud();
+      setSpeakingMsgId(null);
+      return;
+    }
+    setSpeakingMsgId(msg.id);
+    void speakMessageAloud(msg.content, () => {
+      setSpeakingMsgId((cur) => (cur === msg.id ? null : cur));
+    });
+  };
+
+  const handleComposerSpeaker = () => {
+    if (speakingMsgId) {
+      stopSpeakingAloud();
+      setSpeakingMsgId(null);
+      return;
+    }
+    const latestAssistant = [...(activeThread?.messages || [])]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.content.trim().length > 0);
+    if (!latestAssistant) {
+      setVoiceToast('No assistant reply to read aloud yet.');
+      setTimeout(() => setVoiceToast(null), 2000);
+      return;
+    }
+    handleToggleSpeak(latestAssistant);
+  };
+
+  const handleToggleMic = () => {
+    if (listening) {
+      speechStopRef.current?.();
+      setListening(false);
+      return;
+    }
+    setVoiceToast(null);
+    setListening(true);
+    const controller = startVoiceDictation({
+      language: 'en-IN',
+      onInterim: (interim) => {
+        if (interim) setVoiceToast(`Hearing: "${interim}"`);
+      },
+      onFinal: (transcript) => {
+        setVoiceToast(null);
+        if (!transcript) return;
+        setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+      },
+      onError: (errMsg) => {
+        setVoiceToast(errMsg);
+        setTimeout(() => setVoiceToast(null), 3000);
+      },
+      onEnd: () => {
+        setListening(false);
+      },
+    });
+    speechStopRef.current = controller.stop;
+  };
+
+  const cycleThinkingLevel = () => {
+    const order: ThinkingLevel[] = ['high', 'normal', 'off'];
+    const next = order[(order.indexOf(settings.thinkingLevel) + 1) % order.length];
+    setSettings((prev) => ({ ...prev, thinkingLevel: next }));
+  };
+
+  const cycleTargetStack = () => {
+    const order: TargetStack[] = ['flutter', 'capacitor', 'html5'];
+    const next = order[(order.indexOf(settings.targetStack) + 1) % order.length];
+    setSettings((prev) => ({ ...prev, targetStack: next }));
   };
 
   const handleRetryLast = () => {
@@ -800,12 +906,16 @@ export function App() {
               key={msg.id}
               message={msg}
               isStreaming={msg.id === streamingMsgId}
+              isSpeaking={msg.id === speakingMsgId}
               activeCooldownSeconds={msg.cooldownInfo ? cooldownSeconds : 0}
               autoRetryAfterCooldown={settings.autoRetryAfterCooldown}
               onToggleAutoRetry={(val) =>
                 setSettings((prev) => ({ ...prev, autoRetryAfterCooldown: val }))
               }
-              onRetry={msg.error || msg.cooldownInfo ? handleRetryLast : undefined}
+              onToggleSpeak={handleToggleSpeak}
+              onRetry={
+                msg.role === 'assistant' && !streamingMsgId ? handleRetryLast : undefined
+              }
               onOpenLiveFiles={() => setLiveFilesOpen(true)}
             />
           ))
@@ -815,8 +925,41 @@ export function App() {
       {/* Bottom Pro IDE Composer */}
       <footer className="cx-composer-shell">
         <div className="cx-composer-inner">
-          {/* Quick Mode Chips */}
+          {/* Pro Status Pills + Mode Chips (Turbo, Thinking, Context%, Stack, Modes) */}
           <div className="cx-mode-row">
+            <button
+              type="button"
+              className={`cx-chip ${settings.turboMode ? 'free-active' : ''}`}
+              onClick={() =>
+                setSettings((prev) => ({ ...prev, turboMode: !prev.turboMode }))
+              }
+            >
+              <Zap size={11} /> Turbo
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${settings.thinkingLevel !== 'off' ? 'active' : ''}`}
+              onClick={cycleThinkingLevel}
+            >
+              Thinking · {settings.thinkingLevel === 'high' ? 'High' : settings.thinkingLevel === 'normal' ? 'Normal' : 'Off'}
+            </button>
+            <span className="cx-chip cx-mono">
+              Context {threadContextPercent}%
+            </span>
+            <button
+              type="button"
+              className="cx-chip active"
+              onClick={cycleTargetStack}
+              title="Target stack for 11-Agent Build"
+            >
+              <Layers size={11} />
+              Stack:{' '}
+              {settings.targetStack === 'flutter'
+                ? 'Flutter'
+                : settings.targetStack === 'html5'
+                  ? 'HTML5 Game'
+                  : 'Capacitor'}
+            </button>
             <button
               type="button"
               className={`cx-chip ${composerMode === 'chat' ? 'active' : ''}`}
@@ -857,9 +1000,15 @@ export function App() {
               }
             >
               <Zap size={11} />
-              {settings.useFreeBuiltInMode ? 'Free Endpoints: ON' : 'Free Endpoints: OFF'}
+              {settings.useFreeBuiltInMode ? 'Free: ON' : 'Free: OFF'}
             </button>
           </div>
+
+          {voiceToast && (
+            <div className="cx-badge connected" style={{ width: 'fit-content' }}>
+              {voiceToast}
+            </div>
+          )}
 
           {/* Live Cooldown Status Strip */}
           {cooldownSeconds > 0 && (
@@ -904,7 +1053,7 @@ export function App() {
               rows={1}
               placeholder={
                 composerMode === 'agent-pipeline'
-                  ? `Describe an app for the 11-Agent Pipeline (${selection.modelId})...`
+                  ? `Describe a ${settings.targetStack} app for autonomous 11-Agent Build...`
                   : composerMode === 'fix-code'
                     ? 'Describe the bug to patch in Live Files...'
                     : `Message ${selection.modelId}...`
@@ -922,6 +1071,26 @@ export function App() {
                 }
               }}
             />
+
+            <button
+              type="button"
+              className={`cx-mic-btn ${speakingMsgId ? 'speaking' : ''}`}
+              onClick={handleComposerSpeaker}
+              title={speakingMsgId ? 'Stop reading aloud' : 'Listen to latest reply'}
+              aria-label={speakingMsgId ? 'Stop speaker' : 'Listen to latest reply'}
+            >
+              {speakingMsgId ? <Square size={14} /> : <Volume2 size={16} />}
+            </button>
+
+            <button
+              type="button"
+              className={`cx-mic-btn ${listening ? 'listening' : ''}`}
+              onClick={handleToggleMic}
+              title={listening ? 'Stop voice dictation' : 'Speak prompt (Hindi/Hinglish/English)'}
+              aria-label={listening ? 'Stop microphone' : 'Start voice input'}
+            >
+              {listening ? <MicOff size={16} /> : <Mic size={16} />}
+            </button>
 
             {streamingMsgId ? (
               <button

@@ -19,6 +19,7 @@ import type {
   CatalogProvider,
   ChatMessage,
   ProviderConfig,
+  TokenUsageStats,
 } from '../types/ai';
 
 interface NativeStreamEvent {
@@ -252,6 +253,7 @@ export interface ParsedDelta {
   text: string;
   reasoning: string;
   done?: boolean;
+  usage?: { inputTokens: number; outputTokens: number };
 }
 
 export function parseSsePayloadLine(
@@ -291,6 +293,20 @@ export function parseSsePayloadLine(
       }
     }
     if (type === 'message_stop') return { text: '', reasoning: '', done: true };
+    if (type === 'message_delta' || type === 'message_start') {
+      const msgUsage = ((data.message as Record<string, unknown> | undefined)?.usage ||
+        data.usage) as { input_tokens?: number; output_tokens?: number } | undefined;
+      if (msgUsage && (msgUsage.input_tokens || msgUsage.output_tokens)) {
+        return {
+          text: '',
+          reasoning: '',
+          usage: {
+            inputTokens: msgUsage.input_tokens || 0,
+            outputTokens: msgUsage.output_tokens || 0,
+          },
+        };
+      }
+    }
     return null;
   }
 
@@ -306,7 +322,17 @@ export function parseSsePayloadLine(
       if (part.thought) reasoning += part.text;
       else text += part.text;
     }
-    return text || reasoning ? { text, reasoning } : null;
+    const um = data.usageMetadata as
+      | { promptTokenCount?: number; candidatesTokenCount?: number }
+      | undefined;
+    const usage = um
+      ? {
+          inputTokens: um.promptTokenCount || 0,
+          outputTokens: um.candidatesTokenCount || 0,
+        }
+      : undefined;
+    if (!text && !reasoning && !usage) return null;
+    return usage ? { text, reasoning, usage } : { text, reasoning };
   }
 
   // OpenAI-compatible SSE delta
@@ -314,19 +340,29 @@ export function parseSsePayloadLine(
     delta?: { content?: string; reasoning_content?: string; reasoning?: string };
     message?: { content?: string; reasoning_content?: string; reasoning?: string };
   }> | undefined;
+  const oaiUsage = data.usage as
+    | { prompt_tokens?: number; completion_tokens?: number }
+    | undefined;
   const first = choices?.[0];
   const delta = first?.delta || first?.message;
-  if (!delta) return null;
+  if (!delta && !oaiUsage) return null;
 
-  return {
-    text: typeof delta.content === 'string' ? delta.content : '',
+  const result: ParsedDelta = {
+    text: typeof delta?.content === 'string' ? delta.content : '',
     reasoning:
-      typeof delta.reasoning_content === 'string'
+      typeof delta?.reasoning_content === 'string'
         ? delta.reasoning_content
-        : typeof delta.reasoning === 'string'
+        : typeof delta?.reasoning === 'string'
           ? delta.reasoning
           : '',
   };
+  if (oaiUsage && (oaiUsage.prompt_tokens || oaiUsage.completion_tokens)) {
+    result.usage = {
+      inputTokens: oaiUsage.prompt_tokens || 0,
+      outputTokens: oaiUsage.completion_tokens || 0,
+    };
+  }
+  return result;
 }
 
 export function formatNonStreamJsonResponse(
@@ -644,6 +680,7 @@ export function sendChatWithRotation(params: SendChatParams): Promise<{
   isFree: boolean;
   keyLabel?: string;
   latencyMs: number;
+  usage: TokenUsageStats;
   fallbackNotices: string[];
 }> {
   return runSerialized(() => sendChatWithRotationInternal(params));
@@ -658,6 +695,7 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
   isFree: boolean;
   keyLabel?: string;
   latencyMs: number;
+  usage: TokenUsageStats;
   fallbackNotices: string[];
 }> {
   const {
@@ -951,7 +989,7 @@ async function streamSingleAttempt(params: {
   notices: string[];
   signal: AbortSignal;
   onProgress: SendChatParams['onProgress'];
-}): Promise<{ content: string; reasoning: string }> {
+}): Promise<{ content: string; reasoning: string; usage: TokenUsageStats }> {
   const {
     provider,
     config,
@@ -967,24 +1005,45 @@ async function streamSingleAttempt(params: {
     onProgress,
   } = params;
 
+  const thinkingInstruction =
+    settings.thinkingLevel === 'high'
+      ? '\nThink step-by-step carefully before finalizing code or architectural decisions.'
+      : settings.thinkingLevel === 'off'
+        ? '\nRespond concisely and directly without long preambles.'
+        : '';
+  const turboInstruction = settings.turboMode
+    ? '\n[Turbo Mode] Prioritize concise, direct answers.'
+    : '';
+  const finalSystemPrompt = `${systemPrompt}${thinkingInstruction}${turboInstruction}`.trim();
+  const effectiveTemp = settings.turboMode ? Math.min(settings.temperature, 0.25) : settings.temperature;
+  const effectiveMaxTokens = settings.turboMode
+    ? Math.min(settings.maxTokens, 2048)
+    : settings.maxTokens;
+
   const spec = buildRequestSpec({
     provider,
     config,
     modelId,
     messages: chatHistory,
-    systemPrompt,
-    temperature: settings.temperature,
-    maxTokens: settings.maxTokens,
+    systemPrompt: finalSystemPrompt,
+    temperature: effectiveTemp,
+    maxTokens: effectiveMaxTokens,
     authToken,
     stream: provider.protocol !== 'search',
   });
 
   let rawContent = '';
   let explicitReasoning = '';
+  let reportedInputTokens = 0;
+  let reportedOutputTokens = 0;
 
   await executeStreamingTransport(spec, signal, (delta) => {
     if (delta.text) rawContent += delta.text;
     if (delta.reasoning) explicitReasoning += delta.reasoning;
+    if (delta.usage) {
+      if (delta.usage.inputTokens > 0) reportedInputTokens = delta.usage.inputTokens;
+      if (delta.usage.outputTokens > 0) reportedOutputTokens = delta.usage.outputTokens;
+    }
 
     const split = splitThinkingBlocks(rawContent);
     const combinedReasoning = [explicitReasoning, split.reasoning].filter(Boolean).join('\n\n');
@@ -1002,9 +1061,33 @@ async function streamSingleAttempt(params: {
   });
 
   const split = splitThinkingBlocks(rawContent);
+  const fullReasoning = [explicitReasoning, split.reasoning].filter(Boolean).join('\n\n');
+  const inputChars =
+    finalSystemPrompt.length + chatHistory.reduce((sum, m) => sum + m.content.length, 0);
+  const outputChars = split.content.length + fullReasoning.length;
+
+  const estimated = reportedInputTokens === 0 && reportedOutputTokens === 0;
+  const inputTokens = reportedInputTokens || Math.max(1, Math.ceil(inputChars / 4));
+  const outputTokens = reportedOutputTokens || Math.max(1, Math.ceil(outputChars / 4));
+  const totalTokens = inputTokens + outputTokens;
+  const contextLimit =
+    provider.models.find((m) => m.id === modelId)?.ctx || 128_000;
+  const contextPercent = Math.min(
+    100,
+    Math.max(1, Math.round((totalTokens / contextLimit) * 100))
+  );
+
   return {
     content: split.content,
-    reasoning: [explicitReasoning, split.reasoning].filter(Boolean).join('\n\n'),
+    reasoning: fullReasoning,
+    usage: {
+      inputTokens,
+      outputTokens,
+      totalTokens,
+      contextLimit,
+      contextPercent,
+      estimated,
+    },
   };
 }
 

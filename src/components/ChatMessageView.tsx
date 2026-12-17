@@ -11,18 +11,23 @@ import {
   FileCode2,
   GitCommit,
   RefreshCw,
+  Square,
   Terminal,
+  Volume2,
   Zap,
 } from 'lucide-react';
 import { renderMarkdownHtml } from '../lib/markdown';
+import { formatElapsedDuration } from '../lib/voice';
 import type { AgentStepRecord, ChatMessage } from '../types/ai';
 
 interface ChatMessageViewProps {
   message: ChatMessage;
   isStreaming?: boolean;
+  isSpeaking?: boolean;
   activeCooldownSeconds?: number;
   autoRetryAfterCooldown?: boolean;
   onToggleAutoRetry?: (val: boolean) => void;
+  onToggleSpeak?: (message: ChatMessage) => void;
   onRetry?: () => void;
   onOpenLiveFiles?: () => void;
 }
@@ -47,9 +52,11 @@ function StepStatusPill({ step }: { step: AgentStepRecord }) {
 export function ChatMessageView({
   message,
   isStreaming = false,
+  isSpeaking = false,
   activeCooldownSeconds = 0,
   autoRetryAfterCooldown = false,
   onToggleAutoRetry,
+  onToggleSpeak,
   onRetry,
   onOpenLiveFiles,
 }: ChatMessageViewProps) {
@@ -115,39 +122,23 @@ export function ChatMessageView({
           {message.keyLabel && !message.isFree && (
             <span className="cx-badge">{message.keyLabel}</span>
           )}
-          {message.latencyMs !== undefined && (
-            <span className="cx-badge cx-mono">{(message.latencyMs / 1000).toFixed(1)}s</span>
+          {message.generatedFilesCount && message.generatedFilesCount > 0 && onOpenLiveFiles && (
+            <button
+              type="button"
+              className="cx-copy-btn"
+              onClick={onOpenLiveFiles}
+              style={{
+                marginLeft: 'auto',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                borderColor: 'rgba(56, 189, 248, 0.45)',
+                color: '#7dd3fc',
+              }}
+            >
+              <FileCode2 size={12} /> {message.generatedFilesCount} Files
+            </button>
           )}
-          <div style={{ marginLeft: 'auto', display: 'flex', gap: 6 }}>
-            {message.generatedFilesCount && message.generatedFilesCount > 0 && onOpenLiveFiles && (
-              <button
-                type="button"
-                className="cx-copy-btn"
-                onClick={onOpenLiveFiles}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  borderColor: 'rgba(56, 189, 248, 0.45)',
-                  color: '#7dd3fc',
-                }}
-              >
-                <FileCode2 size={12} /> {message.generatedFilesCount} Files
-              </button>
-            )}
-            {message.content && !isStreaming && (
-              <button
-                type="button"
-                className="cx-copy-btn"
-                onClick={handleCopyMessage}
-                title="Copy full response"
-                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
-              >
-                {copiedMsg ? <Check size={12} /> : <Copy size={12} />}
-                {copiedMsg ? 'Copied' : 'Copy'}
-              </button>
-            )}
-          </div>
         </div>
 
         {/* Fallback / Rotation Notices */}
@@ -172,7 +163,9 @@ export function ChatMessageView({
             >
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <Brain size={13} color="#38bdf8" />
-                <span>{isStreaming && !message.content ? 'Thought Process (Live)…' : 'Thought Process'}</span>
+                <span>
+                  {isStreaming && !message.content ? 'Thought Process (Live)…' : 'Thought Process'}
+                </span>
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span className={`cx-pill ${isStreaming && !message.content ? 'running' : 'done'}`}>
@@ -270,7 +263,7 @@ export function ChatMessageView({
           </div>
         )}
 
-        {/* GitHub Push Summary Card */}
+        {/* GitHub Push & Auto-Built APK Card */}
         {message.githubPush && (
           <div
             style={{
@@ -285,7 +278,15 @@ export function ChatMessageView({
               fontSize: 12.5,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#34d399' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                fontWeight: 700,
+                color: '#34d399',
+              }}
+            >
               <GitCommit size={15} />
               <span>
                 Pushed {message.githubPush.fileCount} files to {message.githubPush.owner}/
@@ -322,7 +323,7 @@ export function ChatMessageView({
                   className="cx-badge free"
                   style={{ textDecoration: 'none' }}
                 >
-                  Download APK <ExternalLink size={11} />
+                  Download Built APK <ExternalLink size={11} />
                 </a>
               )}
             </div>
@@ -332,8 +333,24 @@ export function ChatMessageView({
         {/* Human-Friendly Cooldown Countdown Card (Never raw HTTP 429) */}
         {message.cooldownInfo ? (
           <div className="cx-cooldown-card">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, color: '#34d399', fontSize: 13 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  fontWeight: 600,
+                  color: '#34d399',
+                  fontSize: 13,
+                }}
+              >
                 <Clock size={15} />
                 <span>
                   {liveSeconds > 0
@@ -352,9 +369,26 @@ export function ChatMessageView({
                 : `${message.cooldownInfo.providerName} is unlocked and ready for your message.`}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
               {onToggleAutoRetry && (
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 12,
+                    color: '#cbd5e1',
+                    cursor: 'pointer',
+                  }}
+                >
                   <input
                     type="checkbox"
                     checked={autoRetryAfterCooldown}
@@ -409,6 +443,58 @@ export function ChatMessageView({
           <div className="cx-markdown">
             <div dangerouslySetInnerHTML={{ __html: html }} />
             {isStreaming && <span className="cx-cursor" />}
+          </div>
+        )}
+
+        {/* Execution Stats Footer + Copy / TTS / Regenerate */}
+        {!isStreaming && !message.cooldownInfo && (message.content || message.error) && (
+          <div className="cx-exec-footer">
+            <div className="cx-exec-stats">
+              {message.usage && (
+                <span>
+                  ↓ {message.usage.inputTokens.toLocaleString()} · ↑{' '}
+                  {message.usage.outputTokens.toLocaleString()} · {message.usage.contextPercent}% ctx
+                </span>
+              )}
+              {message.latencyMs !== undefined && (
+                <span>• {formatElapsedDuration(message.latencyMs)}</span>
+              )}
+              {message.modelId && (
+                <span>
+                  • {message.modelId}
+                  {message.isFree ? ' (FREE)' : ''}
+                </span>
+              )}
+            </div>
+
+            <div className="cx-exec-actions">
+              {message.content && (
+                <button
+                  type="button"
+                  className="cx-action-pill"
+                  onClick={handleCopyMessage}
+                >
+                  {copiedMsg ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
+                  <span>{copiedMsg ? 'Copied' : 'Copy'}</span>
+                </button>
+              )}
+              {message.content && onToggleSpeak && (
+                <button
+                  type="button"
+                  className={`cx-action-pill ${isSpeaking ? 'active' : ''}`}
+                  onClick={() => onToggleSpeak(message)}
+                >
+                  {isSpeaking ? <Square size={11} /> : <Volume2 size={12} />}
+                  <span>{isSpeaking ? 'Stop' : 'Listen'}</span>
+                </button>
+              )}
+              {onRetry && (
+                <button type="button" className="cx-action-pill" onClick={onRetry}>
+                  <RefreshCw size={12} />
+                  <span>Regenerate</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

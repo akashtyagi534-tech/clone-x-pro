@@ -10,7 +10,20 @@ export type ApiProtocol =
 
 export type ComposerMode = 'chat' | 'agent-pipeline' | 'fix-code' | 'push-github';
 
+export type TargetStack = 'flutter' | 'capacitor' | 'html5';
+
+export type ThinkingLevel = 'high' | 'normal' | 'off';
+
 export type StepStatus = 'pending' | 'running' | 'passed' | 'retrying' | 'done' | 'error';
+
+export interface TokenUsageStats {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  contextLimit: number;
+  contextPercent: number;
+  estimated?: boolean;
+}
 
 export interface CatalogModel {
   id: string;
@@ -122,6 +135,7 @@ export interface ChatMessage {
   isFree?: boolean;
   keyLabel?: string;
   latencyMs?: number;
+  usage?: TokenUsageStats;
   fallbackNotices?: string[];
   agentSteps?: AgentStepRecord[];
   generatedFilesCount?: number;
@@ -159,6 +173,9 @@ export interface AppSettings {
   useFreeBuiltInMode: boolean;
   autoFallbackProviders: boolean;
   autoRetryAfterCooldown: boolean;
+  turboMode: boolean;
+  thinkingLevel: ThinkingLevel;
+  targetStack: TargetStack;
   freeEndpointPresets: Array<{
     id: string;
     name: string;

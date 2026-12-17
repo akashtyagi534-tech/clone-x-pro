@@ -1,3 +1,4 @@
+import { sleepWithAbort } from './cooldown';
 import type { GeneratedFile, GitHubConfig, GitHubPushSummary } from '../types/ai';
 
 function encodeBase64Utf8(str: string): string {
@@ -249,5 +250,91 @@ export async function pushLiveFilesToGitHub(params: {
     releaseUrl,
     apkUrl,
     fileCount: treeEntries.length,
+  };
+}
+
+export async function pollGitHubActionsAndRelease(params: {
+  config: GitHubConfig;
+  commitSha: string;
+  signal?: AbortSignal;
+  onStatus?: (msg: string) => void;
+}): Promise<{
+  actionsUrl: string;
+  conclusion: string;
+  releaseUrl?: string;
+  apkUrl?: string;
+}> {
+  const { config, commitSha, signal, onStatus } = params;
+  const owner = config.username.trim();
+  const repo = config.repo.trim();
+  const token = config.token.trim();
+  const fallbackUrl = `https://github.com/${owner}/${repo}/actions`;
+
+  if (!owner || !repo || !token) {
+    return { actionsUrl: fallbackUrl, conclusion: 'skipped' };
+  }
+
+  let runUrl = fallbackUrl;
+  let conclusion = 'pending';
+
+  // Poll up to 24 cycles (~4 minutes) for workflow completion
+  for (let cycle = 0; cycle < 24; cycle++) {
+    if (signal?.aborted) break;
+    await sleepWithAbort(cycle === 0 ? 4_000 : 10_000, signal);
+
+    const runsRes = await ghRequest<{
+      workflow_runs?: Array<{
+        id: number;
+        status: string;
+        conclusion: string | null;
+        head_sha: string;
+        html_url: string;
+      }>;
+    }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?per_page=5`,
+      token
+    );
+
+    const matched =
+      runsRes.data.workflow_runs?.find((r) => r.head_sha === commitSha) ||
+      runsRes.data.workflow_runs?.[0];
+
+    if (!matched) {
+      onStatus?.('Waiting for GitHub Actions runner to start…');
+      continue;
+    }
+
+    runUrl = matched.html_url;
+    if (matched.status === 'completed') {
+      conclusion = matched.conclusion || 'completed';
+      onStatus?.(`GitHub Actions finished (${conclusion})`);
+      break;
+    }
+    onStatus?.(`Building APK on GitHub Actions (${matched.status})…`);
+  }
+
+  let releaseUrl: string | undefined;
+  let apkUrl: string | undefined;
+  try {
+    const rel = await ghRequest<{
+      html_url?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    }>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/latest`,
+      token
+    );
+    if (rel.status === 200) {
+      releaseUrl = rel.data.html_url;
+      apkUrl = rel.data.assets?.find((a) => a.name?.endsWith('.apk'))?.browser_download_url;
+    }
+  } catch {
+    // Release optional if workflow hasn't tagged one yet
+  }
+
+  return {
+    actionsUrl: runUrl,
+    conclusion,
+    releaseUrl,
+    apkUrl,
   };
 }
