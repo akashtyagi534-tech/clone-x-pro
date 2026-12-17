@@ -87,6 +87,7 @@ export const DEFAULT_BUILD_PREFS: BuildPreferences = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  uiMode: 'easy',
   systemPrompt: SYSTEM_PROMPT_PRESETS[0].prompt,
   temperature: 0.4,
   maxTokens: 4096,

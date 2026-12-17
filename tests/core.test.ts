@@ -27,7 +27,9 @@ import {
   pruneConversationHistory,
 } from '../src/lib/aiClient';
 import { ChatMessageView } from '../src/components/ChatMessageView';
+import { EasyProgressCard } from '../src/components/EasyModeToggle';
 import { ThemeModal } from '../src/components/ThemeModal';
+import { VisualGuideCard } from '../src/components/VisualGuideCard';
 import {
   analyzeApkOptimization,
   computeLineDiff,
@@ -39,6 +41,16 @@ import {
   compareSemverVersions,
   fetchFailedActionsJobLogs,
 } from '../src/lib/githubClient';
+import { buildAssetTargetPath, generateAiImageAsset } from '../src/lib/imageStudio';
+import {
+  computeFrameTimestamps,
+  expandBeginnerIdeaToBuildPrompt,
+  isHowToQuestion,
+  mapAgentStepToFriendlyStage,
+  parseGuideStepsFromReply,
+  pickBestVisionProvider,
+  readDocumentAttachment,
+} from '../src/lib/mediaAnalyzer';
 import { generateQrMatrix, renderQrSvg } from '../src/lib/qrCode';
 import { deployProjectToRailway } from '../src/lib/railwayClient';
 import {
@@ -309,30 +321,41 @@ describe('Protocol Builders, SSE Parsing & Thinking Extraction', () => {
 });
 
 describe('Initial App Render Smoke Test', () => {
-  it('renders Antigravity IDE App safely without localStorage or fetched catalog', () => {
-    const html = renderToString(createElement(App));
-    expect(html).toContain('Clone X Pro');
-    expect(html).toContain('openai');
-    expect(html).toContain('11-Agent Build');
-    expect(html).toContain('Push to GitHub');
-    expect(html).toContain('FREE • No Key Needed');
-    expect(html).toContain('Turbo');
-    expect(html).toContain('Thinking');
-    expect(html).toContain('Context');
-    expect(html).toContain('Stack:');
-    expect(html).toContain('Start voice input');
-    expect(html).toContain('Clone App');
-    expect(html).toContain('Accounts');
-    expect(html).toContain('Preview');
-    expect(html).toContain('Diff/Edit');
-    expect(html).toContain('Checkpoints');
-    expect(html).toContain('Terminal');
-    expect(html).toContain('API Tester');
-    expect(html).toContain('Workspaces');
-    expect(html).toContain('Launch Kit');
-    expect(html).toContain('HF Hub Models');
-    expect(html).toContain('Deploy to Railway');
-    expect(html).toContain('Web Lookup');
+  it('renders Beginner Easy Mode by default and full Pro IDE on toggle without crashing', () => {
+    const easyHtml = renderToString(createElement(App));
+    expect(easyHtml).toContain('Easy');
+    expect(easyHtml).toContain('Pro IDE');
+    expect(easyHtml).toContain('बोलकर ऐप बनाओ');
+    expect(easyHtml).toContain('+ Attach');
+    expect(easyHtml).toContain('Generate Image');
+    expect(easyHtml).toContain('Clone App');
+    expect(easyHtml).toContain('Step Guide');
+
+    const proHtml = renderToString(createElement(App, { initialUiMode: 'pro' }));
+    expect(proHtml).toContain('Clone X Pro v6.7.0 IDE');
+    expect(proHtml).toContain('openai');
+    expect(proHtml).toContain('11-Agent Build');
+    expect(proHtml).toContain('Push to GitHub');
+    expect(proHtml).toContain('FREE • No Key Needed');
+    expect(proHtml).toContain('Turbo');
+    expect(proHtml).toContain('Thinking');
+    expect(proHtml).toContain('Context');
+    expect(proHtml).toContain('Stack:');
+    expect(proHtml).toContain('Start voice input');
+    expect(proHtml).toContain('Clone App');
+    expect(proHtml).toContain('Accounts');
+    expect(proHtml).toContain('Preview');
+    expect(proHtml).toContain('Diff/Edit');
+    expect(proHtml).toContain('Checkpoints');
+    expect(proHtml).toContain('Terminal');
+    expect(proHtml).toContain('API Tester');
+    expect(proHtml).toContain('Workspaces');
+    expect(proHtml).toContain('Launch Kit');
+    expect(proHtml).toContain('HF Hub Models');
+    expect(proHtml).toContain('Deploy to Railway');
+    expect(proHtml).toContain('Web Lookup');
+    expect(proHtml).toContain('+ Attach');
+    expect(proHtml).toContain('Generate Image');
   });
 });
 
@@ -1088,5 +1111,176 @@ describe('v6.7.0 Ultra Pro IDE Modules (QR, Diff/ZIP, Deps, Railway, HF, Backup)
     });
     expect(redactedJson).toContain('[REDACTED]');
     expect(redactedJson).not.toContain('sk_live_secret_123');
+  });
+});
+
+describe('Multimodal Vision, Video Frames, Easy Mode, Visual Guide & Image Studio', () => {
+  it('computes evenly spaced video key-frame timestamps and expands beginner Hinglish ideas', () => {
+    const stamps = computeFrameTimestamps(30, 6);
+    expect(stamps.length).toBe(6);
+    expect(stamps[0].timestampLabel).toMatch(/^00:\d{2}$/);
+    expect(stamps[5].seconds).toBeGreaterThan(stamps[0].seconds);
+
+    const shop = expandBeginnerIdeaToBuildPrompt('Mujhe ek dukan ka bill app chahiye', 'flutter');
+    expect(shop.appTitle).toBe('Dukan Bill Book');
+    expect(shop.resolvedStack).toBe('flutter');
+    expect(shop.expandedPrompt).toContain('Customer Khata');
+
+    const racing = expandBeginnerIdeaToBuildPrompt('Ek chhota car racing game banao', 'flutter');
+    expect(racing.resolvedStack).toBe('html5');
+    expect(racing.appTitle).toBe('Turbo Mini Game');
+
+    expect(mapAgentStepToFriendlyStage(1, 11, false).label).toBe('Idea samajh rahe hain...');
+    expect(mapAgentStepToFriendlyStage(4, 11, false).label).toBe(
+      'Design aur colors ban rahe hain...'
+    );
+    expect(mapAgentStepToFriendlyStage(8, 11, false).label).toBe(
+      'Buttons aur screens lag rahe hain...'
+    );
+    expect(mapAgentStepToFriendlyStage(11, 11, true).label).toBe('Aapka app ready hai!');
+  });
+
+  it('detects how-to questions, parses step guide cards with diagrams & links, and reads docs', async () => {
+    expect(isHowToQuestion('PAT token kahan se milega?')).toBe(true);
+    expect(isHowToQuestion('GitHub account kaise banaye?')).toBe(true);
+
+    const reply = `
+### Step 1: GitHub Token Page Kholein
+Apne account mein login karke https://github.com/settings/tokens par jaayein aur Generate new token (classic) dabao.
+
+### Step 2: Repo Scopes Select Karein
+Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
+`;
+    const steps = parseGuideStepsFromReply(reply, 'PAT token kahan se milega?');
+    expect(steps.length).toBe(2);
+    expect(steps[0].actionUrl).toBe('https://github.com/settings/tokens');
+    expect(steps[0].visualDiagramSvg).toContain('<svg');
+    expect(steps[1].copyCommand).toBe('repo');
+
+    const fakeDoc = {
+      name: 'error_log.txt',
+      type: 'text/plain',
+      size: 42,
+      arrayBuffer: async () => new TextEncoder().encode('TypeError: undefined').buffer,
+      text: async () => 'TypeError: undefined in Home.tsx',
+    };
+    const parsedDoc = await readDocumentAttachment(fakeDoc);
+    expect(parsedDoc.textExcerpt).toContain('TypeError: undefined');
+
+    const guideHtml = renderToString(createElement(VisualGuideCard, { steps }));
+    expect(guideHtml).toContain('Step-by-Step Visual Guide');
+    expect(guideHtml).toContain('Open GitHub Tokens');
+    expect(guideHtml).toContain('Next Step →');
+
+    const easyFinishHtml = renderToString(
+      createElement(EasyProgressCard, {
+        status: mapAgentStepToFriendlyStage(11, 11, true, 'Dukan Bill Book'),
+        generatedFilesCount: 5,
+        githubPush: {
+          owner: 'akashtyagi534-tech',
+          repo: 'demo',
+          branch: 'main',
+          commitSha: '1234567890',
+          commitUrl: 'https://github.com/a/b/commit/1',
+          actionsUrl: 'https://github.com/a/b/actions',
+          apkUrl: 'https://example.com/app.apk',
+          fileCount: 5,
+        },
+        onPreviewApp: () => {},
+      })
+    );
+    expect(easyFinishHtml).toContain('Aapka app ready hai!');
+    expect(easyFinishHtml).toContain('Play / Preview App');
+    expect(easyFinishHtml).toContain('Download APK');
+    expect(easyFinishHtml).toContain('Share on WhatsApp');
+  });
+
+  it('selects Gemini/OpenRouter vision provider automatically and generates studio images', async () => {
+    const providersById: Record<string, CatalogProvider> = {
+      pollinations: catalogData.providers.find((p) => p.id === 'pollinations')!,
+      google: catalogData.providers.find((p) => p.id === 'google')!,
+      groq: catalogData.providers.find((p) => p.id === 'groq')!,
+    };
+    const configs: Record<string, ProviderConfig> = {
+      ...DEFAULT_PROVIDER_CONFIGS,
+      google: {
+        providerId: 'google',
+        authMode: 'key',
+        keys: [{ id: 'g1', label: 'Gem', key: 'AIzaMock', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'gemini-2.5-flash',
+      },
+      groq: {
+        providerId: 'groq',
+        authMode: 'key',
+        keys: [{ id: 'q1', label: 'Groq', key: 'gsk_mock', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'llama-3.3-70b-versatile',
+      },
+    };
+
+    const best = pickBestVisionProvider({
+      providersById,
+      configs,
+      primaryProviderId: 'pollinations',
+      primaryModelId: 'openai',
+    });
+    expect(best.providerId).toBe('google');
+
+    const visionCands = buildAutoFailoverCandidates({
+      providersById,
+      configs,
+      settings: DEFAULT_SETTINGS,
+      primaryProviderId: 'pollinations',
+      primaryModelId: 'openai',
+      preferVision: true,
+    });
+    const gemIdx = visionCands.findIndex((c) => c.provider.id === 'google');
+    const groqIdx = visionCands.findIndex((c) => c.provider.id === 'groq');
+    expect(gemIdx).toBeGreaterThan(-1);
+    expect(gemIdx).toBeLessThan(groqIdx);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, ...new Array(120).fill(1)]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/png' },
+      })) as typeof fetch;
+
+    try {
+      const pngAsset = await generateAiImageAsset({
+        prompt: 'Neon race car sprite',
+        preset: 'sprite',
+        providersById,
+        configs: DEFAULT_PROVIDER_CONFIGS,
+      });
+      expect(pngAsset.dataUrl.startsWith('data:image/png;base64,')).toBe(true);
+      expect(pngAsset.assetPath).toMatch(/^assets\/images\/sprite_neon_race_car_sprite_[a-z0-9]+\.png$/);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // Verify deterministic SVG fallback when network fails
+    const offlineFetch = globalThis.fetch;
+    globalThis.fetch = (async () => {
+      throw new Error('offline');
+    }) as typeof fetch;
+    try {
+      const svgAsset = await generateAiImageAsset({
+        prompt: 'Shop logo icon',
+        preset: 'icon',
+        providersById,
+        configs: DEFAULT_PROVIDER_CONFIGS,
+      });
+      expect(svgAsset.dataUrl.startsWith('data:image/svg+xml;base64,')).toBe(true);
+      expect(svgAsset.providerUsed).toBe('Vector Studio Offline Engine');
+      expect(buildAssetTargetPath('Shop logo!', 'icon', 'svg')).toMatch(
+        /^assets\/images\/icon_shop_logo_[a-z0-9]+\.svg$/
+      );
+    } finally {
+      globalThis.fetch = offlineFetch;
+    }
   });
 });

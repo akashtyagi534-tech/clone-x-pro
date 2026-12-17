@@ -1257,3 +1257,13 @@ select {
     opacity: 0.15;
   }
 }
+
+@keyframes cxSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cx-spin {
+  animation: cxSpin 1s linear infinite;
+}

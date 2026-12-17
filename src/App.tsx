@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Camera,
   ChevronDown,
   Clock,
   Cloud,
@@ -13,6 +12,7 @@ import {
   FolderKanban,
   GitBranch,
   Globe,
+  HelpCircle,
   History,
   Layers,
   Megaphone,
@@ -21,6 +21,7 @@ import {
   Mic,
   MicOff,
   Palette,
+  Play,
   Plug,
   Send,
   Settings,
@@ -34,11 +35,18 @@ import {
   Zap,
 } from 'lucide-react';
 import { AccountsModal } from './components/AccountsModal';
+import {
+  AnnotateScreenshotModal,
+  AttachmentPreviewStrip,
+  AttachmentTriggerMenu,
+} from './components/AttachmentBar';
 import { ChatMessageView } from './components/ChatMessageView';
 import { CloneAppModal } from './components/CloneAppModal';
 import { CodeEditorModal } from './components/CodeEditorModal';
+import { EasyModeToggle, EasyModeVoiceHero } from './components/EasyModeToggle';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { IdeToolsModal, type IdeWorkbenchTab } from './components/IdeToolsModal';
+import { ImageStudioModal } from './components/ImageStudioModal';
 import { LiveFilesDrawer } from './components/LiveFilesDrawer';
 import { ModelPickerModal, type ModelChip } from './components/ModelPickerModal';
 import { ProviderDrawer } from './components/ProviderDrawer';
@@ -78,6 +86,19 @@ import {
   updateQueuedJob,
 } from './lib/jobQueue';
 import { applyThemeToDocument } from './lib/themes';
+import {
+  buildTutorSystemPrompt,
+  buildVideoTimelinePromptAddon,
+  expandBeginnerIdeaToBuildPrompt,
+  extractVideoKeyFrames,
+  fileToImageAttachment,
+  isHowToQuestion,
+  looksLikeAppBuildRequest,
+  mapAgentStepToFriendlyStage,
+  parseGuideStepsFromReply,
+  pickBestVisionProvider,
+  readDocumentAttachment,
+} from './lib/mediaAnalyzer';
 import {
   discoverLivePollinationsModels,
   pickHealthyPollinationsModel,
@@ -121,6 +142,7 @@ import type {
   ChatThread,
   ComposerMode,
   CustomProviderDefinition,
+  DocumentAttachment,
   GeneratedFile,
   GitHubConfig,
   ImageAttachment,
@@ -130,6 +152,8 @@ import type {
   SecretEnvVar,
   TargetStack,
   ThinkingLevel,
+  UiExperienceMode,
+  VideoAttachment,
   WorkspaceCheckpoint,
   WorkspaceProject,
 } from './types/ai';
@@ -170,7 +194,11 @@ const STARTER_PROMPTS: Array<{
   },
 ];
 
-export function App() {
+export interface AppProps {
+  initialUiMode?: UiExperienceMode;
+}
+
+export function App({ initialUiMode }: AppProps) {
   const [baseProviders, setBaseProviders] = useState<CatalogProvider[]>(() => BOOTSTRAP_PROVIDERS);
   const [catalogSource, setCatalogSource] = useState<'bundled' | 'live'>('bundled');
   const [customProviders, setCustomProviders] = useState<CustomProviderDefinition[]>(() =>
@@ -179,7 +207,10 @@ export function App() {
   const [configs, setConfigs] = useState<Record<string, ProviderConfig>>(() =>
     loadProviderConfigs()
   );
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const loaded = loadSettings();
+    return initialUiMode ? { ...loaded, uiMode: initialUiMode } : loaded;
+  });
   const [githubConfig, setGithubConfig] = useState<GitHubConfig>(() => loadGitHubConfig());
   const [workspaces, setWorkspaces] = useState<WorkspaceProject[]>(() => loadWorkspaces());
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(() => loadActiveWorkspaceId());
@@ -212,6 +243,12 @@ export function App() {
 
   const [input, setInput] = useState('');
   const [pendingScreenshot, setPendingScreenshot] = useState<ImageAttachment | null>(null);
+  const [pendingImages, setPendingImages] = useState<ImageAttachment[]>([]);
+  const [pendingVideos, setPendingVideos] = useState<VideoAttachment[]>([]);
+  const [pendingDocs, setPendingDocs] = useState<DocumentAttachment[]>([]);
+  const [annotatingImage, setAnnotatingImage] = useState<ImageAttachment | null>(null);
+  const [imageStudioOpen, setImageStudioOpen] = useState(false);
+  const [easyGuideIntent, setEasyGuideIntent] = useState(false);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [cooldownProviderName, setCooldownProviderName] = useState('');
@@ -251,9 +288,15 @@ export function App() {
   const isSendingRef = useRef(false);
   const speechStopRef = useRef<(() => void) | null>(null);
   const cloneFileInputRef = useRef<HTMLInputElement | null>(null);
-  const screenshotInputRef = useRef<HTMLInputElement | null>(null);
+  const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
+  const docInputRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const uiMode: UiExperienceMode = settings.uiMode === 'pro' ? 'pro' : 'easy';
+  const isEasyMode = uiMode === 'easy';
 
   useEffect(() => {
     applyThemeToDocument(settings.themePreset, settings.customTheme);
@@ -797,26 +840,61 @@ export function App() {
       explicitScreenshot?: ImageAttachment | null;
     }
   ) => {
-    const modeToRun = overrideMode ?? composerMode;
-    if (modeToRun === 'push-github') {
-      await handlePushLiveFilesToGitHub(promptText.trim() || undefined);
-      return;
-    }
-
     const activeBp =
       options?.explicitBlueprint !== undefined ? options.explicitBlueprint : cloneBlueprint;
     const activeShot =
       options?.explicitScreenshot !== undefined ? options.explicitScreenshot : pendingScreenshot;
+    const attachedImgs = [
+      ...pendingImages,
+      ...(activeShot ? [activeShot] : []),
+      ...pendingVideos.flatMap((v) => v.frames),
+    ];
+    const hasAttachedMedia =
+      attachedImgs.length > 0 || pendingVideos.length > 0 || pendingDocs.length > 0;
 
     const trimmedInput = promptText.trim();
+    let modeToRun = overrideMode ?? composerMode;
+    if (modeToRun === 'push-github') {
+      await handlePushLiveFilesToGitHub(trimmedInput || undefined);
+      return;
+    }
+
+    if (
+      overrideMode === undefined &&
+      isEasyMode &&
+      composerMode === 'chat' &&
+      !easyGuideIntent &&
+      !hasAttachedMedia &&
+      looksLikeAppBuildRequest(trimmedInput)
+    ) {
+      modeToRun = 'agent-pipeline';
+    }
+
+    const isEasyBuildRun = isEasyMode && modeToRun === 'agent-pipeline';
+    const expandedEasy = isEasyBuildRun
+      ? expandBeginnerIdeaToBuildPrompt(trimmedInput || 'My Smart App', settings.targetStack)
+      : null;
+
+    const videoAddon = buildVideoTimelinePromptAddon(pendingVideos);
+    const docsAddon =
+      pendingDocs.length > 0
+        ? `\n\n${pendingDocs
+            .map((d) => `[Attached Document: ${d.name}]\n${d.textExcerpt}`)
+            .join('\n\n')}`
+        : '';
+
     const effectiveUserPrompt =
       modeToRun === 'clone-app' && activeBp
         ? `${formatBlueprintForAgents(activeBp, settings.targetStack)}\n\nUser Notes: ${
-            trimmedInput || 'Rebuild this application cleanly with dark obsidian UI and responsive navigation.'
-          }`
+            trimmedInput ||
+            'Rebuild this application cleanly with dark obsidian UI and responsive navigation.'
+          }${videoAddon}${docsAddon}`
         : modeToRun === 'clone-app' && activeShot
-          ? createScreenshotClonePrompt(activeShot.name, trimmedInput, settings.targetStack)
-          : trimmedInput;
+          ? `${createScreenshotClonePrompt(activeShot.name, trimmedInput, settings.targetStack)}${videoAddon}${docsAddon}`
+          : expandedEasy
+            ? `${expandedEasy.expandedPrompt}${videoAddon}${docsAddon}`
+            : `${trimmedInput}${hasAttachedMedia && !trimmedInput ? 'Please analyze the attached media carefully and provide clear fixes or next steps.' : ''}${videoAddon}${docsAddon}`;
+
     const trimmed = effectiveUserPrompt.trim();
     if (!trimmed || isSendingRef.current || streamingMsgId) return;
     if (!options?.replaceAssistantMsgId && cooldownSeconds > 0) return;
@@ -837,11 +915,35 @@ export function App() {
         ? `[Clone App: ${activeBp.fileName} (${activeBp.detectedStack})]\n${
             trimmedInput || 'Rebuild clean-room app and push to GitHub'
           }`
-        : activeShot
-          ? `[Vision Screenshot: ${activeShot.name}]\n${trimmedInput || 'Rebuild UI from screenshot'}`
-          : trimmed;
+        : expandedEasy
+          ? trimmedInput
+          : trimmedInput ||
+            (pendingVideos.length > 0
+              ? `Analyze uploaded video (${pendingVideos.map((v) => v.name).join(', ')})`
+              : activeShot || pendingImages.length > 0
+                ? 'Analyze attached image / screenshot'
+                : `Analyze attached file (${pendingDocs.map((d) => d.name).join(', ')})`);
 
-    const msgImages = activeShot ? [activeShot] : undefined;
+    const msgImages = attachedImgs.length > 0 ? attachedImgs : undefined;
+    const msgVideos =
+      pendingVideos.length > 0
+        ? pendingVideos.map((v) => ({
+            id: v.id,
+            name: v.name,
+            sizeBytes: v.sizeBytes,
+            durationSec: v.durationSec,
+            frameCount: v.frames.length,
+          }))
+        : undefined;
+    const msgDocs =
+      pendingDocs.length > 0
+        ? pendingDocs.map((d) => ({
+            id: d.id,
+            name: d.name,
+            sizeBytes: d.sizeBytes,
+            mimeType: d.mimeType,
+          }))
+        : undefined;
 
     const existingThread = activeThreadId
       ? threads.find((t) => t.id === activeThreadId)
@@ -905,6 +1007,8 @@ export function App() {
         role: 'user',
         content: displayUserContent,
         imageAttachments: msgImages,
+        videoAttachments: msgVideos,
+        docAttachments: msgDocs,
         createdAt: now,
         mode: modeToRun,
       };
@@ -919,6 +1023,9 @@ export function App() {
         providerName: activeProvider?.name || selection.providerId,
         modelId: selection.modelId,
         isFree: activeIsFree,
+        easyProgress: expandedEasy
+          ? mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
+          : undefined,
       };
       const newThread: ChatThread = {
         id: targetThreadId,
@@ -934,7 +1041,7 @@ export function App() {
         updatedAt: now,
         messages: [userMsg, placeholderAssistant],
       };
-      historyForRequest = [userMsg];
+      historyForRequest = [{ ...userMsg, content: trimmed }];
       setThreads((prev) => [newThread, ...prev]);
       setActiveThreadId(targetThreadId);
     } else {
@@ -943,6 +1050,8 @@ export function App() {
         role: 'user',
         content: displayUserContent,
         imageAttachments: msgImages,
+        videoAttachments: msgVideos,
+        docAttachments: msgDocs,
         createdAt: now,
         mode: modeToRun,
       };
@@ -957,10 +1066,13 @@ export function App() {
         providerName: activeProvider?.name || selection.providerId,
         modelId: selection.modelId,
         isFree: activeIsFree,
+        easyProgress: expandedEasy
+          ? mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
+          : undefined,
       };
       historyForRequest = [
         ...existingThread.messages.filter((m) => !m.error && !m.cooldownInfo),
-        userMsg,
+        { ...userMsg, content: trimmed },
       ];
       setThreads((prev) =>
         prev.map((t) =>
@@ -978,6 +1090,9 @@ export function App() {
 
     setInput('');
     setPendingScreenshot(null);
+    setPendingImages([]);
+    setPendingVideos([]);
+    setPendingDocs([]);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setStreamingMsgId(assistantMsgId);
     setPendingCooldownPrompt(null);
@@ -991,7 +1106,7 @@ export function App() {
         const result = await runElevenAgentPipeline({
           userPrompt: trimmed,
           mode: modeToRun,
-          targetStack: settings.targetStack,
+          targetStack: expandedEasy ? expandedEasy.resolvedStack : settings.targetStack,
           existingFiles: liveFiles,
           imageAttachments: msgImages,
           buildPrefs: settings.buildPrefs,
@@ -1011,9 +1126,15 @@ export function App() {
             createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
           },
           onStepsUpdate: (steps, summaryMd) => {
+            const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'passed').length;
             createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
-              content: summaryMd,
+              content: expandedEasy
+                ? `${expandedEasy.appTitle} ban raha hai — live preview bas kuch hi second mein ready hoga!`
+                : summaryMd,
               agentSteps: steps,
+              easyProgress: expandedEasy
+                ? mapAgentStepToFriendlyStage(doneCount, steps.length, false, expandedEasy.appTitle)
+                : undefined,
             });
           },
           onFilesProduced: (produced) => {
@@ -1031,7 +1152,9 @@ export function App() {
         });
 
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-          content: result.summary,
+          content: expandedEasy
+            ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
+            : result.summary,
           agentSteps: result.steps,
           generatedFilesCount: result.filesProducedCount,
           githubPush: result.githubPush,
@@ -1042,11 +1165,14 @@ export function App() {
           isFree: result.isFree,
           switchBadge: result.switchBadge,
           latencyMs: Date.now() - pipeStarted,
+          easyProgress: expandedEasy
+            ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
+            : undefined,
         });
       } else {
         let requestMessages = historyForRequest;
         if (settings.buildPrefs.webLookupEnabled) {
-          const snippet = await lookupWebDocsSnippet(trimmed).catch(() => '');
+          const snippet = await lookupWebDocsSnippet(trimmedInput || trimmed).catch(() => '');
           if (snippet) {
             requestMessages = historyForRequest.map((m, idx) =>
               idx === historyForRequest.length - 1
@@ -1055,13 +1181,25 @@ export function App() {
             );
           }
         }
+        const isGuideRequest = easyGuideIntent || isHowToQuestion(trimmedInput);
+        const routeTarget =
+          attachedImgs.length > 0
+            ? pickBestVisionProvider({
+                providersById,
+                configs,
+                primaryProviderId: selection.providerId,
+                primaryModelId: selection.modelId,
+              })
+            : { providerId: selection.providerId, modelId: selection.modelId };
+
         const result = await executeWithAutoFailover({
           providersById,
           configs,
           settings,
-          primaryProviderId: selection.providerId,
-          primaryModelId: selection.modelId,
+          primaryProviderId: routeTarget.providerId,
+          primaryModelId: routeTarget.modelId,
           messages: requestMessages,
+          systemPromptOverride: isGuideRequest ? buildTutorSystemPrompt() : undefined,
           signal: controller.signal,
           onUpdateConfig: handleUpdateConfig,
           onModelAutoSwitched: handleModelAutoSwitched,
@@ -1075,6 +1213,10 @@ export function App() {
           },
         });
 
+        const guideSteps = isGuideRequest
+          ? parseGuideStepsFromReply(result.content, trimmedInput)
+          : undefined;
+
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
           content: result.content,
           reasoning: result.reasoning,
@@ -1087,6 +1229,7 @@ export function App() {
           latencyMs: result.latencyMs,
           usage: result.usage,
           fallbackNotices: result.fallbackNotices,
+          guideSteps: guideSteps && guideSteps.length > 0 ? guideSteps : undefined,
         });
       }
     } catch (err) {
@@ -1162,7 +1305,7 @@ export function App() {
     handleToggleSpeak(latestAssistant);
   };
 
-  const handleToggleMic = () => {
+  const handleToggleMic = (autoSubmitEasyBuild = false) => {
     if (listening) {
       speechStopRef.current?.();
       setListening(false);
@@ -1178,6 +1321,10 @@ export function App() {
       onFinal: (transcript) => {
         setVoiceToast(null);
         if (!transcript) return;
+        if (autoSubmitEasyBuild) {
+          void runPrompt(transcript, 'agent-pipeline');
+          return;
+        }
         setInput((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
       },
       onError: (errMsg) => {
@@ -1189,6 +1336,61 @@ export function App() {
       },
     });
     speechStopRef.current = controller.stop;
+  };
+
+  const handleAttachImages = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setVoiceToast('Reading photo/screenshot…');
+    try {
+      const parsed = await Promise.all(
+        Array.from(files)
+          .slice(0, 4)
+          .map((f) => fileToImageAttachment(f))
+      );
+      setPendingImages((prev) => [...prev, ...parsed].slice(0, 6));
+      setVoiceToast(`Attached ${parsed.length} image(s). Tap Mark to circle any area!`);
+      setTimeout(() => setVoiceToast(null), 3000);
+    } catch (err) {
+      setVoiceToast((err as Error).message);
+      setTimeout(() => setVoiceToast(null), 3000);
+    }
+  };
+
+  const handleAttachVideo = async (file: File | undefined) => {
+    if (!file) return;
+    setVoiceToast(`Extracting key frames from ${file.name}…`);
+    try {
+      const vid = await extractVideoKeyFrames(file, 6);
+      setPendingVideos((prev) => [...prev, vid].slice(0, 2));
+      handleAppendLog(
+        'Preview',
+        'success',
+        `Extracted ${vid.frames.length} video key frames (${vid.durationSec}s)`
+      );
+      setVoiceToast(`Extracted ${vid.frames.length} frames from ${file.name}`);
+      setTimeout(() => setVoiceToast(null), 3200);
+    } catch (err) {
+      setVoiceToast((err as Error).message);
+      setTimeout(() => setVoiceToast(null), 3200);
+    }
+  };
+
+  const handleAttachDocs = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setVoiceToast('Reading attached file(s)…');
+    try {
+      const docs = await Promise.all(
+        Array.from(files)
+          .slice(0, 3)
+          .map((f) => readDocumentAttachment(f))
+      );
+      setPendingDocs((prev) => [...prev, ...docs].slice(0, 4));
+      setVoiceToast(`Attached ${docs.length} document(s)`);
+      setTimeout(() => setVoiceToast(null), 2500);
+    } catch (err) {
+      setVoiceToast((err as Error).message);
+      setTimeout(() => setVoiceToast(null), 3000);
+    }
   };
 
   const cycleThinkingLevel = () => {
@@ -1224,28 +1426,6 @@ export function App() {
     }
   };
 
-  const handleAttachScreenshotFile = (file: File | undefined) => {
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      if (!dataUrl) return;
-      const mimeType = file.type || 'image/png';
-      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
-      setPendingScreenshot({
-        id: `img_${Date.now()}`,
-        name: file.name || 'screenshot.png',
-        mimeType,
-        dataUrl,
-        base64,
-      });
-      setComposerMode('clone-app');
-      setVoiceToast(`Attached ${file.name} for Vision Screenshot-to-UI cloning`);
-      setTimeout(() => setVoiceToast(null), 3000);
-    };
-    reader.readAsDataURL(file);
-  };
-
   const handleRetryMessage = (targetAssistantMsg: ChatMessage) => {
     if (!activeThread || streamingMsgId || cooldownSeconds > 0 || isSendingRef.current) return;
     const msgIdx = activeThread.messages.findIndex((m) => m.id === targetAssistantMsg.id);
@@ -1275,7 +1455,7 @@ export function App() {
 
   return (
     <div className="cx-app">
-      {/* Antigravity Compact Top Workspace Bar */}
+      {/* Compact Top Header Bar with Easy / Pro IDE Toggle */}
       <header className="cx-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
           <button
@@ -1287,17 +1467,25 @@ export function App() {
           >
             <Menu size={17} />
           </button>
-          <button
-            type="button"
-            className="cx-icon-btn"
-            onClick={() => setHistoryOpen(true)}
-            aria-label="Workspaces"
-            title={`Workspace: ${activeWorkspace?.name || 'Workspaces'}`}
-            style={{ width: 'auto', padding: '0 8px', gap: 4 }}
-          >
-            <FolderKanban size={14} color="#38bdf8" />
-            <span style={{ fontSize: 11, fontWeight: 600 }}>Workspaces</span>
-          </button>
+          <EasyModeToggle
+            uiMode={uiMode}
+            onChange={(nextMode) =>
+              setSettings((prev) => ({ ...prev, uiMode: nextMode }))
+            }
+          />
+          {!isEasyMode && (
+            <button
+              type="button"
+              className="cx-icon-btn"
+              onClick={() => setHistoryOpen(true)}
+              aria-label="Workspaces"
+              title={`Workspace: ${activeWorkspace?.name || 'Workspaces'}`}
+              style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+            >
+              <FolderKanban size={14} color="#38bdf8" />
+              <span style={{ fontSize: 11, fontWeight: 600 }}>Workspaces</span>
+            </button>
+          )}
           <button
             type="button"
             className="cx-icon-btn"
@@ -1333,17 +1521,18 @@ export function App() {
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-          {/* Quick App Cloner Modal Button */}
-          <button
-            type="button"
-            className={`cx-icon-btn ${composerMode === 'clone-app' ? 'active-cyan' : ''}`}
-            onClick={() => setCloneModalOpen(true)}
-            title="Clone App (Installed APKs / ZIP / Screenshot)"
-            style={{ width: 'auto', padding: '0 8px', gap: 4 }}
-          >
-            <CopyPlus size={14} color="#c084fc" />
-            <span style={{ fontSize: 11, fontWeight: 600 }}>Clone App</span>
-          </button>
+          {!isEasyMode && (
+            <button
+              type="button"
+              className={`cx-icon-btn ${composerMode === 'clone-app' ? 'active-cyan' : ''}`}
+              onClick={() => setCloneModalOpen(true)}
+              title="Clone App (Installed APKs / ZIP / Screenshot)"
+              style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+            >
+              <CopyPlus size={14} color="#c084fc" />
+              <span style={{ fontSize: 11, fontWeight: 600 }}>Clone App</span>
+            </button>
+          )}
 
           {/* Live Preview Shortcut */}
           <button
@@ -1371,37 +1560,39 @@ export function App() {
             </span>
           </button>
 
-          {/* 11-Agent Mode Toggle */}
-          <button
-            type="button"
-            className={`cx-icon-btn ${composerMode === 'agent-pipeline' ? 'active-cyan' : ''}`}
-            onClick={() =>
-              setComposerMode((m) => (m === 'agent-pipeline' ? 'chat' : 'agent-pipeline'))
-            }
-            title="Toggle 11-Agent Autonomous Pipeline"
-          >
-            <Cpu size={16} />
-          </button>
+          {!isEasyMode && (
+            <>
+              <button
+                type="button"
+                className={`cx-icon-btn ${composerMode === 'agent-pipeline' ? 'active-cyan' : ''}`}
+                onClick={() =>
+                  setComposerMode((m) => (m === 'agent-pipeline' ? 'chat' : 'agent-pipeline'))
+                }
+                title="Toggle 11-Agent Autonomous Pipeline"
+              >
+                <Cpu size={16} />
+              </button>
 
-          {/* Connect Provider (344) */}
-          <button
-            type="button"
-            className="cx-icon-btn"
-            onClick={() => setProvidersOpen(true)}
-            aria-label="Connect a provider"
-            title="Connect a provider (344)"
-            style={{
-              width: 'auto',
-              padding: '0 8px',
-              gap: 4,
-              borderColor: connectedCount > 0 ? 'rgba(16, 185, 129, 0.35)' : undefined,
-            }}
-          >
-            <Plug size={14} color={connectedCount > 0 ? '#34d399' : '#94a3b8'} />
-            <span className="cx-mono" style={{ fontSize: 11.5, fontWeight: 600 }}>
-              {connectedCount}
-            </span>
-          </button>
+              <button
+                type="button"
+                className="cx-icon-btn"
+                onClick={() => setProvidersOpen(true)}
+                aria-label="Connect a provider"
+                title="Connect a provider (344)"
+                style={{
+                  width: 'auto',
+                  padding: '0 8px',
+                  gap: 4,
+                  borderColor: connectedCount > 0 ? 'rgba(16, 185, 129, 0.35)' : undefined,
+                }}
+              >
+                <Plug size={14} color={connectedCount > 0 ? '#34d399' : '#94a3b8'} />
+                <span className="cx-mono" style={{ fontSize: 11.5, fontWeight: 600 }}>
+                  {connectedCount}
+                </span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -1456,7 +1647,23 @@ export function App() {
       {/* Main Chat & IDE Canvas */}
       <main className="cx-chat-scroll" ref={scrollRef}>
         {!activeThread || activeThread.messages.length === 0 ? (
-          <div className="cx-empty-hero">
+          isEasyMode ? (
+            <EasyModeVoiceHero
+              listening={listening}
+              liveFilesCount={liveFilesCount}
+              onToggleVoiceBuild={() => handleToggleMic(true)}
+              onQuickBuildIdea={(idea) => void runPrompt(idea, 'agent-pipeline')}
+              onQuickHowTo={(q) => {
+                setEasyGuideIntent(true);
+                void runPrompt(q, 'chat');
+              }}
+              onOpenPreview={() => setIdeWorkbench({ open: true, tab: 'preview' })}
+              onOpenImageStudio={() => setImageStudioOpen(true)}
+              onOpenCloneApp={() => setCloneModalOpen(true)}
+              onSwitchToPro={() => setSettings((prev) => ({ ...prev, uiMode: 'pro' }))}
+            />
+          ) : (
+            <div className="cx-empty-hero">
             <div className="cx-brand-mark">
               <svg width="30" height="30" viewBox="0 0 32 32" fill="none">
                 <defs>
@@ -1567,6 +1774,7 @@ export function App() {
               ))}
             </div>
           </div>
+          )
         ) : (
           activeThread.messages.map((msg) => (
             <ChatMessageView
@@ -1586,16 +1794,79 @@ export function App() {
                   : undefined
               }
               onOpenLiveFiles={() => setLiveFilesOpen(true)}
+              onOpenPreviewApp={() => setIdeWorkbench({ open: true, tab: 'preview' })}
+              onPushApk={() => void handlePushLiveFilesToGitHub()}
+              onInjectGeneratedImage={(file) => {
+                handleAddFiles([file]);
+                setVoiceToast(`Added ${file.path} to assets/`);
+                setTimeout(() => setVoiceToast(null), 2500);
+              }}
             />
           ))
         )}
       </main>
 
-      {/* Bottom Pro IDE Composer */}
+      {/* Bottom Pro IDE / Easy Voice Composer */}
       <footer className="cx-composer-shell">
         <div className="cx-composer-inner">
-          {/* Pro Status Pills + Mode Chips (Turbo, Thinking, Context%, Stack, Modes) */}
-          <div className="cx-mode-row">
+          {isEasyMode ? (
+            <div className="cx-mode-row">
+              <button
+                type="button"
+                className={`cx-chip ${composerMode === 'chat' && !easyGuideIntent ? 'active' : ''}`}
+                onClick={() => {
+                  setComposerMode('chat');
+                  setEasyGuideIntent(false);
+                }}
+              >
+                <Sparkles size={11} /> Auto Smart
+              </button>
+              <button
+                type="button"
+                className={`cx-chip ${composerMode === 'agent-pipeline' ? 'active' : ''}`}
+                onClick={() => {
+                  setEasyGuideIntent(false);
+                  setComposerMode('agent-pipeline');
+                }}
+              >
+                <Play size={11} /> App Banao
+              </button>
+              <button
+                type="button"
+                className={`cx-chip ${easyGuideIntent ? 'active' : ''}`}
+                onClick={() => {
+                  setComposerMode('chat');
+                  setEasyGuideIntent((v) => !v);
+                }}
+              >
+                <HelpCircle size={11} /> Step Guide
+              </button>
+              <button
+                type="button"
+                className="cx-chip"
+                onClick={() => setImageStudioOpen(true)}
+              >
+                <Palette size={11} /> Generate Image
+              </button>
+              <button
+                type="button"
+                className="cx-chip"
+                onClick={() => setCloneModalOpen(true)}
+              >
+                <CopyPlus size={11} /> Clone App
+              </button>
+              <button
+                type="button"
+                className="cx-chip"
+                onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
+              >
+                <Eye size={11} /> Preview
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* Pro Status Pills + Mode Chips (Turbo, Thinking, Context%, Stack, Modes) */}
+              <div className="cx-mode-row">
             <button
               type="button"
               className={`cx-chip ${settings.turboMode ? 'free-active' : ''}`}
@@ -1779,6 +2050,8 @@ export function App() {
               {settings.useFreeBuiltInMode ? 'Free: ON' : 'Free: OFF'}
             </button>
           </div>
+          </>
+          )}
 
           {voiceToast && (
             <div className="cx-badge connected" style={{ width: 'fit-content' }}>
@@ -1917,8 +2190,8 @@ export function App() {
             </div>
           )}
 
-          {/* Reusable Prompt Snippets Strip */}
-          {snippets.length > 0 && (
+          {/* Reusable Prompt Snippets Strip (Pro IDE) */}
+          {!isEasyMode && snippets.length > 0 && (
             <div className="cx-mode-row" style={{ marginTop: -2 }}>
               {snippets.map((sn) => (
                 <button
@@ -1937,61 +2210,99 @@ export function App() {
             </div>
           )}
 
-          {pendingScreenshot && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '6px 10px',
-                borderRadius: 9,
-                background: 'rgba(139, 92, 246, 0.1)',
-                border: '1px solid rgba(139, 92, 246, 0.35)',
-                fontSize: 11.5,
-              }}
-            >
-              <img
-                src={pendingScreenshot.dataUrl}
-                alt={pendingScreenshot.name}
-                style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'cover' }}
-              />
-              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                Screenshot attached: <strong>{pendingScreenshot.name}</strong>
-              </span>
-              <button
-                type="button"
-                className="cx-copy-btn"
-                onClick={() => setPendingScreenshot(null)}
-              >
-                Remove
-              </button>
-            </div>
-          )}
+          <AttachmentPreviewStrip
+            images={pendingScreenshot ? [pendingScreenshot, ...pendingImages] : pendingImages}
+            videos={pendingVideos}
+            docs={pendingDocs}
+            onRemoveImage={(id) => {
+              if (pendingScreenshot?.id === id) setPendingScreenshot(null);
+              else setPendingImages((prev) => prev.filter((img) => img.id !== id));
+            }}
+            onAnnotateImage={(img) => setAnnotatingImage(img)}
+            onRemoveVideo={(id) =>
+              setPendingVideos((prev) => prev.filter((v) => v.id !== id))
+            }
+            onRemoveDoc={(id) =>
+              setPendingDocs((prev) => prev.filter((d) => d.id !== id))
+            }
+          />
 
           <div className="cx-composer-box">
             <input
-              ref={screenshotInputRef}
+              ref={galleryInputRef}
               type="file"
               accept="image/*"
+              multiple
               style={{ display: 'none' }}
               onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                handleAttachScreenshotFile(file);
+                const fl = e.target.files;
+                void handleAttachImages(fl).finally(() => {
+                  e.target.value = '';
+                });
               }}
             />
+            <input
+              ref={cameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const fl = e.target.files;
+                void handleAttachImages(fl).finally(() => {
+                  e.target.value = '';
+                });
+              }}
+            />
+            <input
+              ref={videoInputRef}
+              type="file"
+              accept="video/*"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = '';
+                void handleAttachVideo(f);
+              }}
+            />
+            <input
+              ref={docInputRef}
+              type="file"
+              accept=".pdf,.txt,.md,.json,.csv,.yaml,.dart,.ts,.tsx,.js,.html,.xml,.apk,.zip,.aab"
+              multiple
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const fl = e.target.files;
+                void handleAttachDocs(fl).finally(() => {
+                  e.target.value = '';
+                });
+              }}
+            />
+
+            <AttachmentTriggerMenu
+              busy={Boolean(streamingMsgId)}
+              onPickImages={() => galleryInputRef.current?.click()}
+              onTakePhoto={() => cameraInputRef.current?.click()}
+              onPickVideo={() => videoInputRef.current?.click()}
+              onPickDocs={() => docInputRef.current?.click()}
+            />
+
             <textarea
               ref={textareaRef}
               className="cx-composer-textarea"
               rows={1}
               placeholder={
-                composerMode === 'agent-pipeline'
-                  ? `Describe a ${settings.targetStack} app for autonomous 11-Agent Build...`
-                  : composerMode === 'clone-app'
-                    ? 'Describe customizations or attach APK/Screenshot to rebuild...'
-                    : composerMode === 'fix-code'
-                      ? 'Describe the bug to patch in Live Files...'
-                      : `Message ${selection.modelId}...`
+                isEasyMode
+                  ? easyGuideIntent
+                    ? 'Puchhein koi bhi tutorial sawaal (e.g. GitHub PAT kaise banaye)...'
+                    : 'Bolein ya likhein kya app banana hai (Hindi / Hinglish / English)...'
+                  : composerMode === 'agent-pipeline'
+                    ? `Describe a ${settings.targetStack} app for autonomous 11-Agent Build...`
+                    : composerMode === 'clone-app'
+                      ? 'Describe customizations or attach APK/Screenshot to rebuild...'
+                      : composerMode === 'fix-code'
+                        ? 'Describe the bug to patch in Live Files...'
+                        : `Message ${selection.modelId}...`
               }
               value={input}
               onChange={(e) => {
@@ -2010,11 +2321,11 @@ export function App() {
             <button
               type="button"
               className="cx-mic-btn"
-              onClick={() => screenshotInputRef.current?.click()}
-              title="Attach App Screenshot (Vision-to-UI)"
-              aria-label="Attach screenshot"
+              onClick={() => setImageStudioOpen(true)}
+              title="AI Image & Game Sprite Studio (Generate Image)"
+              aria-label="Generate Image"
             >
-              <Camera size={16} />
+              <Palette size={15} color="#f472b6" />
             </button>
 
             <button
@@ -2030,7 +2341,7 @@ export function App() {
             <button
               type="button"
               className={`cx-mic-btn ${listening ? 'listening' : ''}`}
-              onClick={handleToggleMic}
+              onClick={() => handleToggleMic(false)}
               title={listening ? 'Stop voice dictation' : 'Speak prompt (Hindi/Hinglish/English)'}
               aria-label={listening ? 'Stop microphone' : 'Start voice input'}
             >
@@ -2062,6 +2373,9 @@ export function App() {
                 disabled={
                   !input.trim() &&
                   !pendingScreenshot &&
+                  pendingImages.length === 0 &&
+                  pendingVideos.length === 0 &&
+                  pendingDocs.length === 0 &&
                   !(composerMode === 'clone-app' && cloneBlueprint)
                 }
                 onClick={() => void runPrompt(input)}
@@ -2308,6 +2622,69 @@ export function App() {
         onAppendLog={handleAppendLog}
         onImportBackup={handleImportBackup}
         onOpenSettings={() => setSettingsOpen(true)}
+        onOpenImageStudio={() => setImageStudioOpen(true)}
+      />
+
+      <AnnotateScreenshotModal
+        image={annotatingImage}
+        onClose={() => setAnnotatingImage(null)}
+        onSaveAnnotated={(updated) => {
+          if (pendingScreenshot?.id === updated.id) {
+            setPendingScreenshot(updated);
+          } else {
+            setPendingImages((prev) =>
+              prev.map((img) => (img.id === updated.id ? updated : img))
+            );
+          }
+          setAnnotatingImage(null);
+        }}
+      />
+
+      <ImageStudioModal
+        open={imageStudioOpen}
+        providersById={providersById}
+        configs={configs}
+        onClose={() => setImageStudioOpen(false)}
+        onInjectToAssets={(file) => {
+          handleAddFiles([file]);
+          handleAppendLog('APK', 'success', `Injected generated asset: ${file.path}`);
+          setVoiceToast(`Added ${file.path} to assets/`);
+          setTimeout(() => setVoiceToast(null), 2600);
+        }}
+        onShareToChat={(asset) => {
+          const now = Date.now();
+          const msg: ChatMessage = {
+            id: `m_img_${now}`,
+            role: 'assistant',
+            content: `Generated **${asset.preset}** artwork for \`${asset.prompt}\` — tap **Inject to assets/** below or download directly.`,
+            generatedImages: [asset],
+            providerName: asset.providerUsed,
+            isFree: true,
+            createdAt: now,
+          };
+          if (!activeThreadId) {
+            const tid = `t_${now}`;
+            setThreads((prev) => [
+              {
+                id: tid,
+                title: `Image: ${asset.prompt.slice(0, 32)}`,
+                createdAt: now,
+                updatedAt: now,
+                messages: [msg],
+              },
+              ...prev,
+            ]);
+            setActiveThreadId(tid);
+          } else {
+            setThreads((prev) =>
+              prev.map((t) =>
+                t.id === activeThreadId
+                  ? { ...t, updatedAt: now, messages: [...t.messages, msg] }
+                  : t
+              )
+            );
+          }
+        }}
       />
 
       <SettingsModal

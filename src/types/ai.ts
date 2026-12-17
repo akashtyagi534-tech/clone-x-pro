@@ -183,6 +183,71 @@ export interface ImageAttachment {
   mimeType: string;
   base64: string;
   dataUrl: string;
+  sizeBytes?: number;
+  annotated?: boolean;
+}
+
+export interface VideoFrameAttachment extends ImageAttachment {
+  timestampLabel: string;
+  seconds: number;
+}
+
+export interface VideoAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSec: number;
+  previewUrl?: string;
+  frames: VideoFrameAttachment[];
+}
+
+export interface DocumentAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  textExcerpt: string;
+  isArchive?: boolean;
+}
+
+export type UiExperienceMode = 'easy' | 'pro';
+
+export interface EasyStageStatus {
+  currentStage: 1 | 2 | 3 | 4;
+  label: string;
+  done?: boolean;
+  appTitle?: string;
+}
+
+export interface GuideStep {
+  stepNumber: number;
+  title: string;
+  instruction: string;
+  actionUrl?: string;
+  actionLabel?: string;
+  copyCommand?: string;
+  visualDiagramSvg?: string;
+  done?: boolean;
+}
+
+export type ImagePresetKind =
+  | 'icon'
+  | 'sprite'
+  | 'banner'
+  | 'thumbnail'
+  | 'illustration'
+  | 'custom';
+
+export interface GeneratedImageAsset {
+  id: string;
+  prompt: string;
+  preset: ImagePresetKind;
+  dataUrl: string;
+  assetPath: string;
+  width: number;
+  height: number;
+  providerUsed: string;
 }
 
 export interface ChatMessage {
@@ -191,6 +256,22 @@ export interface ChatMessage {
   content: string;
   reasoning?: string;
   imageAttachments?: ImageAttachment[];
+  videoAttachments?: Array<{
+    id: string;
+    name: string;
+    sizeBytes: number;
+    durationSec: number;
+    frameCount: number;
+  }>;
+  docAttachments?: Array<{
+    id: string;
+    name: string;
+    sizeBytes: number;
+    mimeType: string;
+  }>;
+  easyProgress?: EasyStageStatus;
+  guideSteps?: GuideStep[];
+  generatedImages?: GeneratedImageAsset[];
   createdAt: number;
   mode?: ComposerMode;
   providerId?: string;
@@ -327,6 +408,7 @@ export interface InstalledAppInfo {
 }
 
 export interface AppSettings {
+  uiMode?: UiExperienceMode;
   systemPrompt: string;
   temperature: number;
   maxTokens: number;

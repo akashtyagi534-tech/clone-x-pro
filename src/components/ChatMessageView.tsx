@@ -7,8 +7,12 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   FileCode2,
+  FileText,
+  Film,
+  FolderPlus,
   GitCommit,
   RefreshCw,
   Square,
@@ -16,9 +20,12 @@ import {
   Volume2,
   Zap,
 } from 'lucide-react';
+import { EasyProgressCard } from './EasyModeToggle';
+import { VisualGuideCard } from './VisualGuideCard';
+import { formatBytesCompact } from '../lib/mediaAnalyzer';
 import { renderMarkdownHtml } from '../lib/markdown';
 import { formatElapsedDuration } from '../lib/voice';
-import type { AgentStepRecord, ChatMessage } from '../types/ai';
+import type { AgentStepRecord, ChatMessage, GeneratedFile } from '../types/ai';
 
 interface ChatMessageViewProps {
   message: ChatMessage;
@@ -30,6 +37,9 @@ interface ChatMessageViewProps {
   onToggleSpeak?: (message: ChatMessage) => void;
   onRetry?: () => void;
   onOpenLiveFiles?: () => void;
+  onOpenPreviewApp?: () => void;
+  onPushApk?: () => void;
+  onInjectGeneratedImage?: (file: GeneratedFile) => void;
 }
 
 function StepStatusPill({ step }: { step: AgentStepRecord }) {
@@ -59,6 +69,9 @@ export function ChatMessageView({
   onToggleSpeak,
   onRetry,
   onOpenLiveFiles,
+  onOpenPreviewApp,
+  onPushApk,
+  onInjectGeneratedImage,
 }: ChatMessageViewProps) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
@@ -85,6 +98,22 @@ export function ChatMessageView({
             ))}
           </div>
         )}
+        {(message.videoAttachments?.length || message.docAttachments?.length) ? (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+            {message.videoAttachments?.map((v) => (
+              <span key={v.id} className="cx-badge cx-mono" style={{ gap: 5 }}>
+                <Film size={11} color="#f472b6" />
+                {v.name} ({v.frameCount} frames • {v.durationSec}s)
+              </span>
+            ))}
+            {message.docAttachments?.map((d) => (
+              <span key={d.id} className="cx-badge cx-mono" style={{ gap: 5 }}>
+                <FileText size={11} color="#fbbf24" />
+                {d.name} ({formatBytesCompact(d.sizeBytes)})
+              </span>
+            ))}
+          </div>
+        ) : null}
         <div className="cx-user-bubble">{message.content}</div>
       </div>
     );
@@ -182,8 +211,19 @@ export function ChatMessageView({
           </div>
         )}
 
+        {/* Beginner Easy Mode Progress Bar & One-Tap Finish Card */}
+        {message.easyProgress && (
+          <EasyProgressCard
+            status={message.easyProgress}
+            generatedFilesCount={message.generatedFilesCount}
+            githubPush={message.githubPush}
+            onPreviewApp={onOpenPreviewApp}
+            onPushApk={onPushApk}
+          />
+        )}
+
         {/* Antigravity Thought Process Card */}
-        {message.reasoning && (
+        {!message.easyProgress && message.reasoning && (
           <div className="cx-ide-card">
             <button
               type="button"
@@ -207,8 +247,8 @@ export function ChatMessageView({
           </div>
         )}
 
-        {/* 11-Agent Action / Step Log Cards */}
-        {message.agentSteps && message.agentSteps.length > 0 && (
+        {/* 11-Agent Action / Step Log Cards (hidden in Beginner Easy Mode to avoid jargon) */}
+        {!message.easyProgress && message.agentSteps && message.agentSteps.length > 0 && (
           <div className="cx-ide-card" style={{ padding: 8 }}>
             <div
               style={{
@@ -293,7 +333,7 @@ export function ChatMessageView({
         )}
 
         {/* GitHub Push & Auto-Built APK Card */}
-        {message.githubPush && (
+        {!message.easyProgress && message.githubPush && (
           <div
             style={{
               padding: 11,
@@ -469,10 +509,75 @@ export function ChatMessageView({
             )}
           </div>
         ) : (
-          <div className="cx-markdown">
-            <div dangerouslySetInnerHTML={{ __html: html }} />
-            {isStreaming && <span className="cx-cursor" />}
-          </div>
+          <>
+            {message.guideSteps && message.guideSteps.length > 0 && (
+              <VisualGuideCard steps={message.guideSteps} />
+            )}
+
+            {message.generatedImages && message.generatedImages.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 }}>
+                {message.generatedImages.map((imgAsset) => (
+                  <div
+                    key={imgAsset.id}
+                    style={{
+                      padding: 10,
+                      borderRadius: 12,
+                      background: 'var(--bg-elevated)',
+                      border: '1px solid var(--border-subtle)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <img
+                      src={imgAsset.dataUrl}
+                      alt={imgAsset.prompt}
+                      style={{
+                        width: '100%',
+                        maxHeight: 240,
+                        objectFit: 'contain',
+                        borderRadius: 8,
+                        background: '#05070c',
+                      }}
+                    />
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+                      <span className="cx-badge connected cx-mono">{imgAsset.providerUsed}</span>
+                      <a
+                        href={imgAsset.dataUrl}
+                        download={imgAsset.assetPath.split('/').pop() || 'image.png'}
+                        className="cx-copy-btn"
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, textDecoration: 'none' }}
+                      >
+                        <Download size={11} /> Download
+                      </a>
+                      {onInjectGeneratedImage && (
+                        <button
+                          type="button"
+                          className="cx-copy-btn"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                          onClick={() =>
+                            onInjectGeneratedImage({
+                              path: imgAsset.assetPath,
+                              content: `<!-- AI Image Studio Asset (${imgAsset.providerUsed}) -->\n<!-- ${imgAsset.dataUrl} -->`,
+                              updatedAt: Date.now(),
+                              agentName: 'AI Image Studio',
+                            })
+                          }
+                        >
+                          <FolderPlus size={11} /> Inject to assets/
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="cx-markdown">
+              <div dangerouslySetInnerHTML={{ __html: html }} />
+              {isStreaming && <span className="cx-cursor" />}
+            </div>
+          </>
         )}
 
         {/* Execution Stats Footer + Copy / TTS / Regenerate */}

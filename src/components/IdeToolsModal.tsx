@@ -103,6 +103,7 @@ interface IdeToolsModalProps {
   ) => void;
   onImportBackup: (backup: WorkspaceBackupFile) => void;
   onOpenSettings: () => void;
+  onOpenImageStudio?: () => void;
 }
 
 export function IdeToolsModal({
@@ -134,6 +135,7 @@ export function IdeToolsModal({
   onAppendLog,
   onImportBackup,
   onOpenSettings,
+  onOpenImageStudio,
 }: IdeToolsModalProps) {
   const [tab, setTab] = useState<IdeWorkbenchTab>(initialTab);
   const [viewport, setViewport] = useState<'mobile' | 'tablet' | 'desktop'>('mobile');
@@ -1056,6 +1058,19 @@ export function IdeToolsModal({
                   >
                     Generate Icon &amp; Splash
                   </button>
+                  {onOpenImageStudio && (
+                    <button
+                      type="button"
+                      className="cx-primary-btn"
+                      style={{ fontSize: 11, padding: '6px 8px' }}
+                      onClick={() => {
+                        onClose();
+                        onOpenImageStudio();
+                      }}
+                    >
+                      Generate AI Image / Sprite
+                    </button>
+                  )}
                 </div>
 
                 <div

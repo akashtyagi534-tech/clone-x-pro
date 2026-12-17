@@ -1119,6 +1119,7 @@ export function buildAutoFailoverCandidates(params: {
   primaryProviderId: string;
   primaryModelId: string;
   rankedPollinations?: string[];
+  preferVision?: boolean;
 }): FailoverCandidate[] {
   const {
     providersById,
@@ -1127,6 +1128,7 @@ export function buildAutoFailoverCandidates(params: {
     primaryProviderId,
     primaryModelId,
     rankedPollinations = [DEFAULT_POLLINATIONS_MODEL],
+    preferVision = false,
   } = params;
 
   const candidates: FailoverCandidate[] = [];
@@ -1159,15 +1161,25 @@ export function buildAutoFailoverCandidates(params: {
 
   // 2. All other configured & Ready API-key / OAuth / custom providers
   if (settings.autoFallbackProviders !== false) {
-    const ecosystemPriority: Record<string, number> = {
-      huggingface: 7,
-      google: 6,
-      groq: 5,
-      openrouter: 4,
-      mistral: 3,
-      nvidia: 2,
-      cerebras: 1,
-    };
+    const ecosystemPriority: Record<string, number> = preferVision
+      ? {
+          google: 10,
+          openrouter: 9,
+          huggingface: 8,
+          mistral: 4,
+          groq: 3,
+          nvidia: 2,
+          cerebras: 1,
+        }
+      : {
+          huggingface: 7,
+          google: 6,
+          groq: 5,
+          openrouter: 4,
+          mistral: 3,
+          nvidia: 2,
+          cerebras: 1,
+        };
 
     const configuredEntries = Object.values(configs)
       .filter((cfg) => cfg.providerId !== primaryProviderId)
@@ -1192,7 +1204,14 @@ export function buildAutoFailoverCandidates(params: {
       .sort((a, b) => b.readyScore - a.readyScore || b.ecoScore - a.ecoScore);
 
     for (const { cfg, provider } of configuredEntries) {
+      const visionFallback = preferVision
+        ? provider.models.find((m) => m.vision && m.free)?.id ||
+          provider.models.find((m) => m.vision)?.id ||
+          (provider.id === 'huggingface' ? 'Qwen/Qwen2.5-VL-7B-Instruct:fastest' : undefined) ||
+          (provider.id === 'openrouter' ? 'google/gemini-2.0-flash-exp:free' : undefined)
+        : undefined;
       const rawFallbackModel =
+        visionFallback ||
         cfg.selectedModelId ||
         provider.models.find((m) => m.free)?.id ||
         provider.models[0]?.id;
@@ -1334,15 +1353,6 @@ async function executeWithAutoFailoverInternal(
       }))
     : { fetchedAt: Date.now(), models: [], rankedCandidates: [DEFAULT_POLLINATIONS_MODEL] };
 
-  const candidates = buildAutoFailoverCandidates({
-    providersById,
-    configs,
-    settings,
-    primaryProviderId,
-    primaryModelId,
-    rankedPollinations: discovery.rankedCandidates,
-  });
-
   const rawHistory: MultimodalChatEntry[] = messages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({
@@ -1351,6 +1361,17 @@ async function executeWithAutoFailoverInternal(
       imageAttachments: m.imageAttachments,
     }));
   const chatHistory = pruneConversationHistory(rawHistory);
+  const preferVision = rawHistory.some((m) => (m.imageAttachments?.length || 0) > 0);
+
+  const candidates = buildAutoFailoverCandidates({
+    providersById,
+    configs,
+    settings,
+    primaryProviderId,
+    primaryModelId,
+    rankedPollinations: discovery.rankedCandidates,
+    preferVision,
+  });
 
   let lastError: Error | null = null;
   let refreshedLivePollinations = false;
