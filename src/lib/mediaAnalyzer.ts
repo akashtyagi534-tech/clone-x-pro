@@ -2,6 +2,7 @@ import { analyzeAppArchive, formatBlueprintForAgents } from './appCloner';
 import { isProviderConnected } from './catalog';
 import type {
   CatalogProvider,
+  ClarificationQuestionCard,
   DocumentAttachment,
   EasyStageStatus,
   GuideStep,
@@ -456,15 +457,103 @@ export function isImageEditRequest(promptText: string, hasAttachedImages: boolea
 export function looksLikeAppBuildRequest(text: string): boolean {
   const clean = text.trim().toLowerCase();
   if (!clean) return false;
-  if (isHowToQuestion(clean) && !/\b(app|game|website|apk|tool)\s+(banao|build|create|make)\b/.test(clean)) {
+  if (
+    isHowToQuestion(clean) &&
+    !/\b(app|game|website|apk|tool)\s+(banao|bamo|bnao|bnado|banado|build|create|make)\b/.test(clean)
+  ) {
     return false;
   }
   if (/\b(photo|image|pic|picture|tasveer|selfie)\b/.test(clean) && !/\b(app|game|apk)\b/.test(clean)) {
     return false;
   }
-  return /\b(app|game|apk|tracker|calculator|dukan|bill|store|quiz|dashboard|chat app|create an app|build an app|make a game|app chahiye|game chahiye)\b/.test(
+  return /\b(app|game|apk|tracker|calculator|dukan|bill|billing|invoice|store|quiz|dashboard|racing|shooter|puzzle|ludo|snake|flappy|chat app|create an app|build an app|make a game|app chahiye|game chahiye)\b/.test(
     clean
   );
+}
+
+/**
+ * Returns an interactive 3-option Clarification Card when an app/game build request is too vague
+ * (e.g., "mini game bamo", "app banao", "game banao"), or when Ask-First mode is enabled.
+ */
+export function detectAmbiguousBuildPrompt(
+  promptText: string,
+  forceAskFirst = false
+): ClarificationQuestionCard | null {
+  const clean = promptText.trim();
+  const lower = clean.toLowerCase();
+  if (!clean || !looksLikeAppBuildRequest(clean)) return null;
+
+  // Specific nouns/mechanics already indicate what the user wants — skip clarification unless forced
+  const hasSpecificDomain =
+    /\b(calculator|racing|car|bike|shooter|space|snake|ludo|chess|sudoku|2048|flappy|runner|puzzle|quiz|flashcard|dukan|bill|billing|khata|gst|invoice|expense|budget|todo|notes|timer|pomodoro|weather|chat|music|player|camera|scanner|clone|crm|store|shop|fitness|habit)\b/i.test(
+      lower
+    );
+  const words = lower.split(/\s+/).filter(Boolean);
+  if (!forceAskFirst && (hasSpecificDomain || words.length >= 6)) {
+    return null;
+  }
+
+  const isGame = /\b(game|khel|gaming)\b/i.test(lower);
+  if (isGame) {
+    return {
+      question:
+        words.length <= 4
+          ? `"${clean}" kis style ka game banayein? Ek option chunein:`
+          : 'Game ka control aur style chunein:',
+      originalPrompt: clean,
+      options: [
+        {
+          id: 'arcade-shooter',
+          title: 'Space Shooter',
+          subtitle: 'Dodge meteors, fire lasers, score & levels',
+          expandedPromptDetail:
+            'Style: Space Shooter arcade game with smooth touch/mouse drag spaceship, auto-fire laser bolts, enemy asteroids, score + high-score persistence, wave speed-up, and instant Replay button.',
+        },
+        {
+          id: 'endless-runner',
+          title: 'Neon Runner',
+          subtitle: 'Tap to jump obstacles & collect coins',
+          expandedPromptDetail:
+            'Style: Endless Neon Runner canvas game with 1-tap jump/double-jump physics, glowing obstacles, collectible coins, speed ramp, sound effect toggle, and Game Over restart overlay.',
+        },
+        {
+          id: 'puzzle-2048',
+          title: 'Neon 2048 Puzzle',
+          subtitle: 'Swipe tiles to reach 2048 + Undo move',
+          expandedPromptDetail:
+            'Style: Sleek Neon 2048 sliding tile puzzle supporting swipe/arrow buttons, animations, best score in localStorage, Undo move button, and New Game reset.',
+        },
+      ],
+    };
+  }
+
+  return {
+    question: `"${clean}" ke liye kaunsa ready app template banayein?`,
+    originalPrompt: clean,
+    options: [
+      {
+        id: 'dukan-bill',
+        title: 'Dukan Bill & Khata',
+        subtitle: 'Item cart, GST total & WhatsApp receipt',
+        expandedPromptDetail:
+          'App Type: Shop Billing & Khata register with item add/edit, GST toggle, customer khata ledger persisted in localStorage, and 1-tap WhatsApp bill summary share.',
+      },
+      {
+        id: 'expense-tracker',
+        title: 'Smart Expense Tracker',
+        subtitle: 'Daily income/spend log + visual chart',
+        expandedPromptDetail:
+          'App Type: Personal Finance & Expense Tracker with Income/Expense toggle, category breakdown bars, monthly filter, search, and localStorage persistence.',
+      },
+      {
+        id: 'quiz-study',
+        title: 'Smart Quiz & Timer',
+        subtitle: 'Timed MCQs, live score & answer review',
+        expandedPromptDetail:
+          'App Type: Interactive Quiz & Study app with countdown timer per question, progress bar, instant explanation feedback, high score tracking, and Play Again.',
+      },
+    ],
+  };
 }
 
 export function buildTutorSystemPrompt(): string {

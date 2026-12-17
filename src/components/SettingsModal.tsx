@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Cloud, GitBranch, KeyRound, Lock, Palette, Plus, Shield, Trash2, Unlock, Wifi, Wrench, X } from 'lucide-react';
+import { Cloud, GitBranch, Globe, KeyRound, Lock, Palette, Plus, Shield, Trash2, Unlock, Wifi, Wrench, X } from 'lucide-react';
 import { testGitHubConnection } from '../lib/githubClient';
 import {
   clearPrivateSpaceVault,
@@ -10,7 +10,7 @@ import {
 import { testRailwayConnection } from '../lib/railwayClient';
 import { SYSTEM_PROMPT_PRESETS } from '../lib/storage';
 import { resolveThemeDisplayName } from '../lib/themes';
-import type { AppSettings, GitHubConfig, PrivateSpaceEntry } from '../types/ai';
+import type { AppLanguage, AppSettings, GitHubConfig, PrivateSpaceEntry } from '../types/ai';
 
 interface SettingsModalProps {
   open: boolean;
@@ -286,6 +286,72 @@ export function SettingsModal({
                 </span>
               )}
             </div>
+          </div>
+
+          {/* App Language & AI Replies (AntiGem-style i18n) */}
+          <div
+            style={{
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+              <Globe size={15} color="var(--accent-primary)" />
+              <span>App language &amp; AI Replies</span>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Choose your preferred language for quick controls and AI explanations.
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+              {(
+                [
+                  { id: 'hinglish', label: 'Hinglish' },
+                  { id: 'hi', label: 'Hindi (हिंदी)' },
+                  { id: 'en', label: 'English' },
+                ] as Array<{ id: AppLanguage; label: string }>
+              ).map((langOpt) => {
+                const active = (settings.appLanguage || 'hinglish') === langOpt.id;
+                return (
+                  <button
+                    key={langOpt.id}
+                    type="button"
+                    aria-pressed={active}
+                    className={active ? 'cx-primary-btn' : 'cx-secondary-btn'}
+                    style={{ justifyContent: 'center', fontSize: 12, padding: '7px 8px' }}
+                    onClick={() => update({ appLanguage: langOpt.id })}
+                  >
+                    {langOpt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                cursor: 'pointer',
+                marginTop: 2,
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>Translate with AI</div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Automatically respond &amp; explain build steps in your selected App language
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.translateRepliesWithAi !== false}
+                onChange={(e) => update({ translateRepliesWithAi: e.target.checked })}
+              />
+            </label>
           </div>
 
           {/* Signed Release Keystore Manager */}

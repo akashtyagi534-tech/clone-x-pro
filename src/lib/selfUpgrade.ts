@@ -6,7 +6,7 @@ import { appendActivityLog } from './jobQueue';
 import { compressDataUrlWithCanvas } from './mediaAnalyzer';
 import {
   DEFAULT_CUSTOM_THEME,
-  THEME_GALLERY,
+  ALL_THEME_GALLERY,
   applyThemeToDocument,
   clearSavedBgImage,
   resolveThemeCssVars,
@@ -87,8 +87,21 @@ export function detectSelfUpgradeIntent(
   const text = rawText.trim().toLowerCase();
   if (!text) return { isSelfUpgrade: false, kind: 'code' };
 
+  const selfPhrases = [
+    /apne\s+(andar|aap\s*ko|ui|code|theme|app)/,
+    /khud\s+(ke\s+andar|ko\s+(update|upgrade|modify|fix|change)|mein)/,
+    /apn[ia]\s+(theme|rang|color|ui|code)\s+(badl|change|update|fix|add|karo)/,
+    /\b(to|in|into|on)\s+yourself\b/,
+    /\b(modify|upgrade|update|fix|patch|customize|change)\s+yourself\b/,
+    /\byour\s+own\s+(ui|code|theme|colors|features|interface|app)\b/,
+    /\bclone\s*x\s*pro\s+(ke\s+andar|mein|ko)\b/,
+    /\bself[- ]?upgrade\b/,
+  ];
+
+  const isSelfScoped = selfPhrases.some((re) => re.test(text));
   const separateAppIntent =
-    /\b(build|create|make|banao|generate)\s+(an?\s+)?(new\s+)?(app|game|website|component|page)\b/i.test(
+    !isSelfScoped &&
+    /\b(app|game|website|calculator|tracker|racing|shooter|puzzle|quiz|store|khata|billing|tool|apk|component|page)\b.*\b(banao|bamo|bnao|bnado|banado|banani|build|create|make|generate|chahiye)\b|\b(build|create|make|banao|bamo|bnao|banado|generate)\b.*\b(app|game|website|calculator|tracker|racing|shooter|puzzle|quiz|store|khata|billing|tool|apk|component|page)\b/i.test(
       text
     );
 
@@ -99,6 +112,11 @@ export function detectSelfUpgradeIntent(
     /\b(hata\s*do|hatao|hatado|hata\s*de|mitao|mita\s*do|remove|delete|clear|reset|restore|disable|wapas|default\s+karo)\b/i;
   if (!separateAppIntent && resetTarget.test(text) && resetAction.test(text)) {
     return { isSelfUpgrade: true, kind: 'reset-theme' };
+  }
+
+  // Never let app/game build requests without an attached image get hijacked by theme keywords (e.g., "neon racing game banao", "ek calculator app banao")
+  if (!hasAttachedImages && separateAppIntent) {
+    return { isSelfUpgrade: false, kind: 'code' };
   }
 
   // 2. Direct Image-to-Background / Wallpaper / App Theme when an image is attached (fuzzy Hinglish/typo aware)
@@ -126,17 +144,6 @@ export function detectSelfUpgradeIntent(
     return { isSelfUpgrade: false, kind: 'code' };
   }
 
-  const selfPhrases = [
-    /apne\s+(andar|aap\s*ko|ui|code|theme|app)/,
-    /khud\s+(ke\s+andar|ko\s+(update|upgrade|modify|fix|change)|mein)/,
-    /apn[ia]\s+(theme|rang|color|ui|code)\s+(badl|change|update|fix|add|karo)/,
-    /\b(to|in|into|on)\s+yourself\b/,
-    /\b(modify|upgrade|update|fix|patch|customize|change)\s+yourself\b/,
-    /\byour\s+own\s+(ui|code|theme|colors|features|interface|app)\b/,
-    /\bclone\s*x\s*pro\s+(ke\s+andar|mein|ko)\b/,
-    /\bself[- ]?upgrade\b/,
-  ];
-
   const explicitCodeWords =
     /\.(ts|tsx|css|java|yml|yaml|json)\b|\b(component|modal|hook|gradle|workflow|github|button|feature|logic|function|bug|crash|api)\b/.test(
       text
@@ -155,8 +162,7 @@ export function detectSelfUpgradeIntent(
     return { isSelfUpgrade: true, kind: 'theme' };
   }
 
-  const isSelf = selfPhrases.some((re) => re.test(text));
-  if (!isSelf) return { isSelfUpgrade: false, kind: 'code' };
+  if (!isSelfScoped) return { isSelfUpgrade: false, kind: 'code' };
 
   return {
     isSelfUpgrade: true,
@@ -315,7 +321,7 @@ export function extractCustomThemeFromPrompt(promptText: string): {
   const lower = promptText.toLowerCase();
 
   // 1. Check named gallery theme exact/partial match
-  const matchedGallery = THEME_GALLERY.find((t) => lower.includes(t.name.toLowerCase()));
+  const matchedGallery = ALL_THEME_GALLERY.find((t) => lower.includes(t.name.toLowerCase()));
   if (matchedGallery) {
     const custom: CustomThemeConfig = {
       canvas: matchedGallery.canvas,

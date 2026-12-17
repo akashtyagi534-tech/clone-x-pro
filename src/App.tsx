@@ -52,7 +52,8 @@ import { ModelPickerModal, type ModelChip } from './components/ModelPickerModal'
 import { ProviderDrawer } from './components/ProviderDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { ThemeModal } from './components/ThemeModal';
-import { runElevenAgentPipeline } from './lib/agentPipeline';
+import { extractGeneratedFiles, runElevenAgentPipeline } from './lib/agentPipeline';
+import { exportFilesAsZipBlob } from './lib/devopsTools';
 import {
   clearRouteCooldown,
   executeWithAutoFailover,
@@ -113,6 +114,7 @@ import {
 import {
   buildTutorSystemPrompt,
   buildVideoTimelinePromptAddon,
+  detectAmbiguousBuildPrompt,
   expandBeginnerIdeaToBuildPrompt,
   extractVideoKeyFrames,
   fileToImageAttachment,
@@ -696,6 +698,85 @@ export function App({ initialUiMode }: AppProps) {
     handleAppendLog('APK', 'success', `Restored checkpoint "${cp.label}" (${cp.fileCount} files)`);
   };
 
+  const handleUndoLastCheckpoint = () => {
+    const cps = activeWorkspace?.checkpoints || [];
+    if (cps.length === 0) {
+      setVoiceToast('No earlier checkpoint available to undo yet.');
+      setTimeout(() => setVoiceToast(null), 2400);
+      return;
+    }
+    const target = cps[0];
+    setLiveFiles({ ...target.files });
+    handleAppendLog('APK', 'success', `Checkpoint Undo: restored "${target.label}" (${target.fileCount} files)`);
+    setVoiceToast(`Restored checkpoint (${target.fileCount} files)`);
+    setTimeout(() => setVoiceToast(null), 2500);
+  };
+
+  const handleDownloadLiveFilesZip = async () => {
+    const fileList = Object.values(liveFiles);
+    if (fileList.length === 0) {
+      setVoiceToast('Generate or clone an app first before exporting.');
+      setTimeout(() => setVoiceToast(null), 2400);
+      return;
+    }
+    const blob = await exportFilesAsZipBlob(liveFiles);
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(activeWorkspace?.name || 'clone-x-pro-app').replace(/[^a-z0-9-_]+/gi, '_')}.zip`;
+    a.click();
+    URL.revokeObjectURL(url);
+    handleAppendLog('APK', 'success', `Exported ${fileList.length} live workspace file(s) as ZIP.`);
+    setVoiceToast(`Exported ${fileList.length} files (.zip)`);
+    setTimeout(() => setVoiceToast(null), 2400);
+  };
+
+  const handleAutoFixPreviewError = async (consoleError: string): Promise<boolean> => {
+    const previewFile =
+      liveFiles['www/index.html'] ||
+      liveFiles['index.html'] ||
+      liveFiles['src/App.tsx'] ||
+      liveFiles['lib/main.dart'];
+    if (!previewFile) return false;
+    try {
+      const fixRes = await executeWithAutoFailover({
+        providersById,
+        configs,
+        settings,
+        primaryProviderId: selection.providerId,
+        primaryModelId: selection.modelId,
+        messages: [
+          {
+            id: `preview_autofix_${Date.now()}`,
+            role: 'user',
+            content: [
+              `Fix this runtime Preview console error in "${previewFile.path}" immediately and return ONLY the complete runnable file using:`,
+              `<<<FILE path="${previewFile.path}">>>`,
+              `<complete corrected code>`,
+              `<<<END_FILE>>>`,
+              `\nRuntime Error: ${consoleError}`,
+              `\nCurrent "${previewFile.path}":\n${previewFile.content.slice(0, 12000)}`,
+            ].join('\n'),
+            createdAt: Date.now(),
+          },
+        ],
+        signal: new AbortController().signal,
+        onUpdateConfig: handleUpdateConfig,
+        onModelAutoSwitched: handleModelAutoSwitched,
+        onProgress: () => {},
+      });
+      const extracted = extractGeneratedFiles(fixRes.content, 'Auto-Fixer (Preview)');
+      if (extracted.length > 0) {
+        handleAddFiles(extracted);
+        handleAppendLog('AI', 'success', `Auto-fixed Preview runtime error across ${extracted.length} file(s).`);
+        return true;
+      }
+    } catch (err) {
+      handleAppendLog('AI', 'warn', `Preview auto-fix attempt skipped: ${sanitizeUserFacingError((err as Error).message)}`);
+    }
+    return false;
+  };
+
   const handleUpdateEnvVars = (nextVars: SecretEnvVar[]) => {
     setWorkspaces((prev) =>
       prev.map((ws) => (ws.id === activeWorkspaceId ? { ...ws, envVars: nextVars } : ws))
@@ -965,6 +1046,7 @@ export function App({ initialUiMode }: AppProps) {
       replaceAssistantMsgId?: string;
       explicitBlueprint?: AppBlueprint | null;
       explicitScreenshot?: ImageAttachment | null;
+      skipClarification?: boolean;
     }
   ) => {
     const activeBp =
@@ -1014,6 +1096,64 @@ export function App({ initialUiMode }: AppProps) {
       looksLikeAppBuildRequest(trimmedInput)
     ) {
       modeToRun = 'agent-pipeline';
+    }
+
+    // Interactive Clarification Card for ambiguous short app/game prompts (e.g., "mini game bamo")
+    const clarificationCard =
+      !options?.skipClarification &&
+      !options?.replaceAssistantMsgId &&
+      !selfIntent.isSelfUpgrade &&
+      !hasAttachedMedia &&
+      (modeToRun === 'agent-pipeline' || (!easyGuideIntent && looksLikeAppBuildRequest(trimmedInput)))
+        ? detectAmbiguousBuildPrompt(trimmedInput, askFirstMode)
+        : null;
+
+    if (clarificationCard && !isSendingRef.current && !streamingMsgId) {
+      const qNow = Date.now();
+      const targetTid = activeThreadId || `t_${qNow}`;
+      const existingQThread = threads.find((t) => t.id === targetTid);
+      const qUserMsg: ChatMessage = {
+        id: `m_u_${qNow}`,
+        role: 'user',
+        content: trimmedInput,
+        createdAt: qNow,
+        mode: 'agent-pipeline',
+      };
+      const qAssistantMsg: ChatMessage = {
+        id: `m_a_${qNow + 1}`,
+        role: 'assistant',
+        content: 'Bas ek option choose karein — select karte hi 11-Agent Builder turant app banana shuru kar dega!',
+        createdAt: qNow + 1,
+        mode: 'agent-pipeline',
+        providerId: selection.providerId,
+        providerName: activeProvider?.name || selection.providerId,
+        modelId: selection.modelId,
+        isFree: activeIsFree,
+        clarificationCard,
+      };
+      if (existingQThread) {
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === targetTid
+              ? { ...t, updatedAt: qNow, messages: [...t.messages, qUserMsg, qAssistantMsg] }
+              : t
+          )
+        );
+      } else {
+        setThreads((prev) => [
+          {
+            id: targetTid,
+            title: trimmedInput.slice(0, 48),
+            createdAt: qNow,
+            updatedAt: qNow,
+            messages: [qUserMsg, qAssistantMsg],
+          },
+          ...prev,
+        ]);
+        setActiveThreadId(targetTid);
+      }
+      setInput('');
+      return;
     }
 
     const imageStudioHint =
@@ -1471,6 +1611,8 @@ export function App({ initialUiMode }: AppProps) {
             agentProfile: settings.agentProfile,
             effortLevel: settings.effortLevel,
             thinkingLevel: settings.thinkingLevel,
+            appLanguage: settings.appLanguage,
+            translateRepliesWithAi: settings.translateRepliesWithAi,
             activeTeammate,
             mcpContext,
           }),
@@ -2118,6 +2260,33 @@ export function App({ initialUiMode }: AppProps) {
               onOpenLiveFiles={() => setLiveFilesOpen(true)}
               onOpenPreviewApp={() => setIdeWorkbench({ open: true, tab: 'preview' })}
               onPushApk={() => void handlePushLiveFilesToGitHub()}
+              onExportZip={() => void handleDownloadLiveFilesZip()}
+              onUndoCheckpoint={handleUndoLastCheckpoint}
+              onSelectClarification={(messageId, option) => {
+                let nextBuildPrompt = '';
+                setThreads((prev) =>
+                  prev.map((t) => ({
+                    ...t,
+                    messages: t.messages.map((m) => {
+                      if (m.id === messageId && m.clarificationCard) {
+                        nextBuildPrompt = `${m.clarificationCard.originalPrompt}\n\nSelected Option: ${option.title} — ${option.expandedPromptDetail}`;
+                        return {
+                          ...m,
+                          clarificationCard: {
+                            ...m.clarificationCard,
+                            selectedOptionId: option.id,
+                            selectedLabel: option.title,
+                          },
+                        };
+                      }
+                      return m;
+                    }),
+                  }))
+                );
+                if (nextBuildPrompt) {
+                  void runPrompt(nextBuildPrompt, 'agent-pipeline', { skipClarification: true });
+                }
+              }}
               onInjectGeneratedImage={(file) => {
                 handleAddFiles([file]);
                 setVoiceToast(`Added ${file.path} to assets/`);
@@ -3044,6 +3213,7 @@ export function App({ initialUiMode }: AppProps) {
           setInput(fixPrompt);
           void runPrompt(fixPrompt, 'fix-code');
         }}
+        onAutoFixPreviewError={handleAutoFixPreviewError}
         onClearLogs={() => {
           clearActivityLogs();
           setActivityLogs([]);

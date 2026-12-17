@@ -1,6 +1,7 @@
 import type {
   AgentProfileMode,
   AiTeamMember,
+  AppLanguage,
   EffortLevel,
   ThinkingLevel,
 } from '../types/ai';
@@ -133,6 +134,8 @@ export function composeUnifiedAgentSystemPrompt(params: {
   agentProfile?: AgentProfileMode;
   effortLevel?: EffortLevel;
   thinkingLevel?: ThinkingLevel;
+  appLanguage?: AppLanguage;
+  translateRepliesWithAi?: boolean;
   activeTeammate?: AiTeamMember | null;
   mcpContext?: string;
 }): string {
@@ -152,6 +155,20 @@ export function composeUnifiedAgentSystemPrompt(params: {
     sections.push('Thinking Depth: High — reason carefully inside <think> before answering.');
   } else if (params.thinkingLevel === 'off') {
     sections.push('Thinking Depth: Off — skip verbose preambles and emit output immediately.');
+  }
+
+  if (params.translateRepliesWithAi !== false && params.appLanguage) {
+    if (params.appLanguage === 'hi') {
+      sections.push(
+        'Response Language: Hindi (Devanagari / simple spoken Hindi for explanations & summaries, keeping code identifiers/syntax in clean English).'
+      );
+    } else if (params.appLanguage === 'hinglish') {
+      sections.push(
+        'Response Language: Hinglish (natural conversational Hindi in Roman script mixed with crisp English tech terms, keeping code clean).'
+      );
+    } else {
+      sections.push('Response Language: English (clear, concise, beginner-friendly technical explanations).');
+    }
   }
 
   if (params.activeTeammate) {

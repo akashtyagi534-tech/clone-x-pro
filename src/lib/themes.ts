@@ -226,8 +226,120 @@ export const THEME_GALLERY: ThemeDefinition[] = [
   },
 ];
 
+export const EXTENDED_THEME_PRESETS: ThemeDefinition[] = [
+  {
+    id: 'porcelain',
+    name: 'Porcelain',
+    subtitle: 'Crisp Daylight Paper',
+    category: 'light-minimal',
+    canvas: '#f4f6fb',
+    panel: '#ffffff',
+    accentPrimary: '#4f46e5',
+    accentSecondary: '#0284c7',
+    isLight: true,
+    textPrimary: '#111827',
+  },
+  {
+    id: 'lavender',
+    name: 'Lavender',
+    subtitle: 'Soft Lilac Studio',
+    category: 'cute-pastel',
+    canvas: '#161124',
+    panel: '#221a38',
+    accentPrimary: '#a78bfa',
+    accentSecondary: '#f472b6',
+  },
+  {
+    id: 'mountain-mist',
+    name: 'Mountain Mist',
+    subtitle: 'Cool Alpine Fog',
+    category: 'light-minimal',
+    canvas: '#eef3f7',
+    panel: '#f9fbfd',
+    accentPrimary: '#0d9488',
+    accentSecondary: '#3b82f6',
+    isLight: true,
+    textPrimary: '#0f172a',
+  },
+  {
+    id: 'neon-city',
+    name: 'Neon City',
+    subtitle: 'Tokyo Skyline Glow',
+    category: 'neon-gamer',
+    canvas: '#080714',
+    panel: '#121029',
+    accentPrimary: '#00e5ff',
+    accentSecondary: '#ff2e93',
+  },
+  {
+    id: 'aurora',
+    name: 'Aurora',
+    subtitle: 'Polar Borealis',
+    category: 'neon-gamer',
+    canvas: '#061217',
+    panel: '#0c2129',
+    accentPrimary: '#34d399',
+    accentSecondary: '#38bdf8',
+  },
+  {
+    id: 'nord',
+    name: 'Nord',
+    subtitle: 'Arctic Polar Slate',
+    category: 'pro-dark',
+    canvas: '#242933',
+    panel: '#2e3440',
+    accentPrimary: '#88c0d0',
+    accentSecondary: '#81a1c1',
+  },
+  {
+    id: 'dracula',
+    name: 'Dracula',
+    subtitle: 'Vampire Pro Violet',
+    category: 'pro-dark',
+    canvas: '#1e1f29',
+    panel: '#282a36',
+    accentPrimary: '#bd93f9',
+    accentSecondary: '#ff79c6',
+  },
+  {
+    id: 'velvet',
+    name: 'Velvet',
+    subtitle: 'Plum Night Lounge',
+    category: 'royal',
+    canvas: '#14091a',
+    panel: '#22102b',
+    accentPrimary: '#e879f9',
+    accentSecondary: '#f59e0b',
+  },
+  {
+    id: 'deep-ocean',
+    name: 'Deep Ocean',
+    subtitle: 'Abyssal Trench Teal',
+    category: 'pro-dark',
+    canvas: '#050e17',
+    panel: '#0b1d2e',
+    accentPrimary: '#0ea5e9',
+    accentSecondary: '#2dd4bf',
+  },
+  {
+    id: 'ember',
+    name: 'Ember',
+    subtitle: 'Charcoal Hearth Glow',
+    category: 'royal',
+    canvas: '#140b09',
+    panel: '#241410',
+    accentPrimary: '#fb923c',
+    accentSecondary: '#facc15',
+  },
+];
+
+export const ALL_THEME_GALLERY: ThemeDefinition[] = [
+  ...THEME_GALLERY,
+  ...EXTENDED_THEME_PRESETS,
+];
+
 const THEME_BY_ID: Record<string, ThemeDefinition> = Object.fromEntries(
-  THEME_GALLERY.map((t) => [t.id, t])
+  ALL_THEME_GALLERY.map((t) => [t.id, t])
 );
 
 const LEGACY_THEME_MAP: Record<string, ThemePreset> = {

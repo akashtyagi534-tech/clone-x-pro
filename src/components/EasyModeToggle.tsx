@@ -9,6 +9,7 @@ import {
   MicOff,
   Palette,
   Play,
+  RotateCcw,
   Share2,
   Sparkles,
 } from 'lucide-react';
@@ -239,6 +240,8 @@ interface EasyProgressCardProps {
   githubPush?: GitHubPushSummary;
   onPreviewApp?: () => void;
   onPushApk?: () => void;
+  onExportZip?: () => void;
+  onUndoCheckpoint?: () => void;
 }
 
 const FRIENDLY_STAGES: Array<{ stage: 1 | 2 | 3 | 4; label: string }> = [
@@ -254,6 +257,8 @@ export function EasyProgressCard({
   githubPush,
   onPreviewApp,
   onPushApk,
+  onExportZip,
+  onUndoCheckpoint,
 }: EasyProgressCardProps) {
   const pct =
     status.done || status.currentStage === 4
@@ -399,6 +404,26 @@ export function EasyProgressCard({
                 <Download size={14} color="#34d399" /> Download APK
               </button>
             )
+          )}
+          {onExportZip && (
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              onClick={onExportZip}
+              style={{ flex: '1 1 130px', justifyContent: 'center' }}
+            >
+              <Download size={14} color="var(--accent-primary)" /> Download / Export
+            </button>
+          )}
+          {onUndoCheckpoint && (
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              onClick={onUndoCheckpoint}
+              style={{ flex: '1 1 125px', justifyContent: 'center' }}
+            >
+              <RotateCcw size={14} color="#f59e0b" /> Checkpoint Undo
+            </button>
           )}
           <a
             href={`https://wa.me/?text=${shareText}`}

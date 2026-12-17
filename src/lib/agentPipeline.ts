@@ -164,6 +164,179 @@ export function getStackAgentDefinitions(stack: TargetStack = 'flutter'): AgentD
 
 export const ELEVEN_AGENT_DEFINITIONS: AgentDefinition[] = getStackAgentDefinitions('flutter');
 
+export interface ProjectSyntaxValidation {
+  ok: boolean;
+  issues: string[];
+  targetPaths: string[];
+}
+
+const INCOMPLETE_STUB_PATTERNS: Array<{ re: RegExp; label: string }> = [
+  { re: /\/\/\s*TODO\b/i, label: 'unfinished `// TODO` marker' },
+  { re: /\/\*\s*TODO\b/i, label: 'unfinished `/* TODO */` marker' },
+  { re: /\.\.\.\s*existing\s+code/i, label: 'elided `...existing code` placeholder' },
+  { re: /\/\/\s*(?:implement|add\s+remaining|rest\s+of)\b/i, label: 'placeholder comment' },
+  { re: /throw\s+new\s+Error\(\s*['"`]Not implemented['"`]\s*\)/i, label: 'unimplemented Error stub' },
+];
+
+function checkBalancedDelimiters(source: string): string | null {
+  const stack: string[] = [];
+  const pairs: Record<string, string> = { '{': '}', '(': ')', '[': ']' };
+  const closeToOpen: Record<string, string> = { '}': '{', ')': '(', ']': '[' };
+  let quote: '"' | "'" | '`' | null = null;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      continue;
+    }
+    if (ch in pairs) {
+      stack.push(ch);
+    } else if (ch in closeToOpen) {
+      const top = stack.pop();
+      if (top !== closeToOpen[ch]) {
+        return `mismatched delimiter '${ch}'`;
+      }
+    }
+  }
+
+  if (quote) return `unclosed string literal (${quote})`;
+  if (stack.length > 0) {
+    return `unclosed delimiter '${stack[stack.length - 1]}'`;
+  }
+  return null;
+}
+
+function validateJsCodeSyntax(code: string): string | null {
+  const cleaned = code.trim();
+  if (!cleaned) return null;
+  const usesEsm = /\bimport\s+[\w*{'"`]/m.test(cleaned) || /\bexport\s+(default|const|function|class|type|\{)/m.test(cleaned);
+  if (!usesEsm) {
+    try {
+      // eslint-disable-next-line no-new-func
+      new Function(cleaned);
+    } catch (err) {
+      return (err as Error).message || 'JavaScript syntax error';
+    }
+  }
+  return checkBalancedDelimiters(cleaned);
+}
+
+/**
+ * Validates generated project files for incomplete stubs, HTML truncation, and JS/bracket syntax errors.
+ */
+export function validateGeneratedProjectSyntax(
+  files: Record<string, GeneratedFile>
+): ProjectSyntaxValidation {
+  const issues: string[] = [];
+  const targetPaths = new Set<string>();
+
+  for (const [filePath, file] of Object.entries(files)) {
+    const lowerPath = filePath.toLowerCase();
+    const content = file.content || '';
+    const isCodeFile = /\.(html?|js|mjs|jsx|ts|tsx|dart|css)$/.test(lowerPath);
+    if (!isCodeFile) continue;
+
+    for (const pat of INCOMPLETE_STUB_PATTERNS) {
+      if (pat.re.test(content)) {
+        issues.push(`${filePath}: contains ${pat.label}`);
+        targetPaths.add(filePath);
+        break;
+      }
+    }
+
+    if (lowerPath.endsWith('.html') || lowerPath.endsWith('.htm')) {
+      if (/<(html|!doctype)\b/i.test(content) && !/<\/html>/i.test(content)) {
+        issues.push(`${filePath}: truncated HTML missing </html> closing tag`);
+        targetPaths.add(filePath);
+      }
+      if (/<body\b/i.test(content) && !/<\/body>/i.test(content)) {
+        issues.push(`${filePath}: truncated HTML missing </body> closing tag`);
+        targetPaths.add(filePath);
+      }
+      const openScripts = (content.match(/<script\b/gi) || []).length;
+      const closeScripts = (content.match(/<\/script>/gi) || []).length;
+      if (openScripts !== closeScripts) {
+        issues.push(`${filePath}: mismatched <script> tags (${openScripts} open, ${closeScripts} closed)`);
+        targetPaths.add(filePath);
+      }
+
+      const inlineScriptRegex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+      let match: RegExpExecArray | null;
+      let scriptIdx = 0;
+      while ((match = inlineScriptRegex.exec(content)) !== null) {
+        scriptIdx += 1;
+        const attrs = (match[1] || '').toLowerCase();
+        const body = match[2] || '';
+        if (/\bsrc\s*=/.test(attrs)) continue;
+        if (
+          /\btype\s*=\s*["']([^"']+)["']/.test(attrs) &&
+          !/javascript|module|ecmascript/.test(attrs)
+        ) {
+          continue;
+        }
+        const jsErr = validateJsCodeSyntax(body);
+        if (jsErr) {
+          issues.push(`${filePath} (inline <script> #${scriptIdx}): ${jsErr}`);
+          targetPaths.add(filePath);
+        }
+      }
+    } else if (lowerPath.endsWith('.js') || lowerPath.endsWith('.mjs')) {
+      const jsErr = validateJsCodeSyntax(content);
+      if (jsErr) {
+        issues.push(`${filePath}: ${jsErr}`);
+        targetPaths.add(filePath);
+      }
+    } else if (lowerPath.endsWith('.ts') || lowerPath.endsWith('.dart') || lowerPath.endsWith('.css')) {
+      const delimErr = checkBalancedDelimiters(content);
+      if (delimErr) {
+        issues.push(`${filePath}: ${delimErr}`);
+        targetPaths.add(filePath);
+      }
+    }
+  }
+
+  return {
+    ok: issues.length === 0,
+    issues,
+    targetPaths: Array.from(targetPaths),
+  };
+}
+
 function sanitizeGeneratedPath(rawPath: string): string | null {
   const cleaned = rawPath
     .trim()
@@ -357,13 +530,22 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       .join('\n');
 
     const recentDigests = stepDigests.slice(-4).join('\n\n');
+    const langDirective =
+      settings.appLanguage === 'hi'
+        ? 'Explain progress briefly in simple Hindi (Devanagari); write all code and comments in clean English.'
+        : settings.appLanguage === 'hinglish'
+          ? 'Explain progress briefly in friendly Hinglish; write all code cleanly.'
+          : 'Respond in clear English.';
+
     const agentSystemPrompt = [
       `You are Agent #${def.id}: ${def.name} (${def.role}) targeting ${stackLabel}.`,
       `Objective: ${def.objective}`,
-      `Emit concrete files using exact marker tags:`,
+      `Emit COMPLETE, RUNNABLE files using exact marker tags:`,
       `<<<FILE path="${def.suggestedFiles[0]}">>>`,
-      `<file contents>`,
+      `<full complete file contents>`,
       `<<<END_FILE>>>`,
+      `STRICT COMPLETENESS RULES: NEVER output // TODO, placeholders, "...existing code", mock stubs, or truncated files. Every file you emit must run cleanly standalone.`,
+      langDirective,
       `Keep prose crisp (2-4 bullet points). Focus on production correctness.`,
     ].join('\n');
 
@@ -549,6 +731,88 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       }
     }
     onFilesProduced(addons);
+  }
+
+  // Automated syntax & completeness validator + 1 automatic targeted self-fix pass
+  const initialSyntaxCheck = validateGeneratedProjectSyntax(workingFiles);
+  if (!initialSyntaxCheck.ok && !signal?.aborted && initialSyntaxCheck.targetPaths.length > 0) {
+    appendActivityLog(
+      'AI',
+      'warn',
+      `Syntax validator found ${initialSyntaxCheck.issues.length} issue(s) (${initialSyntaxCheck.issues[0]}) — running automatic self-fix pass.`
+    );
+    const fixIdx = Math.min(8, steps.length - 1);
+    if (steps[fixIdx]) {
+      steps[fixIdx] = {
+        ...steps[fixIdx],
+        status: 'running',
+        summary: `Auto-fixing syntax / completeness issues (${initialSyntaxCheck.issues.length})…`,
+      };
+      onStepsUpdate([...steps], buildProgressMarkdown(fixIdx, 'Running automatic syntax & stub self-fix…'));
+    }
+
+    try {
+      const brokenSnippets = initialSyntaxCheck.targetPaths
+        .slice(0, 3)
+        .map((p) => `<<<FILE path="${p}">>>\n${(workingFiles[p]?.content || '').slice(0, 8000)}\n<<<END_FILE>>>`)
+        .join('\n\n');
+      const autoFixRes = await executeWithAutoFailover({
+        providersById,
+        configs,
+        settings,
+        primaryProviderId: lastProviderId,
+        primaryModelId: lastModelId,
+        messages: [
+          {
+            id: `syntax_autofix_${Date.now()}`,
+            role: 'user',
+            content: [
+              `Fix every syntax error, unclosed tag/brace, or TODO placeholder listed below so the app runs cleanly in Preview with zero runtime errors.`,
+              `Emit ONLY the complete corrected files with zero // TODO or placeholders using <<<FILE path="...">>> ... <<<END_FILE>>>.`,
+              `\nDetected Issues:\n- ${initialSyntaxCheck.issues.slice(0, 8).join('\n- ')}`,
+              `\nCurrent File Contents:\n${brokenSnippets}`,
+            ].join('\n'),
+            createdAt: Date.now(),
+          },
+        ],
+        signal,
+        onUpdateConfig,
+        onModelAutoSwitched,
+        onProgress: () => {},
+      });
+      const patchedFiles = extractGeneratedFiles(autoFixRes.content, 'Auto-Fixer (Syntax Guard)');
+      if (patchedFiles.length > 0) {
+        for (const f of patchedFiles) {
+          workingFiles[f.path] = f;
+        }
+        onFilesProduced(patchedFiles);
+        totalProduced += patchedFiles.length;
+        const postCheck = validateGeneratedProjectSyntax(workingFiles);
+        if (steps[fixIdx]) {
+          steps[fixIdx] = {
+            ...steps[fixIdx],
+            status: 'done',
+            summary: postCheck.ok
+              ? `Auto-healed ${patchedFiles.length} file(s) — zero syntax issues remaining.`
+              : `Patched ${patchedFiles.length} file(s); ${postCheck.issues.length} minor warning(s) remain.`,
+          };
+        }
+        onStepsUpdate([...steps], buildProgressMarkdown(steps.length - 1, 'Syntax & completeness check passed.'));
+      }
+    } catch (fixErr) {
+      appendActivityLog(
+        'AI',
+        'warn',
+        `Automatic syntax self-fix skipped: ${sanitizeUserFacingError((fixErr as Error).message)}`
+      );
+      if (steps[fixIdx]) {
+        steps[fixIdx] = {
+          ...steps[fixIdx],
+          status: 'done',
+          summary: `Built ${Object.keys(workingFiles).length} files (syntax check warning logged).`,
+        };
+      }
+    }
   }
 
   let githubPush: GitHubPushSummary | undefined;

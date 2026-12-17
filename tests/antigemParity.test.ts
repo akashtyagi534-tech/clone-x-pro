@@ -3,17 +3,28 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
+import { ChatMessageView } from '../src/components/ChatMessageView';
 import { HistoryDrawer } from '../src/components/HistoryDrawer';
 import { IdeToolsModal } from '../src/components/IdeToolsModal';
 import { ModelPickerModal } from '../src/components/ModelPickerModal';
 import { SettingsModal } from '../src/components/SettingsModal';
 import { ThemeModal } from '../src/components/ThemeModal';
-import { buildAutoFailoverCandidates } from '../src/lib/aiClient';
+import { buildAutoFailoverCandidates, executeWithAutoFailover } from '../src/lib/aiClient';
+import {
+  runElevenAgentPipeline,
+  validateGeneratedProjectSyntax,
+} from '../src/lib/agentPipeline';
 import {
   AGENT_PROFILES,
   composeUnifiedAgentSystemPrompt,
   createDefaultTeamMembers,
 } from '../src/lib/aiTeams';
+import {
+  detectAmbiguousBuildPrompt,
+  looksLikeAppBuildRequest,
+} from '../src/lib/mediaAnalyzer';
+import { detectSelfUpgradeIntent } from '../src/lib/selfUpgrade';
+import { ALL_THEME_GALLERY, THEME_GALLERY } from '../src/lib/themes';
 import {
   exportFullWorkspaceBackupZipBlob,
   extractBackupJsonFromFile,
@@ -397,5 +408,361 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
     );
     expect(drawerHtml).toContain('projects (1)');
     expect(drawerHtml).toContain('General (1)');
+  });
+
+  it('prevents theme regex from hijacking app-build prompts and detects ambiguous vs specific builds cleanly', () => {
+    expect(detectSelfUpgradeIntent('ek calculator app banao', false)).toEqual({
+      isSelfUpgrade: false,
+      kind: 'code',
+    });
+    expect(detectSelfUpgradeIntent('neon racing game banao', false)).toEqual({
+      isSelfUpgrade: false,
+      kind: 'code',
+    });
+    expect(detectSelfUpgradeIntent('mini game bamo', false)).toEqual({
+      isSelfUpgrade: false,
+      kind: 'code',
+    });
+    expect(detectSelfUpgradeIntent('red neon theam add karo', false)).toEqual({
+      isSelfUpgrade: true,
+      kind: 'theme',
+    });
+
+    expect(looksLikeAppBuildRequest('ek calculator app banao')).toBe(true);
+    expect(looksLikeAppBuildRequest('mini game bamo')).toBe(true);
+
+    const card = detectAmbiguousBuildPrompt('mini game bamo');
+    expect(card).not.toBeNull();
+    expect(card?.options).toHaveLength(3);
+    expect(detectAmbiguousBuildPrompt('ek calculator app banao')).toBeNull();
+  });
+
+  it('excludes localhost 127.0.0.1 Ollama on mobile and fails over immediately on HTTP 403 Permission denied', async () => {
+    const providersById = Object.fromEntries(catalogData.providers.map((p) => [p.id, p]));
+    const origFetch = globalThis.fetch;
+    const calledUrls: string[] = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      calledUrls.push(url);
+      if (url.includes('generativelanguage.googleapis.com') || url.includes('gemini')) {
+        return new Response(JSON.stringify({ error: { message: 'Permission denied on the service' } }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Recovered cloud response' } }],
+          usage: { prompt_tokens: 12, completion_tokens: 6 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const configsForTest = {
+        gemini: {
+          providerId: 'gemini',
+          authMode: 'key' as const,
+          keys: [
+            {
+              id: 'k1',
+              label: 'k1',
+              key: 'AIzaTestKey123456',
+              enabled: true,
+              requestsCount: 0,
+            },
+          ],
+          rotationMode: 'failover' as const,
+          roundRobinIndex: 0,
+        },
+        openrouter: {
+          providerId: 'openrouter',
+          authMode: 'key' as const,
+          keys: [
+            {
+              id: 'k2',
+              label: 'k2',
+              key: 'sk-or-test-123',
+              enabled: true,
+              requestsCount: 0,
+            },
+          ],
+          rotationMode: 'failover' as const,
+          roundRobinIndex: 0,
+        },
+      };
+
+      const settingsForTest = {
+        ...DEFAULT_SETTINGS,
+        allowLocalhostFailover: false,
+        freeEndpointPresets: [
+          ...DEFAULT_SETTINGS.freeEndpointPresets,
+          {
+            id: 'local-ollama-test',
+            name: 'Local Ollama',
+            baseUrl: 'http://127.0.0.1:11434/v1',
+            modelId: 'deepseek-r1:8b',
+            apiKey: '',
+            enabled: true,
+          },
+        ],
+      };
+
+      const cands = buildAutoFailoverCandidates({
+        providersById,
+        configs: configsForTest,
+        settings: settingsForTest,
+        primaryProviderId: 'gemini',
+        primaryModelId: 'gemini-2.5-flash',
+        isMobileBuild: true,
+      });
+      expect(cands.some((c) => c.provider.api.includes('127.0.0.1'))).toBe(false);
+
+      const res = await executeWithAutoFailover({
+        providersById,
+        configs: configsForTest,
+        settings: settingsForTest,
+        primaryProviderId: 'gemini',
+        primaryModelId: 'gemini-2.5-flash',
+        messages: [{ id: 'm1', role: 'user', content: 'Say hi', createdAt: 1 }],
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onProgress: () => {},
+      });
+
+      expect(res.content).toContain('Recovered cloud response');
+      expect(res.providerId).not.toBe('gemini');
+      expect(calledUrls.some((u) => u.includes('127.0.0.1') || u.includes('localhost'))).toBe(false);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('validates generated code syntax/placeholders cleanly and runs automatic syntax self-fix inside 11-agent pipeline', async () => {
+    const brokenCheck = validateGeneratedProjectSyntax({
+      'lib/main.dart': {
+        path: 'lib/main.dart',
+        content: 'void main() {\n  // TODO: implement app\n}\n',
+        updatedAt: 1,
+        agentName: 'Core',
+      },
+      'www/index.html': {
+        path: 'www/index.html',
+        content: '<html><body><script>function broken( { return 1; }</script>',
+        updatedAt: 1,
+        agentName: 'Core',
+      },
+    });
+    expect(brokenCheck.ok).toBe(false);
+    expect(brokenCheck.targetPaths).toContain('lib/main.dart');
+    expect(brokenCheck.targetPaths).toContain('www/index.html');
+
+    const cleanCheck = validateGeneratedProjectSyntax({
+      'www/index.html': {
+        path: 'www/index.html',
+        content:
+          '<!doctype html><html><body><h1>Calc</h1><script>function add(a, b) { return a + b; }</script></body></html>',
+        updatedAt: 2,
+        agentName: 'Core',
+      },
+    });
+    expect(cleanCheck.ok).toBe(true);
+
+    const providersById = Object.fromEntries(catalogData.providers.map((p) => [p.id, p]));
+    const origFetch = globalThis.fetch;
+    let callCount = 0;
+
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      callCount += 1;
+      const bodyStr = String(init?.body || '');
+      let reply = 'Agent step completed cleanly.';
+
+      if (bodyStr.includes('Agent #4:') || bodyStr.includes('"id":4') || callCount === 4) {
+        reply = [
+          '<<<FILE path="www/index.html">>>',
+          '<!doctype html><html><body><h1>Calc</h1><script>function broken( {</script>',
+          '<<<END_FILE>>>',
+        ].join('\n');
+      } else if (bodyStr.includes('Fix every syntax error')) {
+        reply = [
+          '<<<FILE path="www/index.html">>>',
+          '<!doctype html><html><body><h1>Calc Ready</h1><script>function add(a, b) { return a + b; }</script></body></html>',
+          '<<<END_FILE>>>',
+        ].join('\n');
+      }
+
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: reply } }],
+          usage: { prompt_tokens: 20, completion_tokens: 15 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    try {
+      const produced: Record<string, string> = {};
+      const res = await runElevenAgentPipeline({
+        userPrompt: 'ek calculator app banao',
+        mode: 'agent-pipeline',
+        targetStack: 'html5',
+        existingFiles: {},
+        providersById,
+        configs: {
+          openrouter: {
+            providerId: 'openrouter',
+            authMode: 'key',
+            keys: [
+              {
+                id: 'k2',
+                label: 'k2',
+                key: 'sk-or-test-123',
+                enabled: true,
+                requestsCount: 0,
+              },
+            ],
+            rotationMode: 'failover',
+            roundRobinIndex: 0,
+          },
+        },
+        settings: { ...DEFAULT_SETTINGS, appLanguage: 'hinglish' },
+        primaryProviderId: 'openrouter',
+        primaryModelId: 'meta-llama/llama-3.3-70b-instruct:free',
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onEngineStatus: () => {},
+        onStepsUpdate: () => {},
+        onFilesProduced: (files) => {
+          for (const f of files) produced[f.path] = f.content;
+        },
+        onCooldownTick: () => {},
+      });
+
+      expect(res.steps).toHaveLength(11);
+      expect(produced['www/index.html']).toContain('Calc Ready');
+      expect(produced['www/index.html']).not.toContain('function broken(');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('renders interactive Clarification Card, Finish Card actions, 10 extended themes, and App Language settings cleanly', () => {
+    expect(THEME_GALLERY).toHaveLength(18);
+    expect(ALL_THEME_GALLERY).toHaveLength(28);
+    for (const expectedName of [
+      'Porcelain',
+      'Lavender',
+      'Mountain Mist',
+      'Neon City',
+      'Aurora',
+      'Nord',
+      'Dracula',
+      'Velvet',
+      'Deep Ocean',
+      'Ember',
+    ]) {
+      expect(ALL_THEME_GALLERY.some((t) => t.name === expectedName)).toBe(true);
+    }
+
+    const themeHtml = renderToString(
+      createElement(ThemeModal, {
+        open: true,
+        activeTheme: 'porcelain',
+        wallpaperMode: 'none',
+        onClose: () => {},
+        onSelectTheme: () => {},
+        onUpdateCustomTheme: () => {},
+      })
+    );
+    expect(themeHtml).toContain('Porcelain');
+    expect(themeHtml).toContain('Neon City');
+    expect(themeHtml).toContain('Deep Ocean');
+
+    const settingsHtml = renderToString(
+      createElement(SettingsModal, {
+        open: true,
+        settings: { ...DEFAULT_SETTINGS, appLanguage: 'hi', translateRepliesWithAi: true },
+        githubConfig: DEFAULT_GITHUB_CONFIG,
+        onClose: () => {},
+        onSave: () => {},
+        onSaveGitHub: () => {},
+        onOpenThemeStudio: () => {},
+        onClearAllThreads: () => {},
+      })
+    );
+    expect(settingsHtml).toContain('App language');
+    expect(settingsHtml).toContain('Translate with AI');
+    expect(settingsHtml).toContain('Hinglish');
+    expect(settingsHtml).toContain('Hindi (हिंदी)');
+
+    const hiPrompt = composeUnifiedAgentSystemPrompt({
+      baseSystemPrompt: 'Base prompt.',
+      appLanguage: 'hi',
+      translateRepliesWithAi: true,
+    });
+    expect(hiPrompt).toContain('Hindi');
+
+    const card = detectAmbiguousBuildPrompt('mini game bamo')!;
+    const msgPendingHtml = renderToString(
+      createElement(ChatMessageView, {
+        message: {
+          id: 'm_q1',
+          role: 'assistant',
+          content: 'Choose one:',
+          createdAt: 1,
+          clarificationCard: card,
+          easyProgress: {
+            appTitle: 'Mini Game',
+            currentStage: 4,
+            label: 'Ready',
+            done: true,
+          },
+          generatedFilesCount: 3,
+        },
+        onOpenPreviewApp: () => {},
+        onExportZip: () => {},
+        onUndoCheckpoint: () => {},
+      })
+    );
+    expect(msgPendingHtml).toContain('Space Shooter');
+    expect(msgPendingHtml).toContain('Neon Runner');
+    expect(msgPendingHtml).toContain('Play / Preview App');
+    expect(msgPendingHtml).toContain('Download / Export');
+    expect(msgPendingHtml).toContain('Checkpoint Undo');
+
+    const msgSubmittedHtml = renderToString(
+      createElement(ChatMessageView, {
+        message: {
+          id: 'm_q2',
+          role: 'assistant',
+          content: 'Building now:',
+          createdAt: 2,
+          clarificationCard: {
+            ...card,
+            selectedOptionId: card.options[0].id,
+            selectedLabel: card.options[0].title,
+          },
+          agentSteps: [
+            {
+              id: 1,
+              name: 'Product Planner',
+              role: 'Specs',
+              status: 'done',
+              summary: 'Ready',
+              filesProduced: ['www/index.html'],
+            },
+          ],
+        },
+        onOpenPreviewApp: () => {},
+        onExportZip: () => {},
+        onUndoCheckpoint: () => {},
+      })
+    );
+    expect(msgSubmittedHtml).toContain('Preferences Submitted');
+    expect(msgSubmittedHtml).toContain('Play / Preview App');
+    expect(msgSubmittedHtml).toContain('Download / Export');
+    expect(msgSubmittedHtml).toContain('Checkpoint Undo');
   });
 });

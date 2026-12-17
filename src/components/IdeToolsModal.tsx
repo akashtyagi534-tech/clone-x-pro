@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   Check,
@@ -118,6 +118,7 @@ interface IdeToolsModalProps {
   onUpdateEnvVars: (next: SecretEnvVar[]) => void;
   onUpdateBuildPrefs: (patch: Partial<BuildPreferences>) => void;
   onSendErrorToFix: (consoleError: string) => void;
+  onAutoFixPreviewError?: (consoleError: string) => Promise<boolean>;
   onClearLogs: () => void;
   onResumeJobQueue: () => void;
   onRailwayLiveUrl: (url: string) => void;
@@ -166,6 +167,7 @@ export function IdeToolsModal({
   onUpdateEnvVars,
   onUpdateBuildPrefs,
   onSendErrorToFix,
+  onAutoFixPreviewError,
   onClearLogs,
   onResumeJobQueue,
   onRailwayLiveUrl,
@@ -184,6 +186,23 @@ export function IdeToolsModal({
   const [tab, setTab] = useState<IdeWorkbenchTab>(initialTab);
   const [viewport, setViewport] = useState<'mobile' | 'tablet' | 'desktop'>('mobile');
   const [consoleLines, setConsoleLines] = useState<Array<{ level: string; text: string }>>([]);
+  const [previewReloadKey, setPreviewReloadKey] = useState(0);
+  const [autoHealingPreview, setAutoHealingPreview] = useState(false);
+  const [previewHealNote, setPreviewHealNote] = useState<string | null>(null);
+  const autoHealedFingerprintsRef = useRef<Set<string>>(new Set());
+  const onAutoFixPreviewRef = useRef(onAutoFixPreviewError);
+  onAutoFixPreviewRef.current = onAutoFixPreviewError;
+
+  const buildFingerprint = useMemo(
+    () =>
+      Object.keys(files)
+        .sort()
+        .map((k) => `${k}:${files[k]?.updatedAt || 0}`)
+        .join('|'),
+    [files]
+  );
+  const fingerprintRef = useRef(buildFingerprint);
+  fingerprintRef.current = buildFingerprint;
   const [railwayStatus, setRailwayStatus] = useState<string>('');
   const [deployingRailway, setDeployingRailway] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -235,10 +254,37 @@ export function IdeToolsModal({
   useEffect(() => {
     const handler = (ev: MessageEvent) => {
       if (ev.data && typeof ev.data === 'object' && ev.data.type === 'cx-preview-log') {
-        setConsoleLines((prev) => [
-          ...prev.slice(-24),
-          { level: String(ev.data.level || 'info'), text: String(ev.data.text || '') },
-        ]);
+        const level = String(ev.data.level || 'info');
+        const text = String(ev.data.text || '');
+        setConsoleLines((prev) => [...prev.slice(-24), { level, text }]);
+
+        if (
+          level === 'error' &&
+          text.trim() &&
+          onAutoFixPreviewRef.current &&
+          !autoHealedFingerprintsRef.current.has(fingerprintRef.current)
+        ) {
+          autoHealedFingerprintsRef.current.add(fingerprintRef.current);
+          setAutoHealingPreview(true);
+          setPreviewHealNote('Auto-fixing runtime preview error…');
+          void onAutoFixPreviewRef
+            .current(text)
+            .then((fixed) => {
+              if (fixed) {
+                setPreviewReloadKey((k) => k + 1);
+                setConsoleLines([]);
+                setPreviewHealNote('Auto-fixed runtime error — Preview reloaded cleanly.');
+              } else {
+                setPreviewHealNote('Auto-fix attempted; tap Send Error to Fix if needed.');
+              }
+            })
+            .catch(() => {
+              setPreviewHealNote('Auto-fix skipped; tap Send Error to Fix to inspect.');
+            })
+            .finally(() => {
+              setAutoHealingPreview(false);
+            });
+        }
       } else if (ev.data && typeof ev.data === 'object' && ev.data.type === 'cx-preview-net') {
         setNetworkLogs(
           appendInterceptedRequest({
@@ -545,6 +591,7 @@ export function IdeToolsModal({
                 }}
               >
                 <iframe
+                  key={previewReloadKey}
                   title="Clone X Pro Sandboxed Preview"
                   sandbox="allow-scripts allow-forms"
                   srcDoc={previewHtml}
@@ -579,6 +626,11 @@ export function IdeToolsModal({
                     ? `Console Error: ${latestErrorLine.text}`
                     : consoleLines[consoleLines.length - 1]?.text || 'Console catcher clean (0 errors)'}
                 </div>
+                {(autoHealingPreview || previewHealNote) && (
+                  <span className={`cx-badge ${autoHealingPreview ? 'warn' : 'free'}`}>
+                    {previewHealNote}
+                  </span>
+                )}
                 {latestErrorLine && (
                   <button
                     type="button"

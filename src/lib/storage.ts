@@ -103,6 +103,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   turboMode: false,
   thinkingLevel: 'high',
   targetStack: 'flutter',
+  appLanguage: 'hinglish',
+  translateRepliesWithAi: true,
   themePreset: 'obsidian-pro',
   customTheme: { ...DEFAULT_CUSTOM_THEME },
   railway: { ...DEFAULT_RAILWAY_CONFIG },
@@ -201,6 +203,9 @@ export function loadSettings(): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    appLanguage: stored.appLanguage || 'hinglish',
+    translateRepliesWithAi:
+      stored.translateRepliesWithAi !== undefined ? stored.translateRepliesWithAi : true,
     themePreset: normalizeThemeId(stored.themePreset),
     customTheme: stored.customTheme
       ? { ...DEFAULT_CUSTOM_THEME, ...stored.customTheme }

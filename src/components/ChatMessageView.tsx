@@ -10,13 +10,16 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileCode2,
   FileText,
   Film,
   FolderPlus,
   GitCommit,
+  HelpCircle,
   Palette,
   RefreshCw,
+  RotateCcw,
   Square,
   Terminal,
   Volume2,
@@ -27,7 +30,12 @@ import { VisualGuideCard } from './VisualGuideCard';
 import { formatBytesCompact } from '../lib/mediaAnalyzer';
 import { renderMarkdownHtml } from '../lib/markdown';
 import { formatElapsedDuration } from '../lib/voice';
-import type { AgentStepRecord, ChatMessage, GeneratedFile } from '../types/ai';
+import type {
+  AgentStepRecord,
+  ChatMessage,
+  ClarificationOption,
+  GeneratedFile,
+} from '../types/ai';
 
 interface ChatMessageViewProps {
   message: ChatMessage;
@@ -41,6 +49,9 @@ interface ChatMessageViewProps {
   onOpenLiveFiles?: () => void;
   onOpenPreviewApp?: () => void;
   onPushApk?: () => void;
+  onExportZip?: () => void;
+  onUndoCheckpoint?: () => void;
+  onSelectClarification?: (messageId: string, option: ClarificationOption) => void;
   onInjectGeneratedImage?: (file: GeneratedFile) => void;
   onOpenImageStudioWithPrompt?: (prompt: string) => void;
 }
@@ -74,6 +85,9 @@ export function ChatMessageView({
   onOpenLiveFiles,
   onOpenPreviewApp,
   onPushApk,
+  onExportZip,
+  onUndoCheckpoint,
+  onSelectClarification,
   onInjectGeneratedImage,
   onOpenImageStudioWithPrompt,
 }: ChatMessageViewProps) {
@@ -215,6 +229,79 @@ export function ChatMessageView({
           </div>
         )}
 
+        {/* Interactive Clarification / Preference Question Card */}
+        {message.clarificationCard && (
+          <div
+            style={{
+              padding: 12,
+              borderRadius: 12,
+              background: message.clarificationCard.selectedLabel
+                ? 'rgba(16, 185, 129, 0.08)'
+                : 'var(--bg-elevated)',
+              border: message.clarificationCard.selectedLabel
+                ? '1px solid rgba(16, 185, 129, 0.35)'
+                : '1px solid var(--accent-soft-border)',
+              marginBottom: 10,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  color: message.clarificationCard.selectedLabel
+                    ? '#34d399'
+                    : 'var(--accent-primary)',
+                }}
+              >
+                <HelpCircle size={14} />
+                <span>{message.clarificationCard.question}</span>
+              </span>
+              {message.clarificationCard.selectedLabel && (
+                <span className="cx-badge free">Preferences Submitted</span>
+              )}
+            </div>
+
+            {message.clarificationCard.selectedLabel ? (
+              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                Selected option: <strong>{message.clarificationCard.selectedLabel}</strong>
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+                {message.clarificationCard.options.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="cx-secondary-btn"
+                    onClick={() => onSelectClarification?.(message.id, opt)}
+                    style={{
+                      flexDirection: 'column',
+                      alignItems: 'flex-start',
+                      textAlign: 'left',
+                      gap: 3,
+                      padding: '9px 10px',
+                      borderRadius: 10,
+                    }}
+                  >
+                    <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--text-primary)' }}>
+                      {opt.title}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--text-secondary)', fontWeight: 400 }}>
+                      {opt.subtitle}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Beginner Easy Mode Progress Bar & One-Tap Finish Card */}
         {message.easyProgress && (
           <EasyProgressCard
@@ -223,6 +310,8 @@ export function ChatMessageView({
             githubPush={message.githubPush}
             onPreviewApp={onOpenPreviewApp}
             onPushApk={onPushApk}
+            onExportZip={onExportZip}
+            onUndoCheckpoint={onUndoCheckpoint}
           />
         )}
 
@@ -333,6 +422,51 @@ export function ChatMessageView({
                 );
               })}
             </div>
+
+            {!isStreaming &&
+              message.agentSteps.some((s) => s.status === 'done' || s.status === 'passed') && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    paddingTop: 8,
+                    borderTop: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                  }}
+                >
+                  {onOpenPreviewApp && (
+                    <button
+                      type="button"
+                      className="cx-primary-btn"
+                      onClick={onOpenPreviewApp}
+                      style={{ flex: '1 1 130px', justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
+                    >
+                      <Eye size={13} /> Play / Preview App
+                    </button>
+                  )}
+                  {onExportZip && (
+                    <button
+                      type="button"
+                      className="cx-secondary-btn"
+                      onClick={onExportZip}
+                      style={{ flex: '1 1 130px', justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
+                    >
+                      <Download size={13} color="var(--accent-primary)" /> Download / Export
+                    </button>
+                  )}
+                  {onUndoCheckpoint && (
+                    <button
+                      type="button"
+                      className="cx-secondary-btn"
+                      onClick={onUndoCheckpoint}
+                      style={{ flex: '1 1 125px', justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
+                    >
+                      <RotateCcw size={13} color="#f59e0b" /> Checkpoint Undo
+                    </button>
+                  )}
+                </div>
+              )}
           </div>
         )}
 

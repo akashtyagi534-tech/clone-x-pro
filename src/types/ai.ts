@@ -41,7 +41,34 @@ export type ThemePreset =
   | 'pure-snow'
   | 'warm-cream'
   | 'rose-quartz-light'
+  | 'porcelain'
+  | 'lavender'
+  | 'mountain-mist'
+  | 'neon-city'
+  | 'aurora'
+  | 'nord'
+  | 'dracula'
+  | 'velvet'
+  | 'deep-ocean'
+  | 'ember'
   | 'custom';
+
+export type AppLanguage = 'en' | 'hi' | 'hinglish';
+
+export interface ClarificationOption {
+  id: string;
+  title: string;
+  subtitle: string;
+  expandedPromptDetail: string;
+}
+
+export interface ClarificationQuestionCard {
+  question: string;
+  originalPrompt: string;
+  options: ClarificationOption[];
+  selectedOptionId?: string;
+  selectedLabel?: string;
+}
 
 export interface CustomThemeConfig {
   canvas: string;
@@ -401,6 +428,7 @@ export interface ChatMessage {
   generatedImages?: GeneratedImageAsset[];
   imageStudioPromptHint?: string;
   selfUpgrade?: SelfUpgradeStatus;
+  clarificationCard?: ClarificationQuestionCard;
   createdAt: number;
   mode?: ComposerMode;
   providerId?: string;
@@ -544,6 +572,8 @@ export interface InstalledAppInfo {
 
 export interface AppSettings {
   uiMode?: UiExperienceMode;
+  appLanguage?: AppLanguage;
+  translateRepliesWithAi?: boolean;
   agentProfile?: AgentProfileMode;
   effortLevel?: EffortLevel;
   allowLocalhostFailover?: boolean;

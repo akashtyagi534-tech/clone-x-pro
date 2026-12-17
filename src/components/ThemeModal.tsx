@@ -3,9 +3,9 @@ import { Check, Image as ImageIcon, Palette, RotateCcw, Sparkles, Trash2, Upload
 import { fileToImageAttachment } from '../lib/mediaAnalyzer';
 import { setAppBackgroundFromImage } from '../lib/selfUpgrade';
 import {
+  ALL_THEME_GALLERY,
   DEFAULT_CUSTOM_THEME,
   THEME_CATEGORIES,
-  THEME_GALLERY,
   THEME_WALLPAPERS,
   applyThemeToDocument,
   clearSavedBgImage,
@@ -95,8 +95,8 @@ export function ThemeModal({
 
   const visibleThemes =
     categoryFilter === 'all'
-      ? THEME_GALLERY
-      : THEME_GALLERY.filter((t) => t.category === categoryFilter);
+      ? ALL_THEME_GALLERY
+      : ALL_THEME_GALLERY.filter((t) => t.category === categoryFilter);
 
   return (
     <div className="cx-center-backdrop" onClick={onClose}>
@@ -133,7 +133,7 @@ export function ThemeModal({
                 Theme Studio
               </div>
               <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                18 curated palettes + live custom theme builder
+                {ALL_THEME_GALLERY.length} curated light &amp; dark palettes + wallpapers + custom colors
               </div>
             </div>
           </div>
@@ -154,8 +154,8 @@ export function ThemeModal({
           {THEME_CATEGORIES.map((cat) => {
             const count =
               cat.id === 'all'
-                ? THEME_GALLERY.length
-                : THEME_GALLERY.filter((t) => t.category === cat.id).length;
+                ? ALL_THEME_GALLERY.length
+                : ALL_THEME_GALLERY.filter((t) => t.category === cat.id).length;
             return (
               <button
                 key={cat.id}
