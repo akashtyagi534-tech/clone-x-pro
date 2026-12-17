@@ -408,6 +408,33 @@ export function resolveThemeCssVars(
   return { id, isLight, canvas, vars };
 }
 
+export const SELF_BG_IMAGE_STORAGE_KEY = 'clonex_pro_bg_image_v1';
+
+export function loadSavedBgImage(): string {
+  try {
+    return localStorage.getItem(SELF_BG_IMAGE_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function saveBgImageSafely(dataUrl: string): { ok: boolean; error?: string } {
+  try {
+    localStorage.setItem(SELF_BG_IMAGE_STORAGE_KEY, dataUrl);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message || 'QuotaExceededError' };
+  }
+}
+
+export function clearSavedBgImage(): void {
+  try {
+    localStorage.removeItem(SELF_BG_IMAGE_STORAGE_KEY);
+  } catch {
+    // Ignore storage cleanup error
+  }
+}
+
 export function applyThemeToDocument(
   themeId?: string,
   customTheme?: CustomThemeConfig
@@ -420,6 +447,16 @@ export function applyThemeToDocument(
   for (const [prop, value] of Object.entries(resolved.vars)) {
     root.style.setProperty(prop, value);
   }
+
+  const savedBg = loadSavedBgImage();
+  if (savedBg && savedBg.startsWith('data:image/')) {
+    root.style.setProperty('--bg-image', `url("${savedBg}")`);
+    root.setAttribute('data-has-bg-image', 'true');
+  } else {
+    root.style.removeProperty('--bg-image');
+    root.setAttribute('data-has-bg-image', 'false');
+  }
+
   const metaThemeColor = document.querySelector('meta[name="theme-color"]');
   if (metaThemeColor) {
     metaThemeColor.setAttribute('content', resolved.canvas);

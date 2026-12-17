@@ -107,7 +107,11 @@ import {
 import {
   detectSelfUpgradeIntent,
   extractCustomThemeFromPrompt,
+  maskSecretTokens,
+  resetAppThemeAndBackground,
+  resolveSelfUpgradeTargetRepo,
   runChatSelfUpgradePipeline,
+  setAppBackgroundFromImage,
   validateThemeCssVars,
 } from './lib/selfUpgrade';
 import { deployProjectToRailway } from './lib/railwayClient';
@@ -524,7 +528,7 @@ export function App({ initialUiMode }: AppProps) {
     level: ActivityLogEntry['level'],
     message: string
   ) => {
-    setActivityLogs(appendActivityLog(source, level, message));
+    setActivityLogs(appendActivityLog(source, level, maskSecretTokens(message)));
   };
 
   const handleSwitchWorkspace = (nextId: string) => {
@@ -867,8 +871,11 @@ export function App({ initialUiMode }: AppProps) {
       return;
     }
 
+    const selfIntent = detectSelfUpgradeIntent(trimmedInput, attachedImgs.length > 0);
+
     const imageEditDetected = attachedImgs.length > 0 && isImageEditRequest(trimmedInput, true);
     if (
+      !selfIntent.isSelfUpgrade &&
       attachedImgs.length > 0 &&
       overrideMode !== 'clone-app' &&
       composerMode !== 'clone-app' &&
@@ -881,10 +888,6 @@ export function App({ initialUiMode }: AppProps) {
         'Image edit prompt detected — routing to Vision Analysis / Image Studio instead of 11-Agent Builder.'
       );
     }
-
-    const selfIntent = !hasAttachedMedia
-      ? detectSelfUpgradeIntent(trimmedInput)
-      : { isSelfUpgrade: false, kind: 'code' as const };
 
     if (
       !selfIntent.isSelfUpgrade &&
@@ -899,7 +902,7 @@ export function App({ initialUiMode }: AppProps) {
     }
 
     const imageStudioHint =
-      attachedImgs.length > 0
+      !selfIntent.isSelfUpgrade && attachedImgs.length > 0
         ? trimmedInput || 'Enhanced artistic illustration'
         : undefined;
 
@@ -932,7 +935,13 @@ export function App({ initialUiMode }: AppProps) {
     if (!trimmed || isSendingRef.current || streamingMsgId) return;
     if (!options?.replaceAssistantMsgId && cooldownSeconds > 0) return;
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const isLocalSelfThemeAction =
+      selfIntent.isSelfUpgrade &&
+      (selfIntent.kind === 'theme' ||
+        selfIntent.kind === 'set-bg' ||
+        selfIntent.kind === 'reset-theme');
+
+    if (!isLocalSelfThemeAction && typeof navigator !== 'undefined' && navigator.onLine === false) {
       enqueueOfflineJob('build-pipeline', trimmed.slice(0, 48), { prompt: trimmed, mode: modeToRun });
       setQueuedJobs(loadJobQueue());
       handleAppendLog('Queue', 'warn', `Offline detected — queued "${trimmed.slice(0, 40)}" for auto-resume.`);
@@ -1137,7 +1146,57 @@ export function App({ initialUiMode }: AppProps) {
 
     try {
       if (selfIntent.isSelfUpgrade) {
-        if (selfIntent.kind === 'theme') {
+        const targetRepoSlug = resolveSelfUpgradeTargetRepo(githubConfig).slug;
+        if (selfIntent.kind === 'set-bg' && attachedImgs.length > 0) {
+          const targetImg = attachedImgs[0];
+          const bgRes = await setAppBackgroundFromImage({
+            imageDataUrl: targetImg.dataUrl,
+            imageName: targetImg.name,
+            currentThemeId: settings.themePreset,
+            currentCustomTheme: settings.customTheme,
+          });
+          if (!bgRes.ok) {
+            throw new Error(bgRes.error || 'Could not save background image to device storage.');
+          }
+          handleAppendLog(
+            'AI',
+            'success',
+            `[Self-Upgrade] Applied attached image "${targetImg.name || 'wallpaper'}" as background (${bgRes.approxKb} KB, local, zero PAT/Vision).`
+          );
+          createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+            content: `Attached photo app background mein set ho gaya hai (${bgRes.approxKb} KB${bgRes.usedFallbackCompression ? ', storage-optimized' : ''}) with dark readability overlay — saved locally on your device without needing an API key or GitHub PAT.`,
+            selfUpgrade: {
+              kind: 'set-bg',
+              stage: 'bg-applied',
+              stageLabel: 'Applied attached photo as live background (--bg-image)',
+              repoSlug: targetRepoSlug,
+              appliedThemeSummary: `${bgRes.approxKb} KB JPEG + rgba(8, 10, 15, 0.72) overlay`,
+            },
+          });
+        } else if (selfIntent.kind === 'reset-theme') {
+          const resetRes = resetAppThemeAndBackground();
+          setSettings((prev) => ({
+            ...prev,
+            themePreset: resetRes.defaultPreset,
+            customTheme: resetRes.defaultCustomTheme,
+          }));
+          handleAppendLog(
+            'AI',
+            'success',
+            '[Self-Upgrade] Cleared saved wallpaper & custom theme and restored Obsidian Pro default locally.'
+          );
+          createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+            content:
+              'Saved background aur custom theme delete kar diya gaya hai! Default **Obsidian Pro** dark theme live restore ho gaya hai.',
+            selfUpgrade: {
+              kind: 'reset-theme',
+              stage: 'theme-reset',
+              stageLabel: 'Background & custom theme cleared — default Obsidian Pro restored',
+              repoSlug: targetRepoSlug,
+              appliedThemeSummary: 'Obsidian Pro (#0b0d12 / #38bdf8)',
+            },
+          });
+        } else if (selfIntent.kind === 'theme') {
           const extracted = extractCustomThemeFromPrompt(trimmedInput);
           const validated = validateThemeCssVars(extracted.cssVars);
           if (!validated.ok) {
@@ -1163,7 +1222,7 @@ export function App({ initialUiMode }: AppProps) {
               kind: 'theme',
               stage: 'theme-applied',
               stageLabel: `Applied "${extracted.label}" live & saved persistently`,
-              repoSlug: `${githubConfig.username || 'akashtyagi534-tech'}/clone-x-pro`,
+              repoSlug: targetRepoSlug,
               appliedThemeSummary: `${validated.normalized['--bg-canvas']} / ${validated.normalized['--accent-primary']}`,
             },
           });
@@ -1180,6 +1239,7 @@ export function App({ initialUiMode }: AppProps) {
             onUpdateConfig: handleUpdateConfig,
             onModelAutoSwitched: handleModelAutoSwitched,
             onSaveCheckpoint: (label, snapFiles) => handleSaveCheckpoint(label, snapFiles),
+            onLog: (level, msg) => handleAppendLog('GitHub', level, msg),
             onStatusUpdate: (selfUpgrade, contentMd) => {
               createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
                 selfUpgrade,
@@ -1345,7 +1405,7 @@ export function App({ initialUiMode }: AppProps) {
         });
       } else {
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-          error: sanitizeUserFacingError((err as Error).message),
+          error: sanitizeUserFacingError(maskSecretTokens((err as Error).message)),
         });
       }
     } finally {

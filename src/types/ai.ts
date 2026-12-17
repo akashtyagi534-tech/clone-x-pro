@@ -265,6 +265,9 @@ export type SelfUpgradeStage =
   | 'merging'
   | 'done'
   | 'theme-applied'
+  | 'bg-applied'
+  | 'theme-reset'
+  | 'needs-pat'
   | 'error';
 
 export interface SelfUpgradeFileDiff {
@@ -273,7 +276,7 @@ export interface SelfUpgradeFileDiff {
 }
 
 export interface SelfUpgradeStatus {
-  kind: 'theme' | 'code';
+  kind: 'theme' | 'set-bg' | 'reset-theme' | 'code';
   stage: SelfUpgradeStage;
   stageLabel: string;
   repoSlug: string;
@@ -286,6 +289,8 @@ export interface SelfUpgradeStatus {
   apkDownloadUrl?: string;
   mergeCommitSha?: string;
   appliedThemeSummary?: string;
+  healedAttempted?: boolean;
+  error?: string;
 }
 
 export interface ChatMessage {

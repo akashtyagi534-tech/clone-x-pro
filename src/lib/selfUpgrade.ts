@@ -3,7 +3,15 @@ import { sleepWithAbort } from './cooldown';
 import { computeLineDiff } from './devopsTools';
 import { fetchFailedActionsJobLogs } from './githubClient';
 import { appendActivityLog } from './jobQueue';
-import { THEME_GALLERY, resolveThemeCssVars } from './themes';
+import { compressDataUrlWithCanvas } from './mediaAnalyzer';
+import {
+  DEFAULT_CUSTOM_THEME,
+  THEME_GALLERY,
+  applyThemeToDocument,
+  clearSavedBgImage,
+  resolveThemeCssVars,
+  saveBgImageSafely,
+} from './themes';
 import type {
   AppSettings,
   CatalogProvider,
@@ -17,6 +25,17 @@ import type {
 
 export const SELF_UPGRADE_REPO_OWNER = 'akashtyagi534-tech';
 export const SELF_UPGRADE_REPO_NAME = 'clone-x-pro';
+export const NORMAL_USER_NO_PAT_MESSAGE =
+  'Code upgrade aur naya APK build karne ke liye Settings → GitHub Auto-Push mein apna khud ka GitHub PAT aur apna forked repo (`owner/repo`) jodein. Theme aur background aap bina PAT ke yahin badal ya delete kar sakte hain.';
+
+export function maskSecretTokens(text: string): string {
+  if (!text) return text;
+  return text
+    .replace(/\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{4,}/gi, 'ghp_****')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]{4,}/gi, 'ghp_****')
+    .replace(/\bBearer\s+[A-Za-z0-9_\-.=:+/]{8,}/gi, 'Bearer ghp_****')
+    .replace(/\b(AIza|sk-|gsk_|hf_)[A-Za-z0-9_-]{8,}/g, '$1****');
+}
 
 function encodeBase64Utf8(str: string): string {
   const bytes = new TextEncoder().encode(str);
@@ -56,12 +75,44 @@ async function selfGhRequest<T>(
   return { status: res.status, data, headers: res.headers };
 }
 
-export function detectSelfUpgradeIntent(rawText: string): {
+export function detectSelfUpgradeIntent(
+  rawText: string,
+  hasAttachedImages = false
+): {
   isSelfUpgrade: boolean;
-  kind: 'theme' | 'code';
+  kind: 'theme' | 'set-bg' | 'reset-theme' | 'code';
 } {
   const text = rawText.trim().toLowerCase();
   if (!text) return { isSelfUpgrade: false, kind: 'code' };
+
+  const separateAppIntent =
+    /\b(build|create|make|banao|generate)\s+(an?\s+)?(new\s+)?(app|game|website|component|page)\b/i.test(
+      text
+    );
+
+  // 1. Delete / reset background or custom theme (no PAT, no network needed)
+  const resetTarget = /\b(background|wallpaper|backdrop|custom\s+theme|theme|bg)\b/i;
+  const resetAction =
+    /\b(hata\s*do|hatao|hatado|hata\s*de|mitao|mita\s*do|remove|delete|clear|reset|restore|disable|wapas|default\s+karo)\b/i;
+  if (!separateAppIntent && resetTarget.test(text) && resetAction.test(text)) {
+    return { isSelfUpgrade: true, kind: 'reset-theme' };
+  }
+
+  // 2. Direct Image-to-Background / Wallpaper / App Theme when an image is attached
+  if (hasAttachedImages) {
+    const bgExplicit =
+      /\b(apn[ea]?\s+(theme|background|wallpaper|app)\s+mein\s+(dalo|daalo|lagao|laga\s*do|rakh|rakho|set)|background\s+mein\s+(lagao|laga\s*do|dalo|daalo|set)|set\s+(it\s+|this\s+)?as\s+(my\s+|app\s+|a\s+)?(background|wallpaper|theme)|wallpaper\s+(banao|bana\s*do|lagao|laga\s*do|set))\b/i;
+    const bgTarget = /\b(background|wallpaper|theme|backdrop|bg)\b/i;
+    const bgApplyVerb =
+      /\b(dalo|daalo|lagao|laga\s*do|set|use|apply|make|banao|bana\s*do|add|put|rakh|rakho|karo)\b/i;
+    const nonBgCodeWords =
+      /\.(ts|tsx|css|java|yml|yaml|json|dart)\b|\b(component|flutter|react|html|clone|button|code)\b/i;
+
+    if (bgExplicit.test(text) || (bgTarget.test(text) && bgApplyVerb.test(text) && !nonBgCodeWords.test(text))) {
+      return { isSelfUpgrade: true, kind: 'set-bg' };
+    }
+    return { isSelfUpgrade: false, kind: 'code' };
+  }
 
   const selfPhrases = [
     /apne\s+(andar|aap\s*ko|ui|code|theme|app)/,
@@ -300,6 +351,101 @@ export function extractCustomThemeFromPrompt(promptText: string): {
   return { label: picked.label, customTheme: picked.custom, cssVars: resolved.vars };
 }
 
+export async function setAppBackgroundFromImage(params: {
+  imageDataUrl: string;
+  imageName?: string;
+  currentThemeId?: string;
+  currentCustomTheme?: CustomThemeConfig;
+  compressFn?: (
+    rawDataUrl: string,
+    maxEdge: number,
+    quality: number
+  ) => Promise<{ dataUrl: string; base64: string; mimeType: string }>;
+  saveBgFn?: (dataUrl: string) => { ok: boolean; error?: string };
+  applyThemeFn?: (themeId?: string, customTheme?: CustomThemeConfig) => void;
+}): Promise<{
+  ok: boolean;
+  dataUrl: string;
+  approxKb: number;
+  usedFallbackCompression: boolean;
+  error?: string;
+}> {
+  const {
+    imageDataUrl,
+    currentThemeId,
+    currentCustomTheme,
+    compressFn = compressDataUrlWithCanvas,
+    saveBgFn = saveBgImageSafely,
+    applyThemeFn = applyThemeToDocument,
+  } = params;
+
+  const primaryPass = await compressFn(imageDataUrl, 1024, 0.72);
+  let finalDataUrl = primaryPass.dataUrl || imageDataUrl;
+  let usedFallbackCompression = false;
+
+  const firstSave = saveBgFn(finalDataUrl);
+  if (!firstSave.ok) {
+    // Quota fallback: re-compress smaller & lighter before storing in localStorage
+    const fallbackPass = await compressFn(imageDataUrl, 768, 0.58);
+    finalDataUrl = fallbackPass.dataUrl || finalDataUrl;
+    usedFallbackCompression = true;
+    const secondSave = saveBgFn(finalDataUrl);
+    if (!secondSave.ok) {
+      return {
+        ok: false,
+        dataUrl: '',
+        approxKb: 0,
+        usedFallbackCompression: true,
+        error: secondSave.error || 'Image is too large for device storage even after compression.',
+      };
+    }
+  }
+
+  applyThemeFn(currentThemeId, currentCustomTheme);
+  const approxKb = Math.max(1, Math.round((finalDataUrl.length * 3) / 4 / 1024));
+  return {
+    ok: true,
+    dataUrl: finalDataUrl,
+    approxKb,
+    usedFallbackCompression,
+  };
+}
+
+export function resetAppThemeAndBackground(
+  applyThemeFn: (themeId?: string, customTheme?: CustomThemeConfig) => void = applyThemeToDocument
+): {
+  defaultPreset: 'obsidian-pro';
+  defaultCustomTheme: CustomThemeConfig;
+} {
+  clearSavedBgImage();
+  applyThemeFn('obsidian-pro', DEFAULT_CUSTOM_THEME);
+  return {
+    defaultPreset: 'obsidian-pro',
+    defaultCustomTheme: { ...DEFAULT_CUSTOM_THEME },
+  };
+}
+
+export function resolveSelfUpgradeTargetRepo(githubConfig: GitHubConfig): {
+  owner: string;
+  repo: string;
+  slug: string;
+} {
+  const rawUser = githubConfig.username.trim();
+  const rawRepo = githubConfig.repo.trim();
+
+  if (rawRepo.includes('/')) {
+    const [o, r] = rawRepo.split('/').map((s) => s.trim());
+    if (o && r) {
+      return { owner: o, repo: r, slug: `${o}/${r}` };
+    }
+  }
+
+  const owner = rawUser || SELF_UPGRADE_REPO_OWNER;
+  const repo =
+    rawRepo && rawRepo !== 'clone-x-pro-generated' ? rawRepo : SELF_UPGRADE_REPO_NAME;
+  return { owner, repo, slug: `${owner}/${repo}` };
+}
+
 export interface SearchReplacePatchBlock {
   filePath: string;
   search: string;
@@ -465,6 +611,7 @@ export interface SelfUpgradeRunParams {
   onUpdateConfig: (providerId: string, updater: (prev: ProviderConfig) => ProviderConfig) => void;
   onModelAutoSwitched?: (providerId: string, modelId: string) => void;
   onSaveCheckpoint?: (label: string, filesSnapshot: Record<string, GeneratedFile>) => void;
+  onLog?: (level: 'info' | 'success' | 'warn' | 'error', msg: string) => void;
   onStatusUpdate: (status: SelfUpgradeStatus, contentMd?: string) => void;
 }
 
@@ -770,28 +917,60 @@ export async function runChatSelfUpgradePipeline(
     onUpdateConfig,
     onModelAutoSwitched,
     onSaveCheckpoint,
+    onLog,
     onStatusUpdate,
   } = params;
 
-  const owner =
-    githubConfig.repo.trim() === SELF_UPGRADE_REPO_NAME && githubConfig.username.trim()
-      ? githubConfig.username.trim()
-      : SELF_UPGRADE_REPO_OWNER;
-  const repo = SELF_UPGRADE_REPO_NAME;
-  const repoSlug = `${owner}/${repo}`;
+  const { owner, repo, slug: repoSlug } = resolveSelfUpgradeTargetRepo(githubConfig);
   const token = githubConfig.token.trim();
 
   const log = (level: 'info' | 'success' | 'warn' | 'error', msg: string) => {
-    appendActivityLog('GitHub', level, `[Self-Upgrade] ${msg}`);
+    const safeMsg = `[Self-Upgrade] ${maskSecretTokens(msg)}`;
+    if (onLog) {
+      onLog(level, safeMsg);
+    } else {
+      appendActivityLog('GitHub', level, safeMsg);
+    }
   };
 
-  // 1. Pre-flight check
-  onStatusUpdate({
+  const emitStatus = (status: SelfUpgradeStatus, contentMd?: string) => {
+    const maskedDiffs = status.diffs?.map((d) => ({
+      ...d,
+      lines: d.lines.map((ln) => ({ ...ln, text: maskSecretTokens(ln.text) })),
+    }));
+    onStatusUpdate(
+      {
+        ...status,
+        stageLabel: maskSecretTokens(status.stageLabel),
+        ...(status.error ? { error: maskSecretTokens(status.error) } : {}),
+        ...(maskedDiffs ? { diffs: maskedDiffs } : {}),
+      },
+      contentMd ? maskSecretTokens(contentMd) : undefined
+    );
+  };
+
+  let healedAttempted = false;
+
+  // 1. Pre-flight check & Owner vs Normal User safe separation
+  emitStatus({
     kind: 'code',
     stage: 'preflight',
-    stageLabel: 'Pre-flight: verifying GitHub PAT & fetching main file tree…',
+    stageLabel: 'Pre-flight: verifying GitHub PAT & repo permissions…',
     repoSlug,
   });
+
+  if (!token) {
+    log('warn', 'No GitHub PAT configured in Settings — returning user setup instructions.');
+    const noPatStatus: SelfUpgradeStatus = {
+      kind: 'code',
+      stage: 'needs-pat',
+      stageLabel: 'Personal GitHub PAT needed for code self-upgrade (themes/backgrounds stay free & local)',
+      repoSlug,
+    };
+    emitStatus(noPatStatus, NORMAL_USER_NO_PAT_MESSAGE);
+    return noPatStatus;
+  }
+
   log('info', `Pre-flight check on ${repoSlug}…`);
 
   const { treePaths, baseSha, baseTreeSha } = await verifySelfUpgradePreFlight({
@@ -802,10 +981,10 @@ export async function runChatSelfUpgradePipeline(
 
   // 2. Selective context fetch (only 1-3 relevant files)
   const targetPaths = selectRelevantRepoFiles(treePaths, userPrompt, 3);
-  onStatusUpdate({
+  emitStatus({
     kind: 'code',
     stage: 'tree',
-    stageLabel: `Fetching ${targetPaths.length} target file(s)…`,
+    stageLabel: `Reading ${targetPaths.length} target file(s) from ${repoSlug}…`,
     repoSlug,
     selectedFiles: targetPaths,
   });
@@ -834,14 +1013,15 @@ export async function runChatSelfUpgradePipeline(
   log('info', checkpointNote);
 
   // 3. Strict SEARCH / REPLACE surgical patch generation
-  onStatusUpdate({
+  emitStatus({
     kind: 'code',
     stage: 'patching',
-    stageLabel: 'Generating surgical SEARCH / REPLACE patch…',
+    stageLabel: 'Generating surgical SEARCH / REPLACE patch & Red/Green diff…',
     repoSlug,
     selectedFiles: targetPaths,
     checkpointNote,
   });
+  log('info', 'Generating surgical SEARCH / REPLACE patch via AI auto-failover…');
 
   const fileBundle = Object.entries(originalFiles)
     .map(([p, content]) => `=== FILE: ${p} ===\n${content.slice(0, 12_000)}`)
@@ -887,10 +1067,10 @@ export async function runChatSelfUpgradePipeline(
 
   // 4. Create isolated temp branch self-upgrade/<timestamp> from main
   const branchName = `self-upgrade/${Date.now()}`;
-  onStatusUpdate({
+  emitStatus({
     kind: 'code',
     stage: 'branch',
-    stageLabel: `Creating branch ${branchName} & committing surgical patch…`,
+    stageLabel: `Creating safe branch ${branchName} & committing surgical patch…`,
     repoSlug,
     branchName,
     selectedFiles: targetPaths,
@@ -943,10 +1123,10 @@ export async function runChatSelfUpgradePipeline(
     pollIntervalMs,
     maxPollCycles,
     onTick: (statusText, runUrl) => {
-      onStatusUpdate({
+      emitStatus({
         kind: 'code',
         stage: 'ci',
-        stageLabel: `Running CI build on ${branchName} (${statusText})…`,
+        stageLabel: `Running GitHub Actions APK build on ${branchName} (${statusText})…`,
         repoSlug,
         branchName,
         selectedFiles: targetPaths,
@@ -954,6 +1134,7 @@ export async function runChatSelfUpgradePipeline(
         diffs,
         ciStatus: statusText,
         ciRunUrl: runUrl,
+        healedAttempted,
       });
       log('info', `CI ${branchName}: ${statusText}`);
     },
@@ -961,8 +1142,9 @@ export async function runChatSelfUpgradePipeline(
 
   for (let healAttempt = 1; healAttempt <= 2 && ciResult.conclusion !== 'success'; healAttempt++) {
     if (!ciResult.runId) break;
+    healedAttempted = true;
     log('warn', `CI failed (${ciResult.conclusion}) — auto-heal attempt ${healAttempt}/2`);
-    onStatusUpdate({
+    emitStatus({
       kind: 'code',
       stage: 'healing',
       stageLabel: `CI failed — auto-healing build (${healAttempt}/2)…`,
@@ -973,6 +1155,7 @@ export async function runChatSelfUpgradePipeline(
       diffs,
       ciStatus: `healing (${healAttempt}/2)`,
       ciRunUrl: ciResult.htmlUrl,
+      healedAttempted: true,
     });
 
     const errLogs = await fetchFailedActionsJobLogs(
@@ -1045,10 +1228,10 @@ export async function runChatSelfUpgradePipeline(
       pollIntervalMs,
       maxPollCycles,
       onTick: (statusText, runUrl) => {
-        onStatusUpdate({
+        emitStatus({
           kind: 'code',
           stage: 'ci',
-          stageLabel: `Re-running CI after heal #${healAttempt} (${statusText})…`,
+          stageLabel: `Re-running CI after auto-heal #${healAttempt} (${statusText})…`,
           repoSlug,
           branchName,
           selectedFiles: targetPaths,
@@ -1056,6 +1239,7 @@ export async function runChatSelfUpgradePipeline(
           diffs,
           ciStatus: statusText,
           ciRunUrl: runUrl,
+          healedAttempted: true,
         });
       },
     });
@@ -1069,10 +1253,10 @@ export async function runChatSelfUpgradePipeline(
   }
 
   // 6. Merge verified branch into main
-  onStatusUpdate({
+  emitStatus({
     kind: 'code',
     stage: 'merging',
-    stageLabel: `CI passed! Merging ${branchName} → main…`,
+    stageLabel: `CI passed! Merging ${branchName} → main & fetching APK…`,
     repoSlug,
     branchName,
     selectedFiles: targetPaths,
@@ -1080,6 +1264,7 @@ export async function runChatSelfUpgradePipeline(
     diffs,
     ciStatus: 'success',
     ciRunUrl: ciResult.htmlUrl,
+    healedAttempted,
   });
   log('success', `Branch CI passed! Merging ${branchName} → main`);
 
@@ -1122,7 +1307,7 @@ export async function runChatSelfUpgradePipeline(
   const finalStatus: SelfUpgradeStatus = {
     kind: 'code',
     stage: 'done',
-    stageLabel: 'Self-upgrade merged & APK ready!',
+    stageLabel: 'Merged to main & APK Ready!',
     repoSlug,
     branchName,
     selectedFiles: targetPaths,
@@ -1132,8 +1317,9 @@ export async function runChatSelfUpgradePipeline(
     ciRunUrl: ciResult.htmlUrl,
     mergeCommitSha: mergeRes.data.sha,
     apkDownloadUrl: finalApkUrl,
+    healedAttempted,
   };
-  onStatusUpdate(
+  emitStatus(
     finalStatus,
     `Self-upgrade complete! Verified on branch \`${branchName}\` via GitHub Actions and merged cleanly to \`main\` (\`${mergeRes.data.sha.slice(0, 7)}\`).`
   );

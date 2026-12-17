@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Circle,
   Clock,
   Copy,
   Download,
@@ -336,137 +337,261 @@ export function ChatMessageView({
         )}
 
         {/* Chat-Driven Self-Upgrade Progress, Red/Green Diff & Release APK Card */}
-        {message.selfUpgrade && (
-          <div
-            style={{
-              padding: 11,
-              borderRadius: 11,
-              background:
-                message.selfUpgrade.stage === 'done' || message.selfUpgrade.stage === 'theme-applied'
+        {message.selfUpgrade && (() => {
+          const su = message.selfUpgrade;
+          const isSuccessStage =
+            su.stage === 'done' ||
+            su.stage === 'theme-applied' ||
+            su.stage === 'bg-applied' ||
+            su.stage === 'theme-reset';
+          const isWarnStage = su.stage === 'needs-pat';
+          const isErrStage = su.stage === 'error';
+          const showSevenStages = su.kind === 'code' && su.stage !== 'needs-pat';
+
+          const pipelineSteps: Array<{ key: string; label: string }> = [
+            { key: 'preflight', label: 'Pre-flight (PAT & repo check)' },
+            { key: 'tree', label: 'Reading target files' },
+            { key: 'patching', label: 'Generating surgical patch & diff' },
+            { key: 'branch', label: 'Creating safe branch & committing' },
+            { key: 'ci', label: 'Running GitHub Actions APK build' },
+            { key: 'healing', label: 'Auto-healing (if failed)' },
+            { key: 'merging', label: 'Merging to main & APK Ready' },
+          ];
+
+          const stageOrder: Record<string, number> = {
+            preflight: 0,
+            tree: 1,
+            patching: 2,
+            branch: 3,
+            ci: 4,
+            healing: 5,
+            merging: 6,
+            done: 7,
+          };
+          const currentIdx = stageOrder[su.stage] ?? 0;
+
+          const getStepState = (
+            idx: number
+          ): 'done' | 'active' | 'skipped' | 'error' | 'pending' => {
+            if (su.stage === 'done') {
+              if (idx === 5 && !su.healedAttempted) return 'skipped';
+              return 'done';
+            }
+            if (isErrStage) {
+              if (idx < currentIdx) return 'done';
+              if (idx === currentIdx) return 'error';
+              return 'pending';
+            }
+            if (idx === 5) {
+              if (su.stage === 'healing') return 'active';
+              if (su.stage === 'merging') return su.healedAttempted ? 'done' : 'skipped';
+              if (su.stage === 'ci' && su.healedAttempted) return 'done';
+              return 'pending';
+            }
+            if (idx === 4 && su.stage === 'ci' && su.healedAttempted) return 'active';
+            if (idx < currentIdx) return 'done';
+            if (idx === currentIdx) return 'active';
+            return 'pending';
+          };
+
+          const cardTitle =
+            su.kind === 'theme'
+              ? 'Live Theme Self-Upgrade'
+              : su.kind === 'set-bg'
+                ? 'Live Wallpaper & Background Applied'
+                : su.kind === 'reset-theme'
+                  ? 'Default Obsidian Theme Restored'
+                  : su.stage === 'needs-pat'
+                    ? 'GitHub PAT Required for Code Upgrades'
+                    : `Self-Upgrade Pipeline (${su.repoSlug})`;
+
+          return (
+            <div
+              style={{
+                padding: 11,
+                borderRadius: 11,
+                background: isSuccessStage
                   ? 'rgba(16, 185, 129, 0.08)'
-                  : 'var(--bg-elevated)',
-              border:
-                message.selfUpgrade.stage === 'done' || message.selfUpgrade.stage === 'theme-applied'
+                  : isWarnStage
+                    ? 'rgba(245, 158, 11, 0.08)'
+                    : isErrStage
+                      ? 'rgba(239, 68, 68, 0.08)'
+                      : 'var(--bg-elevated)',
+                border: isSuccessStage
                   ? '1px solid rgba(16, 185, 129, 0.4)'
-                  : '1px solid var(--border-strong)',
-              marginBottom: 10,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-              fontSize: 12,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <span style={{ fontWeight: 700, color: 'var(--accent-primary)' }}>
-                {message.selfUpgrade.kind === 'theme'
-                  ? 'Live Theme Self-Upgrade'
-                  : `Self-Upgrade Pipeline (${message.selfUpgrade.repoSlug})`}
-              </span>
-              <span className="cx-mono cx-badge connected">{message.selfUpgrade.stage}</span>
-            </div>
-
-            <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-              {message.selfUpgrade.stageLabel}
-            </div>
-
-            {message.selfUpgrade.checkpointNote && (
-              <div className="cx-mono" style={{ fontSize: 11, color: '#34d399' }}>
-                ✓ {message.selfUpgrade.checkpointNote}
+                  : isWarnStage
+                    ? '1px solid rgba(245, 158, 11, 0.4)'
+                    : isErrStage
+                      ? '1px solid rgba(239, 68, 68, 0.4)'
+                      : '1px solid var(--border-strong)',
+                marginBottom: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                fontSize: 12,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ fontWeight: 700, color: 'var(--accent-primary)' }}>{cardTitle}</span>
+                <span className="cx-mono cx-badge connected">{su.stage}</span>
               </div>
-            )}
 
-            {message.selfUpgrade.branchName && (
-              <div className="cx-mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
-                Branch: {message.selfUpgrade.branchName}
-                {message.selfUpgrade.ciStatus ? ` • CI: ${message.selfUpgrade.ciStatus}` : ''}
-                {message.selfUpgrade.mergeCommitSha
-                  ? ` • Merged: ${message.selfUpgrade.mergeCommitSha.slice(0, 8)}`
-                  : ''}
-              </div>
-            )}
+              <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{su.stageLabel}</div>
 
-            {message.selfUpgrade.diffs && message.selfUpgrade.diffs.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {message.selfUpgrade.diffs.map((d) => (
-                  <div
-                    key={d.path}
-                    style={{
-                      borderRadius: 8,
-                      overflow: 'hidden',
-                      border: '1px solid var(--border-subtle)',
-                      background: '#06090f',
-                    }}
-                  >
+              {su.appliedThemeSummary && (
+                <div className="cx-mono" style={{ fontSize: 11, color: '#34d399' }}>
+                  ✓ {su.appliedThemeSummary}
+                </div>
+              )}
+
+              {showSevenStages && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    background: 'rgba(8, 10, 15, 0.45)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  {pipelineSteps.map((st, idx) => {
+                    const state = getStepState(idx);
+                    return (
+                      <div
+                        key={st.key}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 7,
+                          fontSize: 11.5,
+                          color:
+                            state === 'done'
+                              ? '#34d399'
+                              : state === 'active'
+                                ? 'var(--accent-primary)'
+                                : state === 'error'
+                                  ? '#f87171'
+                                  : 'var(--text-muted)',
+                          fontWeight: state === 'active' ? 600 : 400,
+                        }}
+                      >
+                        {state === 'done' ? (
+                          <Check size={12} color="#10b981" />
+                        ) : state === 'active' ? (
+                          <RefreshCw size={12} className="cx-spin" color="var(--accent-primary)" />
+                        ) : state === 'error' ? (
+                          <AlertTriangle size={12} color="#ef4444" />
+                        ) : (
+                          <Circle size={10} />
+                        )}
+                        <span>
+                          {`${idx + 1}. ${st.label}${state === 'skipped' ? ' (skipped)' : ''}`}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {su.checkpointNote && (
+                <div className="cx-mono" style={{ fontSize: 11, color: '#34d399' }}>
+                  ✓ {su.checkpointNote}
+                </div>
+              )}
+
+              {su.branchName && (
+                <div className="cx-mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  Branch: {su.branchName}
+                  {su.ciStatus ? ` • CI: ${su.ciStatus}` : ''}
+                  {su.mergeCommitSha ? ` • Merged: ${su.mergeCommitSha.slice(0, 8)}` : ''}
+                </div>
+              )}
+
+              {su.diffs && su.diffs.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {su.diffs.map((d) => (
                     <div
-                      className="cx-mono"
+                      key={d.path}
                       style={{
-                        padding: '4px 8px',
-                        fontSize: 11,
-                        background: 'var(--code-header-bg)',
-                        color: 'var(--accent-primary)',
-                        borderBottom: '1px solid var(--border-subtle)',
+                        borderRadius: 8,
+                        overflow: 'hidden',
+                        border: '1px solid var(--border-subtle)',
+                        background: '#06090f',
                       }}
                     >
-                      {d.path}
+                      <div
+                        className="cx-mono"
+                        style={{
+                          padding: '4px 8px',
+                          fontSize: 11,
+                          background: 'var(--code-header-bg)',
+                          color: 'var(--accent-primary)',
+                          borderBottom: '1px solid var(--border-subtle)',
+                        }}
+                      >
+                        {d.path}
+                      </div>
+                      <div className="cx-mono" style={{ maxHeight: 160, overflowY: 'auto', fontSize: 10.5 }}>
+                        {d.lines.map((ln, idx) => (
+                          <div
+                            key={idx}
+                            style={{
+                              padding: '1px 8px',
+                              whiteSpace: 'pre',
+                              overflowX: 'auto',
+                              background:
+                                ln.type === 'add'
+                                  ? 'rgba(16, 185, 129, 0.16)'
+                                  : ln.type === 'remove'
+                                    ? 'rgba(239, 68, 68, 0.16)'
+                                    : 'transparent',
+                              color:
+                                ln.type === 'add'
+                                  ? '#6ee7b7'
+                                  : ln.type === 'remove'
+                                    ? '#fca5a5'
+                                    : '#94a3b8',
+                            }}
+                          >
+                            {ln.type === 'add' ? '+ ' : ln.type === 'remove' ? '- ' : '  '}
+                            {ln.text}
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                    <div className="cx-mono" style={{ maxHeight: 160, overflowY: 'auto', fontSize: 10.5 }}>
-                      {d.lines.map((ln, idx) => (
-                        <div
-                          key={idx}
-                          style={{
-                            padding: '1px 8px',
-                            whiteSpace: 'pre',
-                            overflowX: 'auto',
-                            background:
-                              ln.type === 'add'
-                                ? 'rgba(16, 185, 129, 0.16)'
-                                : ln.type === 'remove'
-                                  ? 'rgba(239, 68, 68, 0.16)'
-                                  : 'transparent',
-                            color:
-                              ln.type === 'add'
-                                ? '#6ee7b7'
-                                : ln.type === 'remove'
-                                  ? '#fca5a5'
-                                  : '#94a3b8',
-                          }}
-                        >
-                          {ln.type === 'add' ? '+ ' : ln.type === 'remove' ? '- ' : '  '}
-                          {ln.text}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+                  ))}
+                </div>
+              )}
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {message.selfUpgrade.ciRunUrl && (
-                <a
-                  href={message.selfUpgrade.ciRunUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="cx-badge connected"
-                  style={{ textDecoration: 'none' }}
-                >
-                  Actions Run <ExternalLink size={11} />
-                </a>
-              )}
-              {message.selfUpgrade.apkDownloadUrl && (
-                <a
-                  href={message.selfUpgrade.apkDownloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="cx-primary-btn"
-                  style={{ textDecoration: 'none', padding: '6px 12px', fontSize: 12 }}
-                >
-                  <Download size={13} /> Download Self-Upgraded APK
-                </a>
-              )}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                {su.ciRunUrl && (
+                  <a
+                    href={su.ciRunUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="cx-badge connected"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    Actions Run <ExternalLink size={11} />
+                  </a>
+                )}
+                {su.apkDownloadUrl && (
+                  <a
+                    href={su.apkDownloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="cx-primary-btn"
+                    style={{ textDecoration: 'none', padding: '6px 12px', fontSize: 12 }}
+                  >
+                    <Download size={13} /> Download Self-Upgraded APK
+                  </a>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* GitHub Push & Auto-Built APK Card */}
         {!message.easyProgress && message.githubPush && (

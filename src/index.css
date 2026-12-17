@@ -90,10 +90,17 @@ select {
   flex-direction: column;
   height: 100dvh;
   width: 100%;
-  background: var(--bg-canvas);
+  background-color: var(--bg-canvas);
   color: var(--text-primary);
   padding-top: var(--safe-top);
   transition: background-color 0.2s ease, color 0.16s ease;
+}
+
+html[data-has-bg-image="true"] .cx-app {
+  background-image: linear-gradient(rgba(8, 10, 15, 0.72), rgba(8, 10, 15, 0.72)), var(--bg-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 .cx-header {

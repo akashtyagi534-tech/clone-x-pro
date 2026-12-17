@@ -6,14 +6,21 @@ import { renderToString } from 'react-dom/server';
 import { ChatMessageView } from '../src/components/ChatMessageView';
 import { clearAllRouteCooldowns } from '../src/lib/aiClient';
 import {
+  NORMAL_USER_NO_PAT_MESSAGE,
   applySurgicalSearchReplacePatches,
   detectSelfUpgradeIntent,
   extractCustomThemeFromPrompt,
+  maskSecretTokens,
   parseSearchReplaceBlocks,
+  resetAppThemeAndBackground,
+  resolveSelfUpgradeTargetRepo,
   runChatSelfUpgradePipeline,
   selectRelevantRepoFiles,
+  setAppBackgroundFromImage,
   validateThemeCssVars,
+  verifySelfUpgradePreFlight,
 } from '../src/lib/selfUpgrade';
+import { SELF_BG_IMAGE_STORAGE_KEY } from '../src/lib/themes';
 import { DEFAULT_PROVIDER_CONFIGS, DEFAULT_SETTINGS } from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig, SelfUpgradeStatus } from '../src/types/ai';
 
@@ -27,7 +34,7 @@ function toBase64Utf8(text: string): string {
 }
 
 describe('Chat-Driven Self-Upgrade Engine', () => {
-  it('detects Hinglish & English self-upgrade intents accurately for both theme and code', () => {
+  it('detects Hinglish & English self-upgrade intents accurately for theme, set-bg, reset-theme, and code', () => {
     expect(detectSelfUpgradeIntent('apne andar dark crimson theme add karo')).toEqual({
       isSelfUpgrade: true,
       kind: 'theme',
@@ -48,6 +55,40 @@ describe('Chat-Driven Self-Upgrade Engine', () => {
       isSelfUpgrade: true,
       kind: 'code',
     });
+
+    // Direct Image-to-Background intents (require attached image)
+    expect(detectSelfUpgradeIntent('apne theme mein dalo', true)).toEqual({
+      isSelfUpgrade: true,
+      kind: 'set-bg',
+    });
+    expect(detectSelfUpgradeIntent('background mein lagao', true)).toEqual({
+      isSelfUpgrade: true,
+      kind: 'set-bg',
+    });
+    expect(detectSelfUpgradeIntent('set as background', true)).toEqual({
+      isSelfUpgrade: true,
+      kind: 'set-bg',
+    });
+    expect(detectSelfUpgradeIntent('wallpaper banao', true)).toEqual({
+      isSelfUpgrade: true,
+      kind: 'set-bg',
+    });
+    expect(detectSelfUpgradeIntent('isko ache se bano', true).isSelfUpgrade).toBe(false);
+
+    // Background / custom theme delete & reset intents (work cleanly without PAT)
+    for (const phrase of [
+      'background hata do',
+      'theme delete karo',
+      'reset theme',
+      'wallpaper hata do',
+      'remove wallpaper',
+    ]) {
+      expect(detectSelfUpgradeIntent(phrase)).toEqual({
+        isSelfUpgrade: true,
+        kind: 'reset-theme',
+      });
+    }
+
     expect(detectSelfUpgradeIntent('Mujhe ek dukan ka bill app chahiye').isSelfUpgrade).toBe(false);
     expect(detectSelfUpgradeIntent('GitHub account kaise banaye?').isSelfUpgrade).toBe(false);
   });
@@ -147,16 +188,115 @@ FILE: src/App.tsx
     ).toThrow(/anti-wipe guardrail/i);
   }, 15_000);
 
-  it('rejects missing PAT or missing repo/workflow PAT scopes during pre-flight', async () => {
+  it('applies attached image as background without PAT/Vision (with quota fallback) and resets cleanly', async () => {
+    const store = new Map<string, string>();
+    const styles = new Map<string, string>();
+    const attrs = new Map<string, string>();
+    let fetchCount = 0;
+
+    const origStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    const origDocument = (globalThis as { document?: Document }).document;
+    const origFetch = globalThis.fetch;
+
+    let failLargeWriteOnce = false;
+    (globalThis as { localStorage: unknown }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        if (failLargeWriteOnce && v.length > 40) {
+          failLargeWriteOnce = false;
+          throw new Error('QuotaExceededError');
+        }
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+      key: (i: number) => [...store.keys()][i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+    (globalThis as { document: unknown }).document = {
+      querySelector: () => null,
+      documentElement: {
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        style: {
+          setProperty: (k: string, v: string) => styles.set(k, v),
+          removeProperty: (k: string) => styles.delete(k),
+        },
+      },
+    };
+    globalThis.fetch = (async () => {
+      fetchCount += 1;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const seenCompressionArgs: Array<{ maxEdge: number; quality: number }> = [];
+      const mockCompress = async (_raw: string, maxEdge: number, quality: number) => {
+        seenCompressionArgs.push({ maxEdge, quality });
+        const compact = maxEdge <= 768 ? 'data:image/jpeg;base64,SMALL' : `data:image/jpeg;base64,${'A'.repeat(64)}`;
+        return { dataUrl: compact, base64: 'mock', mimeType: 'image/jpeg' };
+      };
+
+      // 1. Primary compression pass (1024px @ 0.72)
+      const pass1 = await setAppBackgroundFromImage({
+        imageDataUrl: 'data:image/png;base64,ORIGINAL',
+        compressFn: mockCompress,
+      });
+      expect(pass1.ok).toBe(true);
+      expect(pass1.usedFallbackCompression).toBe(false);
+      expect(seenCompressionArgs[0]).toEqual({ maxEdge: 1024, quality: 0.72 });
+      expect(store.get(SELF_BG_IMAGE_STORAGE_KEY)).toContain('data:image/jpeg');
+      expect(attrs.get('data-has-bg-image')).toBe('true');
+      expect(styles.get('--bg-image')).toContain('url(');
+
+      // 2. Simulated localStorage quota failure triggers automatic 768px @ 0.58 compression fallback
+      failLargeWriteOnce = true;
+      const pass2 = await setAppBackgroundFromImage({
+        imageDataUrl: 'data:image/png;base64,HUGE',
+        compressFn: mockCompress,
+      });
+      expect(pass2.ok).toBe(true);
+      expect(pass2.usedFallbackCompression).toBe(true);
+      expect(seenCompressionArgs[seenCompressionArgs.length - 1]).toEqual({ maxEdge: 768, quality: 0.58 });
+      expect(store.get(SELF_BG_IMAGE_STORAGE_KEY)).toBe('data:image/jpeg;base64,SMALL');
+
+      // 3. Delete / Reset removes saved wallpaper & restores Obsidian Pro default
+      const resetRes = resetAppThemeAndBackground();
+      expect(resetRes.defaultPreset).toBe('obsidian-pro');
+      expect(store.has(SELF_BG_IMAGE_STORAGE_KEY)).toBe(false);
+      expect(attrs.get('data-has-bg-image')).toBe('false');
+      expect(styles.has('--bg-image')).toBe(false);
+
+      // Entire flow ran completely offline with zero Vision / GitHub API calls
+      expect(fetchCount).toBe(0);
+    } finally {
+      (globalThis as { localStorage?: Storage }).localStorage = origStorage;
+      (globalThis as { document?: Document }).document = origDocument;
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('separates normal users (no PAT) cleanly from owner/fork pre-flight and masks secret tokens', async () => {
     const providersById: Record<string, CatalogProvider> = {
       google: catalogData.providers.find((p) => p.id === 'google')!,
     };
 
-    // 1. Missing token
-    await expect(
-      runChatSelfUpgradePipeline({
+    // 1. Normal user without PAT gets safe Hinglish setup guidance without touching GitHub
+    const originalFetch = globalThis.fetch;
+    let networkCalls = 0;
+    globalThis.fetch = (async () => {
+      networkCalls += 1;
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+
+    let lastContentMd = '';
+    try {
+      const status = await runChatSelfUpgradePipeline({
         userPrompt: 'khud ko update karo',
-        githubConfig: { username: 'akashtyagi534-tech', repo: 'clone-x-pro', branch: 'main', token: '' },
+        githubConfig: { username: '', repo: 'clone-x-pro-generated', branch: 'main', token: '' },
         providersById,
         configs: DEFAULT_PROVIDER_CONFIGS,
         settings: { ...DEFAULT_SETTINGS, useFreeBuiltInMode: false },
@@ -164,12 +304,47 @@ FILE: src/App.tsx
         primaryModelId: 'gemini-2.5-flash',
         signal: new AbortController().signal,
         onUpdateConfig: () => {},
-        onStatusUpdate: () => {},
+        onStatusUpdate: (_st, md) => {
+          if (md) lastContentMd = md;
+        },
+      });
+      expect(status.stage).toBe('needs-pat');
+      expect(lastContentMd).toBe(NORMAL_USER_NO_PAT_MESSAGE);
+      expect(networkCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 2. Owner vs Fork repo target resolution + token masking in logs
+    expect(
+      resolveSelfUpgradeTargetRepo({
+        username: '',
+        repo: 'clone-x-pro-generated',
+        branch: 'main',
+        token: '',
+      }).slug
+    ).toBe('akashtyagi534-tech/clone-x-pro');
+    expect(
+      resolveSelfUpgradeTargetRepo({
+        username: 'forkuser',
+        repo: 'clone-x-pro',
+        branch: 'main',
+        token: 'ghp_1234',
+      }).slug
+    ).toBe('forkuser/clone-x-pro');
+    expect(maskSecretTokens('Auth failed Bearer ghp_TopSecretToken999 and github_pat_abc12345')).toBe(
+      'Auth failed Bearer ghp_**** and ghp_****'
+    );
+
+    // 3. Direct pre-flight still strictly rejects missing PAT or missing workflow scope
+    await expect(
+      verifySelfUpgradePreFlight({
+        owner: 'akashtyagi534-tech',
+        repo: 'clone-x-pro',
+        token: '',
       })
     ).rejects.toThrow(/GitHub PAT missing/i);
 
-    // 2. Token missing workflow scope
-    const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
       new Response(JSON.stringify({ login: 'akashtyagi534-tech' }), {
         status: 200,
@@ -181,22 +356,10 @@ FILE: src/App.tsx
 
     try {
       await expect(
-        runChatSelfUpgradePipeline({
-          userPrompt: 'khud ko update karo',
-          githubConfig: {
-            username: 'akashtyagi534-tech',
-            repo: 'clone-x-pro',
-            branch: 'main',
-            token: 'ghp_only_repo',
-          },
-          providersById,
-          configs: DEFAULT_PROVIDER_CONFIGS,
-          settings: { ...DEFAULT_SETTINGS, useFreeBuiltInMode: false },
-          primaryProviderId: 'google',
-          primaryModelId: 'gemini-2.5-flash',
-          signal: new AbortController().signal,
-          onUpdateConfig: () => {},
-          onStatusUpdate: () => {},
+        verifySelfUpgradePreFlight({
+          owner: 'akashtyagi534-tech',
+          repo: 'clone-x-pro',
+          token: 'ghp_only_repo',
         })
       ).rejects.toThrow(/missing required scopes \(workflow\)/i);
     } finally {
@@ -398,6 +561,9 @@ FILE: src/App.tsx
       );
       expect(selected).toContain('src/App.tsx');
 
+      const seenLogs: string[] = [];
+      const seenStatuses: SelfUpgradeStatus[] = [];
+
       const finalStatus = await runChatSelfUpgradePipeline({
         userPrompt: 'khud ke andar banner text update karo',
         githubConfig: {
@@ -416,8 +582,10 @@ FILE: src/App.tsx
         maxPollCycles: 3,
         onUpdateConfig: () => {},
         onSaveCheckpoint: (lbl) => savedCheckpoints.push(lbl),
+        onLog: (_level, msg) => seenLogs.push(msg),
         onStatusUpdate: (st) => {
           seenStages.push(st.stage);
+          seenStatuses.push(st);
         },
       });
 
@@ -430,8 +598,31 @@ FILE: src/App.tsx
       expect(finalStatus.mergeCommitSha).toBe('sha_merged_main_99');
       expect(finalStatus.apkDownloadUrl).toContain('CloneXPro-v6.7.0.apk');
       expect(seenStages).toContain('healing');
+      expect(seenLogs.length).toBeGreaterThan(0);
+      expect(seenLogs.join('\n')).not.toContain('ghp_valid_repo_workflow');
 
-      // Render inline chat bubble diff & download link cleanly
+      // Render live active 'ci' stage checklist (with active spinner) + completed 'done' card
+      const ciStatus = seenStatuses.find((s) => s.stage === 'ci')!;
+      const activeHtml = renderToString(
+        createElement(ChatMessageView, {
+          message: {
+            id: 'su_msg_active',
+            role: 'assistant',
+            content: '',
+            selfUpgrade: ciStatus,
+            createdAt: 1,
+          },
+        })
+      );
+      expect(activeHtml).toContain('cx-spin');
+      expect(activeHtml).toContain('1. Pre-flight (PAT &amp; repo check)');
+      expect(activeHtml).toContain('2. Reading target files');
+      expect(activeHtml).toContain('3. Generating surgical patch &amp; diff');
+      expect(activeHtml).toContain('4. Creating safe branch &amp; committing');
+      expect(activeHtml).toContain('5. Running GitHub Actions APK build');
+      expect(activeHtml).toContain('6. Auto-healing (if failed)');
+      expect(activeHtml).toContain('7. Merging to main &amp; APK Ready');
+
       const html = renderToString(
         createElement(ChatMessageView, {
           message: {
@@ -447,6 +638,7 @@ FILE: src/App.tsx
       expect(html).toContain('Checkpoint saved');
       expect(html).toContain('Download Self-Upgraded APK');
       expect(html).toContain('Clone X Pro Upgraded');
+      expect(html).not.toContain('ghp_valid_repo_workflow');
     } finally {
       globalThis.fetch = originalFetch;
       clearAllRouteCooldowns();
