@@ -1,13 +1,19 @@
 import { useState } from 'react';
 import {
+  CopyPlus,
+  Cpu,
   Download,
+  FileCode2,
+  LayoutGrid,
   MessageSquarePlus,
+  Palette,
   Search,
+  Settings,
   Trash2,
   X,
   Zap,
 } from 'lucide-react';
-import type { ChatThread } from '../types/ai';
+import type { ChatThread, ThemePreset } from '../types/ai';
 
 interface HistoryDrawerProps {
   open: boolean;
@@ -15,11 +21,19 @@ interface HistoryDrawerProps {
   activeThreadId: string | null;
   connectedCount: number;
   totalProviders: number;
+  themePreset: ThemePreset;
+  liveFilesCount: number;
   onClose: () => void;
   onNewChat: () => void;
   onSelectThread: (id: string) => void;
   onDeleteThread: (id: string) => void;
   onOpenConnect: () => void;
+  onOpenSettings: () => void;
+  onCycleTheme: () => void;
+  onOpenLiveFiles: () => void;
+  onStartAgentBuild: () => void;
+  onStartCloneApp: () => void;
+  onOpenAccounts: () => void;
 }
 
 export function HistoryDrawer({
@@ -28,13 +42,22 @@ export function HistoryDrawer({
   activeThreadId,
   connectedCount,
   totalProviders,
+  themePreset,
+  liveFilesCount,
   onClose,
   onNewChat,
   onSelectThread,
   onDeleteThread,
   onOpenConnect,
+  onOpenSettings,
+  onCycleTheme,
+  onOpenLiveFiles,
+  onStartAgentBuild,
+  onStartCloneApp,
+  onOpenAccounts,
 }: HistoryDrawerProps) {
   const [search, setSearch] = useState('');
+  const [gridOpen, setGridOpen] = useState(false);
 
   if (!open) return null;
 
@@ -55,6 +78,13 @@ export function HistoryDrawer({
     URL.revokeObjectURL(url);
   };
 
+  const themeLabel =
+    themePreset === 'midnight-purple'
+      ? 'Midnight Purple'
+      : themePreset === 'neon-cyan'
+        ? 'Neon Cyan'
+        : 'Obsidian Dark';
+
   return (
     <div className="cx-drawer-backdrop" onClick={onClose}>
       <aside className="cx-drawer" onClick={(e) => e.stopPropagation()}>
@@ -68,8 +98,8 @@ export function HistoryDrawer({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontWeight: 700, fontSize: 15 }}>Clone X Pro</span>
-            <span className="cx-badge connected">v1.0</span>
+            <span style={{ fontWeight: 700, fontSize: 15 }}>Sessions</span>
+            <span className="cx-badge connected cx-mono">v1.3</span>
           </div>
           <button type="button" className="cx-icon-btn" onClick={onClose} aria-label="Close drawer">
             <X size={16} />
@@ -86,7 +116,7 @@ export function HistoryDrawer({
             }}
             style={{ width: '100%' }}
           >
-            <MessageSquarePlus size={16} /> New Chat
+            <MessageSquarePlus size={16} /> New Session
           </button>
 
           <div style={{ position: 'relative' }}>
@@ -102,7 +132,7 @@ export function HistoryDrawer({
             />
             <input
               className="cx-input"
-              placeholder="Search local history..."
+              placeholder="Search local sessions..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               style={{ paddingLeft: 32 }}
@@ -120,7 +150,7 @@ export function HistoryDrawer({
                 fontSize: 12.5,
               }}
             >
-              No saved chats yet. Your conversations stay stored locally on device.
+              No saved sessions yet. Conversations are persisted locally on device.
             </div>
           ) : (
             filtered.map((thread) => {
@@ -178,7 +208,7 @@ export function HistoryDrawer({
                     type="button"
                     className="cx-icon-btn"
                     style={{ width: 28, height: 28, color: '#f87171' }}
-                    title="Delete chat"
+                    title="Delete session"
                     onClick={(e) => {
                       e.stopPropagation();
                       onDeleteThread(thread.id);
@@ -192,31 +222,131 @@ export function HistoryDrawer({
           )}
         </div>
 
+        {/* Grid Launcher Popover inside Drawer */}
+        {gridOpen && (
+          <div
+            style={{
+              margin: '0 10px 8px',
+              padding: 10,
+              borderRadius: 12,
+              background: '#0d1017',
+              border: '1px solid var(--border-strong)',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 6,
+            }}
+          >
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              style={{ fontSize: 11.5, padding: '7px 8px' }}
+              onClick={() => {
+                setGridOpen(false);
+                onClose();
+                onStartAgentBuild();
+              }}
+            >
+              <Cpu size={13} color="#38bdf8" /> 11-Agent
+            </button>
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              style={{ fontSize: 11.5, padding: '7px 8px' }}
+              onClick={() => {
+                setGridOpen(false);
+                onClose();
+                onStartCloneApp();
+              }}
+            >
+              <CopyPlus size={13} color="#a78bfa" /> Clone App
+            </button>
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              style={{ fontSize: 11.5, padding: '7px 8px' }}
+              onClick={() => {
+                setGridOpen(false);
+                onClose();
+                onOpenLiveFiles();
+              }}
+            >
+              <FileCode2 size={13} color="#34d399" /> Files ({liveFilesCount})
+            </button>
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              style={{ fontSize: 11.5, padding: '7px 8px' }}
+              onClick={() => {
+                setGridOpen(false);
+                onClose();
+                onOpenConnect();
+              }}
+            >
+              <Zap size={13} color="#fbbf24" /> {totalProviders} AI
+            </button>
+          </div>
+        )}
+
+        {/* Bottom Quick-Dock Bar (Gear · Palette · Grid · Avatars + Accounts) */}
         <div
           style={{
-            padding: '12px',
+            padding: '10px',
             borderTop: '1px solid var(--border-subtle)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 8,
+            gap: 6,
           }}
         >
-          <button
-            type="button"
-            className="cx-secondary-btn"
-            style={{ width: '100%', justifyContent: 'space-between' }}
-            onClick={() => {
-              onClose();
-              onOpenConnect();
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <Zap size={14} color="#34d399" /> Providers
-            </span>
-            <span className="cx-badge connected">
-              {connectedCount} / {totalProviders}
-            </span>
-          </button>
+          <div style={{ fontSize: 10.5, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between', padding: '0 4px' }}>
+            <span>Theme: {themeLabel}</span>
+            <span>{connectedCount} ready</span>
+          </div>
+
+          <div className="cx-dock-bar">
+            <button
+              type="button"
+              className="cx-dock-icon"
+              title="Settings & GitHub PAT"
+              onClick={() => {
+                onClose();
+                onOpenSettings();
+              }}
+            >
+              <Settings size={16} />
+            </button>
+            <button
+              type="button"
+              className="cx-dock-icon"
+              title={`Cycle Theme (${themeLabel})`}
+              onClick={onCycleTheme}
+            >
+              <Palette size={16} color="var(--accent-cyan)" />
+            </button>
+            <button
+              type="button"
+              className={`cx-dock-icon ${gridOpen ? 'active' : ''}`}
+              title="11-Agent Pipeline, Clone App & Live Files"
+              onClick={() => setGridOpen((g) => !g)}
+            >
+              <LayoutGrid size={16} />
+            </button>
+
+            <button
+              type="button"
+              className="cx-accounts-pill"
+              onClick={() => {
+                onClose();
+                onOpenAccounts();
+              }}
+            >
+              <span className="cx-avatar-stack">
+                <span className="cx-mini-avatar" style={{ background: '#10b981' }}>P</span>
+                <span className="cx-mini-avatar" style={{ background: '#38bdf8' }}>G</span>
+                <span className="cx-mini-avatar" style={{ background: '#818cf8' }}>O</span>
+              </span>
+              <span>Accounts</span>
+            </button>
+          </div>
         </div>
       </aside>
     </div>

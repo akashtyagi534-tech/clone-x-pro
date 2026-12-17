@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -37,6 +37,7 @@ import type {
 
 interface ProviderDrawerProps {
   open: boolean;
+  initialProviderId?: string | null;
   providers: CatalogProvider[];
   configs: Record<string, ProviderConfig>;
   activeProviderId: string;
@@ -116,6 +117,7 @@ function providerColor(id: string): string {
 
 export function ProviderDrawer({
   open,
+  initialProviderId,
   providers,
   configs,
   activeProviderId,
@@ -135,6 +137,16 @@ export function ProviderDrawer({
   const [visibleLimit, setVisibleLimit] = useState(80);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showCustomForm, setShowCustomForm] = useState(false);
+
+  useEffect(() => {
+    if (open && initialProviderId) {
+      setSelectedId(initialProviderId);
+      setShowCustomForm(false);
+    } else if (!open) {
+      setSelectedId(null);
+      setShowCustomForm(false);
+    }
+  }, [open, initialProviderId]);
   const [syncing, setSyncing] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
 

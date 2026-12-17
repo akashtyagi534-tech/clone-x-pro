@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APK_NAME: CloneXPro-v1.2.0.apk
+  APK_NAME: CloneXPro-v1.3.0.apk
 
 jobs:
   build-apk:
@@ -120,10 +120,10 @@ jobs:
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CloneXPro-v1.2.0-apk
+          name: CloneXPro-v1.3.0-apk
           path: |
-            artifacts/CloneXPro-v1.2.0.apk
-            artifacts/CloneXPro-v1.2.0.apk.sha256
+            artifacts/CloneXPro-v1.3.0.apk
+            artifacts/CloneXPro-v1.3.0.apk.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -131,26 +131,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.2.0"
+          TAG="v1.3.0"
           NOTES=$(cat <<'EOF'
-          ## Clone X Pro IDE (`com.clonex.pro`) — v1.2.0
+          ## Clone X Pro IDE (`com.clonex.pro`) — v1.3.0
 
-          Upgrades Clone X Pro with an end-to-end **Autonomous 11-Agent Flutter/Capacitor/HTML5 Pipeline**, Execution Stats Footer (`↓ in · ↑ out · % ctx · elapsed time`), Pro Status Chips (`Turbo`, `Thinking · High`, `Context %`, `Stack: Flutter`), and native Android + Web Voice Controls (**Mic Dictation + TTS Listen**).
+          Adds **Multi-Account & Engine Manager (`Accounts`)**, **Bottom Quick-Dock Bar** (Settings, Theme Switcher, Grid Launcher, Overlapping Avatars + Accounts), and **Clean-Room APK / App Analyzer & Clone Builder (`Clone App`)**.
 
           ### Highlights
-          - **End-to-End 11-Agent Build:** Runs all 11 agents automatically with zero manual confirmation popups, auto-pushes to GitHub when PAT is configured, and polls GitHub Actions for the built APK link.
-          - **Flutter Stack Support:** Generates `pubspec.yaml`, `lib/main.dart`, `lib/theme/app_theme.dart`, and Flutter release APK workflow.
-          - **Voice Controls:** Native Android `SpeechRecognizer` + `TextToSpeech` (`NativeSpeechPlugin`) with Web Speech fallback (`en-IN` Hindi/Hinglish/English).
-          - **Stats Footer & Quick Pills:** Token counts, context percentage, elapsed duration, Copy / Listen / Regenerate actions, `Turbo`, and `Thinking · High` pills.
+          - **Accounts & Engines Modal:** Live-status cards for Free Keyless Pollinations, Google AI Studio/Gemini, OpenRouter/Groq/OpenCode, Codex/GitHub Copilot, and GitHub Auto-Push with live latency pings, `Switch`, `Sign out`, and `Auto-Fallback if Busy`.
+          - **Bottom Quick-Dock & Themes:** Gear, Palette (`Obsidian Dark` / `Midnight Purple` / `Neon Cyan`), Grid launcher, and `Accounts` pill inside Sessions drawer.
+          - **Clean-Room App Cloner (`jszip`):** Unpacks `.apk`/`.zip`/source bundles locally on-device (extracting manifest, permissions, screens, assets, and hex palette while redacting secrets) and drives the 11-agent Flutter/Capacitor rebuild pipeline.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" --clobber
-            gh release edit "$TAG" --title "Clone X Pro IDE v1.2.0" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "Clone X Pro IDE v1.3.0" --notes "$NOTES" --latest
           else
             gh release create "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" \
               --target "$GITHUB_SHA" \
-              --title "Clone X Pro IDE v1.2.0" \
+              --title "Clone X Pro IDE v1.3.0" \
               --notes "$NOTES" \
               --latest
           fi

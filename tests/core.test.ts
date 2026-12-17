@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import JSZip from 'jszip';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import App from '../src/App';
+import { analyzeAppArchive, formatBlueprintForAgents } from '../src/lib/appCloner';
 import {
   customDefinitionToProvider,
   filterProviders,
@@ -273,6 +275,37 @@ describe('Initial App Render Smoke Test', () => {
     expect(html).toContain('Context');
     expect(html).toContain('Stack:');
     expect(html).toContain('Start voice input');
+    expect(html).toContain('Clone App');
+    expect(html).toContain('Accounts');
+  });
+});
+
+describe('Clean-Room App Cloner (JSZip Analyzer)', () => {
+  it('unpacks an app archive, detects stack/colors/manifest, and redacts secrets', async () => {
+    const zip = new JSZip();
+    zip.file(
+      'android/app/src/main/AndroidManifest.xml',
+      '<manifest package="com.example.demo"><uses-permission android:name="android.permission.INTERNET"/><application><activity android:name=".MainActivity"/></application></manifest>'
+    );
+    zip.file('pubspec.yaml', 'name: demo_flutter\ndependencies:\n  flutter:\n    sdk: flutter\n');
+    zip.file(
+      'lib/main.dart',
+      'const primary = "#38bdf8"; const bg = "#0b0d12"; const leaked = "sk-1234567890abcdefghij";'
+    );
+    zip.file('assets/logo.png', new Uint8Array([137, 80, 78, 71]));
+
+    const bytes = await zip.generateAsync({ type: 'uint8array' });
+    const bp = await analyzeAppArchive(bytes, 'demo-app.apk');
+
+    expect(bp.detectedStack).toBe('Flutter');
+    expect(bp.packageId).toBe('com.example.demo');
+    expect(bp.permissions).toContain('android.permission.INTERNET');
+    expect(bp.paletteColors).toContain('#38bdf8');
+    expect(bp.assets).toContain('assets/logo.png');
+
+    const promptText = formatBlueprintForAgents(bp, 'flutter');
+    expect(promptText).toContain('Clean-Room App Blueprint');
+    expect(promptText).not.toContain('sk-1234567890abcdefghij');
   });
 });
 

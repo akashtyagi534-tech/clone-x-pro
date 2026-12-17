@@ -198,7 +198,7 @@ export function extractGeneratedFiles(
 
 export interface RunPipelineParams {
   userPrompt: string;
-  mode: 'agent-pipeline' | 'fix-code';
+  mode: 'agent-pipeline' | 'clone-app' | 'fix-code';
   targetStack: TargetStack;
   existingFiles: Record<string, GeneratedFile>;
   githubConfig?: GitHubConfig;
@@ -281,7 +281,9 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     const header =
       mode === 'fix-code'
         ? `### Auto-Fix Cycle · ${stackLabel} (${doneCount}/${steps.length} complete)`
-        : `### 11-Agent Autonomous Pipeline · ${stackLabel} (${doneCount}/${steps.length} complete)`;
+        : mode === 'clone-app'
+          ? `### Clean-Room Clone Pipeline · ${stackLabel} (${doneCount}/${steps.length} complete)`
+          : `### 11-Agent Autonomous Pipeline · ${stackLabel} (${doneCount}/${steps.length} complete)`;
     const active = steps[activeIndex];
     const line = active ? `\n\nActive: **${active.id}. ${active.name}** — ${active.summary}` : '';
     return `${header}${line}${extraLine ? `\n\n${extraLine}` : ''}`;
@@ -449,7 +451,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
 
   // Fully autonomous GitHub Push + GitHub Actions APK polling if PAT is configured
   if (
-    mode === 'agent-pipeline' &&
+    mode !== 'fix-code' &&
     githubConfig?.token.trim() &&
     githubConfig.username.trim() &&
     githubConfig.repo.trim() &&
@@ -493,13 +495,13 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     } catch (err) {
       gitExtraNote = `\n- **GitHub Auto-Push Note:** ${sanitizeUserFacingError((err as Error).message)}`;
     }
-  } else if (mode === 'agent-pipeline' && allFilesCount > 0) {
+  } else if (mode !== 'fix-code' && allFilesCount > 0) {
     gitExtraNote =
       '\n- **GitHub Auto-Push:** Add your GitHub PAT in Settings to push and compile APKs automatically.';
   }
 
   const finalSummary = [
-    `### ${mode === 'fix-code' ? 'Auto-Fix Complete' : `11-Agent Autonomous Build Complete (${stackLabel})`}`,
+    `### ${mode === 'fix-code' ? 'Auto-Fix Complete' : mode === 'clone-app' ? `Clean-Room Clone Complete (${stackLabel})` : `11-Agent Autonomous Build Complete (${stackLabel})`}`,
     `- **Workspace Files Ready:** ${allFilesCount} total (${totalProduced} generated/updated in this run)`,
     `- **Engine:** ${lastProviderName} · \`${lastModelId}\``,
     gitExtraNote,

@@ -59,6 +59,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   turboMode: false,
   thinkingLevel: 'high',
   targetStack: 'flutter',
+  themePreset: 'obsidian',
   freeEndpointPresets: [
     {
       id: 'pollinations-free',

@@ -1,14 +1,14 @@
 # Clone X Pro IDE (`com.clonex.pro`)
 
-Antigravity-inspired dark-themed multi-AI aggregator & autonomous mobile coding IDE built with React, TypeScript, Vite, and Capacitor 9.
+Antigravity-inspired dark-themed multi-AI aggregator, autonomous 11-agent mobile coding studio, and clean-room app cloner built with React, TypeScript, Vite, and Capacitor 9.
 
 ## Features
 
-- **Antigravity Pro IDE Theme (`#0b0d12` / `#12161f`):** Crisp 1px `#1e2433` panel borders, electric cyan (`#38bdf8`) & emerald (`#10b981`) accents, monospace code/file-path/agent logs, collapsible **Thought Process** and **Action / Step Log** execution cards.
-- **11-Agent Autonomous Pipeline (`src/lib/agentPipeline.ts`):** Sequential orchestration across Product Planner → System Architect → UI/UX Designer → Core Frontend Engineer → Logic & API Engineer → Android/Capacitor Engineer → Security & Compliance Auditor → QA & Static Analyzer → Auto-Fixer → Git & CI/CD Engineer → Release Reporter.
-- **Live Files Drawer & Direct GitHub Push:** Preview generated files with syntax highlighting, copy/download files, and push commits atomically via GitHub REST API (`src/lib/githubClient.ts`).
-- **344+ Provider Catalog & Multi-Key Rotation:** OpenCode-style searchable directory (`models.dev` live sync + custom OpenAI-compatible endpoints), `key` / `sign in` / `server login` / `keyless` auth modes, and automatic `Failover` / `Round-Robin` key rotation.
-- **Free-Tier Countdown UX:** Glowing **`FREE • No Key Needed`** badges, out-of-the-box keyless Pollinations routing, single-lane queuing, and live ticking cooldown countdowns (`Wait 17s...`) instead of raw HTTP 429 error dumps.
+- **Accounts & Engines Manager (`src/components/AccountsModal.tsx`):** Glassmorphic modal with live status dots (`• Ready` / `• Not connected`), latency ping checks, 1-click engine switching (`Pollinations Free Keyless`, `Google AI Studio`, `OpenRouter / Groq / OpenCode`, `Codex / GitHub Copilot`, and `GitHub Auto-Push`), and `Auto-Fallback if Busy`.
+- **Bottom Quick-Dock & Themes:** Gear (`Settings`), Palette (`Obsidian Dark`, `Midnight Purple`, `Neon Cyan`), Grid launcher (`11-Agent`, `Clone App`, `Live Files`, `344+ AI`), and overlapping avatars + `Accounts` pill inside the Sessions drawer.
+- **Clean-Room APK / App Cloner (`src/lib/appCloner.ts`):** Uses `jszip` client-side inside Android WebView to inspect uploaded `.apk`, `.zip`, `.aab`, or source files (extracting stack, manifest permissions, screens, assets, and color palette while redacting secrets) and drives the 11-agent rebuild pipeline (`Flutter`, `Capacitor + React`, or `HTML5 Game`).
+- **11-Agent Autonomous Pipeline & GitHub Push:** Runs all 11 specialist agents automatically end-to-end with zero confirmation popups, pushes generated Live Files atomically to GitHub, and polls GitHub Actions for the built APK release link.
+- **Voice Controls & Execution Stats:** Native Android `SpeechRecognizer` + `TextToSpeech` (`NativeSpeechPlugin`) with Web Speech fallback, plus monospace execution stats (`↓ input · ↑ output · context % · elapsed time`), Copy, Listen, and Regenerate actions.
 
 ## Local Development
 
@@ -21,4 +21,4 @@ pnpm run sync:android
 
 ## Automated APK Builds
 
-Every push to `main` triggers [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml), running Vitest unit tests, building the bundle, syncing Capacitor Android, compiling and signing `CloneXPro-v1.1.0.apk`, uploading workflow artifacts, and publishing the GitHub Release.
+Every push to `main` triggers [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml), running Vitest unit tests, building the bundle, syncing Capacitor Android, compiling and signing `CloneXPro-v1.3.0.apk`, uploading workflow artifacts, and publishing the GitHub Release.

@@ -8,7 +8,30 @@ export type ApiProtocol =
   | 'search'
   | 'custom';
 
-export type ComposerMode = 'chat' | 'agent-pipeline' | 'fix-code' | 'push-github';
+export type ComposerMode =
+  | 'chat'
+  | 'agent-pipeline'
+  | 'clone-app'
+  | 'fix-code'
+  | 'push-github';
+
+export type ThemePreset = 'obsidian' | 'midnight-purple' | 'neon-cyan';
+
+export interface AppBlueprint {
+  fileName: string;
+  sizeBytes: number;
+  entryCount: number;
+  detectedStack: string;
+  packageId?: string;
+  appName?: string;
+  permissions: string[];
+  activities: string[];
+  screens: string[];
+  assets: string[];
+  paletteColors: string[];
+  manifestSummary: string;
+  sourceHighlights: Array<{ path: string; excerpt: string }>;
+}
 
 export type TargetStack = 'flutter' | 'capacitor' | 'html5';
 
@@ -176,6 +199,7 @@ export interface AppSettings {
   turboMode: boolean;
   thinkingLevel: ThinkingLevel;
   targetStack: TargetStack;
+  themePreset: ThemePreset;
   freeEndpointPresets: Array<{
     id: string;
     name: string;

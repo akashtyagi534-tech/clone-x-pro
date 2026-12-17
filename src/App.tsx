@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Clock,
+  CopyPlus,
   Cpu,
   FileCode2,
   GitBranch,
@@ -15,10 +16,13 @@ import {
   Settings,
   Sparkles,
   Square,
+  Upload,
+  Users,
   Volume2,
   Wrench,
   Zap,
 } from 'lucide-react';
+import { AccountsModal } from './components/AccountsModal';
 import { ChatMessageView } from './components/ChatMessageView';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { LiveFilesDrawer } from './components/LiveFilesDrawer';
@@ -27,6 +31,7 @@ import { ProviderDrawer } from './components/ProviderDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { runElevenAgentPipeline } from './lib/agentPipeline';
 import { sendChatWithRotation } from './lib/aiClient';
+import { analyzeAppArchive, formatBlueprintForAgents } from './lib/appCloner';
 import {
   BOOTSTRAP_PROVIDERS,
   customDefinitionToProvider,
@@ -58,6 +63,7 @@ import {
   stopSpeakingAloud,
 } from './lib/voice';
 import type {
+  AppBlueprint,
   AppSettings,
   CatalogProvider,
   ChatMessage,
@@ -68,6 +74,7 @@ import type {
   GitHubConfig,
   ProviderConfig,
   TargetStack,
+  ThemePreset,
   ThinkingLevel,
 } from './types/ai';
 
@@ -140,6 +147,8 @@ export function App() {
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
+  const [providerDrawerInitialId, setProviderDrawerInitialId] = useState<string | null>(null);
+  const [accountsOpen, setAccountsOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
@@ -148,11 +157,20 @@ export function App() {
   const [listening, setListening] = useState(false);
   const [voiceToast, setVoiceToast] = useState<string | null>(null);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [cloneBlueprint, setCloneBlueprint] = useState<AppBlueprint | null>(null);
+  const [analyzingArchive, setAnalyzingArchive] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const speechStopRef = useRef<(() => void) | null>(null);
+  const cloneFileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', settings.themePreset || 'obsidian');
+    }
+  }, [settings.themePreset]);
 
   useEffect(() => {
     loadInitialCatalog()
@@ -432,15 +450,28 @@ export function App() {
       return;
     }
 
-    const trimmed = promptText.trim();
+    const trimmedInput = promptText.trim();
+    const effectiveUserPrompt =
+      modeToRun === 'clone-app' && cloneBlueprint
+        ? `${formatBlueprintForAgents(cloneBlueprint, settings.targetStack)}\n\nUser Notes: ${
+            trimmedInput || 'Rebuild this application cleanly with dark obsidian UI and responsive navigation.'
+          }`
+        : trimmedInput;
+    const trimmed = effectiveUserPrompt.trim();
     if (!trimmed || streamingMsgId || cooldownSeconds > 0) return;
 
     let targetThreadId = activeThreadId;
     const now = Date.now();
+    const displayUserContent =
+      modeToRun === 'clone-app' && cloneBlueprint
+        ? `[Clone App: ${cloneBlueprint.fileName} (${cloneBlueprint.detectedStack})]\n${
+            trimmedInput || 'Rebuild clean-room app and push to GitHub'
+          }`
+        : trimmed;
     const userMsg: ChatMessage = {
       id: `m_u_${now}`,
       role: 'user',
-      content: trimmed,
+      content: displayUserContent,
       createdAt: now,
       mode: modeToRun,
     };
@@ -465,11 +496,13 @@ export function App() {
       const newThread: ChatThread = {
         id: targetThreadId,
         title:
-          modeToRun === 'agent-pipeline'
-            ? `11-Agent: ${trimmed.slice(0, 36)}`
-            : modeToRun === 'fix-code'
-              ? `Fix: ${trimmed.slice(0, 40)}`
-              : trimmed.slice(0, 48),
+          modeToRun === 'clone-app'
+            ? `Clone: ${(cloneBlueprint?.appName || trimmedInput || 'App').slice(0, 36)}`
+            : modeToRun === 'agent-pipeline'
+              ? `11-Agent: ${trimmed.slice(0, 36)}`
+              : modeToRun === 'fix-code'
+                ? `Fix: ${trimmed.slice(0, 40)}`
+                : trimmed.slice(0, 48),
         createdAt: now,
         updatedAt: now,
         messages: [userMsg, placeholderAssistant],
@@ -486,7 +519,7 @@ export function App() {
             ? {
                 ...t,
                 updatedAt: now,
-                title: t.messages.length === 0 ? trimmed.slice(0, 48) : t.title,
+                title: t.messages.length === 0 ? displayUserContent.slice(0, 48) : t.title,
                 messages: [...t.messages, userMsg, placeholderAssistant],
               }
             : t
@@ -503,7 +536,7 @@ export function App() {
     abortRef.current = controller;
 
     try {
-      if (modeToRun === 'agent-pipeline' || modeToRun === 'fix-code') {
+      if (modeToRun === 'agent-pipeline' || modeToRun === 'clone-app' || modeToRun === 'fix-code') {
         const pipeStarted = Date.now();
         const result = await runElevenAgentPipeline({
           userPrompt: trimmed,
@@ -691,6 +724,32 @@ export function App() {
     const order: TargetStack[] = ['flutter', 'capacitor', 'html5'];
     const next = order[(order.indexOf(settings.targetStack) + 1) % order.length];
     setSettings((prev) => ({ ...prev, targetStack: next }));
+  };
+
+  const cycleThemePreset = () => {
+    const order: ThemePreset[] = ['obsidian', 'midnight-purple', 'neon-cyan'];
+    const next = order[(order.indexOf(settings.themePreset || 'obsidian') + 1) % order.length];
+    setSettings((prev) => ({ ...prev, themePreset: next }));
+  };
+
+  const handleAnalyzeCloneFile = async (file: File | undefined) => {
+    if (!file) return;
+    setAnalyzingArchive(true);
+    setVoiceToast(`Analyzing ${file.name}…`);
+    try {
+      const bp = await analyzeAppArchive(file, file.name);
+      setCloneBlueprint(bp);
+      setComposerMode('clone-app');
+      setVoiceToast(
+        `Analyzed ${bp.fileName}: ${bp.detectedStack} (${bp.entryCount} entries)`
+      );
+      setTimeout(() => setVoiceToast(null), 3500);
+    } catch (err) {
+      setVoiceToast(`Archive error: ${(err as Error).message}`);
+      setTimeout(() => setVoiceToast(null), 3500);
+    } finally {
+      setAnalyzingArchive(false);
+    }
   };
 
   const handleRetryLast = () => {
@@ -976,6 +1035,20 @@ export function App() {
             </button>
             <button
               type="button"
+              className={`cx-chip ${composerMode === 'clone-app' ? 'active' : ''}`}
+              onClick={() => setComposerMode('clone-app')}
+            >
+              <CopyPlus size={11} /> Clone App
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setAccountsOpen(true)}
+            >
+              <Users size={11} /> Accounts
+            </button>
+            <button
+              type="button"
               className={`cx-chip ${composerMode === 'fix-code' ? 'active' : ''}`}
               onClick={() => setComposerMode('fix-code')}
             >
@@ -1007,6 +1080,101 @@ export function App() {
           {voiceToast && (
             <div className="cx-badge connected" style={{ width: 'fit-content' }}>
               {voiceToast}
+            </div>
+          )}
+
+          {/* Clone App Analyzer Bar */}
+          {composerMode === 'clone-app' && (
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+                padding: '9px 11px',
+                borderRadius: 11,
+                background: 'rgba(124, 58, 237, 0.08)',
+                border: '1px solid rgba(139, 92, 246, 0.35)',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: '#ddd6fe' }}>
+                  {cloneBlueprint
+                    ? `Blueprint Ready: ${cloneBlueprint.fileName} (${cloneBlueprint.detectedStack})`
+                    : 'Clean-Room App Cloner — Upload .apk, .zip, or source file'}
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    ref={cloneFileInputRef}
+                    type="file"
+                    accept=".apk,.zip,.aab,.html,.dart,.tsx,.ts,.js,.json"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      void handleAnalyzeCloneFile(f);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="cx-violet-btn"
+                    disabled={analyzingArchive}
+                    onClick={() => cloneFileInputRef.current?.click()}
+                  >
+                    <Upload size={12} />
+                    {analyzingArchive ? 'Scanning…' : cloneBlueprint ? 'Change File' : 'Upload APK/ZIP'}
+                  </button>
+                  {cloneBlueprint && (
+                    <button
+                      type="button"
+                      className="cx-copy-btn"
+                      onClick={() => setCloneBlueprint(null)}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {cloneBlueprint && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 11 }}>
+                  <span className="cx-badge connected cx-mono">
+                    {cloneBlueprint.entryCount} files
+                  </span>
+                  <span className="cx-badge">
+                    {cloneBlueprint.screens.length} screens
+                  </span>
+                  <span className="cx-badge">
+                    {cloneBlueprint.permissions.length} perms
+                  </span>
+                  {cloneBlueprint.paletteColors.slice(0, 5).map((hex) => (
+                    <span
+                      key={hex}
+                      className="cx-badge cx-mono"
+                      style={{ gap: 4 }}
+                    >
+                      <span
+                        style={{
+                          width: 9,
+                          height: 9,
+                          borderRadius: 3,
+                          background: hex,
+                          border: '1px solid rgba(255,255,255,0.25)',
+                        }}
+                      />
+                      {hex}
+                    </span>
+                  ))}
+                  <button
+                    type="button"
+                    className="cx-primary-btn"
+                    style={{ marginLeft: 'auto', padding: '4px 10px', fontSize: 11 }}
+                    disabled={Boolean(streamingMsgId) || cooldownSeconds > 0}
+                    onClick={() => void runPrompt(input, 'clone-app')}
+                  >
+                    Rebuild & Push
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1114,7 +1282,7 @@ export function App() {
               <button
                 type="button"
                 className="cx-send-btn"
-                disabled={!input.trim()}
+                disabled={!input.trim() && !(composerMode === 'clone-app' && cloneBlueprint)}
                 onClick={() => void runPrompt(input)}
                 aria-label="Send message"
               >
@@ -1132,6 +1300,8 @@ export function App() {
         activeThreadId={activeThreadId}
         connectedCount={connectedCount}
         totalProviders={allProviders.length}
+        themePreset={settings.themePreset || 'obsidian'}
+        liveFilesCount={liveFilesCount}
         onClose={() => setHistoryOpen(false)}
         onNewChat={handleNewChat}
         onSelectThread={(id) => setActiveThreadId(id)}
@@ -1139,18 +1309,61 @@ export function App() {
           setThreads((prev) => prev.filter((t) => t.id !== id));
           if (activeThreadId === id) setActiveThreadId(null);
         }}
-        onOpenConnect={() => setProvidersOpen(true)}
+        onOpenConnect={() => {
+          setProviderDrawerInitialId(null);
+          setProvidersOpen(true);
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onCycleTheme={cycleThemePreset}
+        onOpenLiveFiles={() => setLiveFilesOpen(true)}
+        onStartAgentBuild={() => setComposerMode('agent-pipeline')}
+        onStartCloneApp={() => setComposerMode('clone-app')}
+        onOpenAccounts={() => setAccountsOpen(true)}
+      />
+
+      <AccountsModal
+        open={accountsOpen}
+        providersById={providersById}
+        configs={configs}
+        activeProviderId={selection.providerId}
+        activeModelId={selection.modelId}
+        autoFallbackProviders={settings.autoFallbackProviders}
+        githubConfig={githubConfig}
+        onClose={() => setAccountsOpen(false)}
+        onSwitchEngine={(providerId, modelId) => setSelection({ providerId, modelId })}
+        onOpenProviderSettings={(providerId) => {
+          setProviderDrawerInitialId(providerId);
+          setProvidersOpen(true);
+        }}
+        onSignOutProvider={(providerId) => {
+          setConfigs((prev) => {
+            const cur = prev[providerId];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [providerId]: { ...cur, keys: [], oauthToken: '' },
+            };
+          });
+        }}
+        onToggleAutoFallback={(val) =>
+          setSettings((prev) => ({ ...prev, autoFallbackProviders: val }))
+        }
+        onOpenGitHubSettings={() => setSettingsOpen(true)}
       />
 
       <ProviderDrawer
         open={providersOpen}
+        initialProviderId={providerDrawerInitialId}
         providers={allProviders}
         configs={configs}
         activeProviderId={selection.providerId}
         activeModelId={selection.modelId}
         useFreeBuiltInMode={settings.useFreeBuiltInMode}
         catalogSource={catalogSource}
-        onClose={() => setProvidersOpen(false)}
+        onClose={() => {
+          setProvidersOpen(false);
+          setProviderDrawerInitialId(null);
+        }}
         onSelectModel={(providerId, modelId) => setSelection({ providerId, modelId })}
         onSaveConfig={handleSaveConfig}
         onAddCustomProvider={handleAddCustomProvider}
