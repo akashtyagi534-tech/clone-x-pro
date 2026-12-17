@@ -73,12 +73,21 @@ describe('Chat-Driven Self-Upgrade Engine', () => {
       isSelfUpgrade: true,
       kind: 'set-bg',
     });
+    expect(detectSelfUpgradeIntent('Iski theam bana ke upne me dallo', true)).toEqual({
+      isSelfUpgrade: true,
+      kind: 'set-bg',
+    });
+    expect(detectSelfUpgradeIntent('Isko theam bano or amne me uplod karo', true)).toEqual({
+      isSelfUpgrade: true,
+      kind: 'set-bg',
+    });
     expect(detectSelfUpgradeIntent('isko ache se bano', true).isSelfUpgrade).toBe(false);
 
     // Background / custom theme delete & reset intents (work cleanly without PAT)
     for (const phrase of [
       'background hata do',
       'theme delete karo',
+      'theam hata do',
       'reset theme',
       'wallpaper hata do',
       'remove wallpaper',

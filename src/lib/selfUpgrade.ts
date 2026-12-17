@@ -91,24 +91,34 @@ export function detectSelfUpgradeIntent(
     );
 
   // 1. Delete / reset background or custom theme (no PAT, no network needed)
-  const resetTarget = /\b(background|wallpaper|backdrop|custom\s+theme|theme|bg)\b/i;
+  const resetTarget =
+    /\b(th[ei]{1,2}a?m[es]*|theem|backgr[ou]*nd|backround|baground|wal+p[ae]p[ea]r|walpepar|backdrop|custom\s+theme|bg)\b/i;
   const resetAction =
     /\b(hata\s*do|hatao|hatado|hata\s*de|mitao|mita\s*do|remove|delete|clear|reset|restore|disable|wapas|default\s+karo)\b/i;
   if (!separateAppIntent && resetTarget.test(text) && resetAction.test(text)) {
     return { isSelfUpgrade: true, kind: 'reset-theme' };
   }
 
-  // 2. Direct Image-to-Background / Wallpaper / App Theme when an image is attached
+  // 2. Direct Image-to-Background / Wallpaper / App Theme when an image is attached (fuzzy Hinglish/typo aware)
   if (hasAttachedImages) {
     const bgExplicit =
-      /\b(apn[ea]?\s+(theme|background|wallpaper|app)\s+mein\s+(dalo|daalo|lagao|laga\s*do|rakh|rakho|set)|background\s+mein\s+(lagao|laga\s*do|dalo|daalo|set)|set\s+(it\s+|this\s+)?as\s+(my\s+|app\s+|a\s+)?(background|wallpaper|theme)|wallpaper\s+(banao|bana\s*do|lagao|laga\s*do|set))\b/i;
-    const bgTarget = /\b(background|wallpaper|theme|backdrop|bg)\b/i;
+      /\b(apn[aeio]?\s*(?:theme|theam|thim|background|backround|wallpaper|app)?\s*mein\s*(?:dalo|daalo|dallo|lagao|lgao|laga\s*do|rakh|rakho|set|uplod|upload)|(?:upn[ae]|amn[ae]|hamn[ae]|apn[aeio])\s*(?:ke\s*)?(?:mein|me|m|andar)\s*(?:da+l+o+|l[ae]?ga+o+|rakh[o]?|upl[oa]+d|set)|background\s+mein\s+(?:lagao|lgao|laga\s*do|dalo|daalo|dallo|set)|set\s+(?:it\s+|this\s+)?as\s+(?:my\s+|app\s+|a\s+)?(?:background|wallpaper|theme|theam)|(?:wallpaper|wallpepar)\s+(?:banao|bano|bana\s*do|lagao|lgao|laga\s*do|set))\b/i;
+    const bgTarget =
+      /\b(th[ei]{1,2}a?m[es]*|theem|backgr[ou]*nd|backround|baground|wal+p[ae]p[ea]r|walpepar|backdrop|bg)\b/i;
+    const bgSelfRef =
+      /\b(apn[aeio]|upn[ae]|amn[ae]|hamn[ae]|apni|khud)\s*(?:ke\s*)?(?:app\s*)?(?:mein|me|m|andar|pe|par)\b/i;
     const bgApplyVerb =
-      /\b(dalo|daalo|lagao|laga\s*do|set|use|apply|make|banao|bana\s*do|add|put|rakh|rakho|karo)\b/i;
+      /\b(da+l+o+|l[ae]?ga+o+|lga\s*do|laga\s*do|set|use|apply|mak[eo]|bana+o*|bano+|bna+o*|add|put|rakh[o]?|upl[oa]+d|kar[o]?|kro)\b/i;
+    const bgUploadVerb = /\b(da+l+o+|l[ae]?ga+o+|lga\s*do|laga\s*do|upl[oa]+d|set|apply|rakh[o]?)\b/i;
     const nonBgCodeWords =
-      /\.(ts|tsx|css|java|yml|yaml|json|dart)\b|\b(component|flutter|react|html|clone|button|code)\b/i;
+      /\.(ts|tsx|css|java|yml|yaml|json|dart)\b|\b(component|flutter|react|html|clone|button|code|apk)\b/i;
 
-    if (bgExplicit.test(text) || (bgTarget.test(text) && bgApplyVerb.test(text) && !nonBgCodeWords.test(text))) {
+    if (
+      !nonBgCodeWords.test(text) &&
+      (bgExplicit.test(text) ||
+        (bgTarget.test(text) && (bgApplyVerb.test(text) || bgSelfRef.test(text))) ||
+        (bgSelfRef.test(text) && bgUploadVerb.test(text)))
+    ) {
       return { isSelfUpgrade: true, kind: 'set-bg' };
     }
     return { isSelfUpgrade: false, kind: 'code' };

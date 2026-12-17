@@ -825,6 +825,51 @@ function shouldRotateOrFallbackStatus(status: number): boolean {
   return status === 429 || status === 402 || status === 503 || status === 529;
 }
 
+export function isPermissionOrAuthError(status: number, message: string): boolean {
+  if (status === 401 || status === 403) return true;
+  return /\b(permission\s+denied|PERMISSION_DENIED|access\s+denied|forbidden|not\s+authorized|service\s+disabled|service\s+is\s+disabled|api[_ ]key[_ ]?(invalid|not[_ ]valid|blocked|expired)|consumer.*suspended)\b/i.test(
+    message
+  );
+}
+
+export function isNetworkConnectionError(err: unknown, message: string): boolean {
+  if (err instanceof TypeError) return true;
+  return /\b(failed to connect|failed to fetch|econnrefused|enotfound|etimedout|econnreset|network\s*(error|request failed)|socket hang up)\b/i.test(
+    message
+  );
+}
+
+export function isMobileOrNonDesktopRuntime(): boolean {
+  if (Capacitor.isNativePlatform()) return true;
+  if (typeof navigator !== 'undefined') {
+    const ua = navigator.userAgent || '';
+    if (/Android|iPhone|iPad|iPod|Mobile|wv\b/i.test(ua)) return true;
+  }
+  return false;
+}
+
+export function isLocalhostOrLocalOllamaEndpoint(
+  provider: CatalogProvider,
+  config?: ProviderConfig,
+  directUrl?: string
+): boolean {
+  const url = (directUrl || config?.customBaseUrl || provider.api || '').trim().toLowerCase();
+  const id = provider.id.toLowerCase();
+  const isExplicitLocalProvider =
+    id === 'ollama-local' ||
+    id === 'local-ollama' ||
+    id === 'free-preset:local-ollama' ||
+    id === 'lmstudio' ||
+    id === 'local-lmstudio' ||
+    id === 'free-preset:local-lmstudio';
+  if (isExplicitLocalProvider) return true;
+  if (!url) return false;
+  if (/(^|\/\/)(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])([:/]|$)/i.test(url)) return true;
+  if (/:(11434|1234)\b/.test(url)) return true;
+  if (/\bollama\b/i.test(id) && !id.includes('cloud') && !url.includes('ollama.com')) return true;
+  return false;
+}
+
 function extractReadableError(status: number, body: string): string {
   try {
     const parsed = JSON.parse(body) as {
@@ -1227,6 +1272,7 @@ export function buildAutoFailoverCandidates(params: {
   primaryModelId: string;
   rankedPollinations?: string[];
   preferVision?: boolean;
+  isMobileBuild?: boolean;
 }): FailoverCandidate[] {
   const {
     providersById,
@@ -1236,12 +1282,23 @@ export function buildAutoFailoverCandidates(params: {
     primaryModelId,
     rankedPollinations = [DEFAULT_POLLINATIONS_MODEL],
     preferVision = false,
+    isMobileBuild = isMobileOrNonDesktopRuntime(),
   } = params;
 
   const candidates: FailoverCandidate[] = [];
   const seenRoutes = new Set<string>();
 
   const pushUnique = (cand: FailoverCandidate) => {
+    // Never auto-failover to localhost / 127.0.0.1 / local Ollama on mobile or unconfigured fallback tiers unless explicitly selected as primary
+    if (
+      cand.tier !== 'primary' &&
+      isLocalhostOrLocalOllamaEndpoint(cand.provider, cand.config) &&
+      (isMobileBuild ||
+        cand.tier === 'keyless_preset' ||
+        !cand.provider.api.toLowerCase().startsWith('https://'))
+    ) {
+      return;
+    }
     const key = `${cand.provider.api || cand.provider.id}::${cand.modelId}`;
     if (seenRoutes.has(key)) return;
     seenRoutes.add(key);
@@ -1275,17 +1332,18 @@ export function buildAutoFailoverCandidates(params: {
           google: 10,
           openrouter: 9,
           huggingface: 8,
+          groq: 7,
           openai: 6,
           anthropic: 5,
         }
       : {
-          huggingface: 7,
+          openrouter: 10,
+          huggingface: 9,
+          groq: 8,
           google: 6,
-          groq: 5,
-          openrouter: 4,
-          mistral: 3,
-          nvidia: 2,
-          cerebras: 1,
+          mistral: 5,
+          nvidia: 4,
+          cerebras: 3,
         };
 
     const configuredEntries = Object.values(configs)
@@ -1311,9 +1369,11 @@ export function buildAutoFailoverCandidates(params: {
       .sort((a, b) => b.readyScore - a.readyScore || b.ecoScore - a.ecoScore);
 
     for (const { cfg, provider } of configuredEntries) {
+      if (isLocalhostOrLocalOllamaEndpoint(provider, cfg) && isMobileBuild) continue;
       const visionFallback = preferVision
         ? (provider.id === 'huggingface' ? 'Qwen/Qwen2.5-VL-7B-Instruct:fastest' : undefined) ||
           (provider.id === 'openrouter' ? 'google/gemini-2.0-flash-exp:free' : undefined) ||
+          (provider.id === 'groq' ? 'meta-llama/llama-4-scout-17b-16e-instruct' : undefined) ||
           (provider.id === 'google' ? 'gemini-2.5-flash' : undefined) ||
           provider.models.find((m) => m.vision && m.free)?.id ||
           provider.models.find((m) => m.vision)?.id
@@ -1403,6 +1463,7 @@ export function buildAutoFailoverCandidates(params: {
       for (const p of Object.values(providersById)) {
         if (p.id === 'pollinations' || p.id === primaryProviderId) continue;
         if (!p.authModes.includes('keyless') || !p.api.trim()) continue;
+        if (isLocalhostOrLocalOllamaEndpoint(p, configs[p.id])) continue;
         const m = p.models.find((item) => item.free)?.id || p.models[0]?.id;
         if (!m) continue;
         pushUnique(
@@ -1689,24 +1750,30 @@ async function executeWithAutoFailoverInternal(
           continue;
         }
 
+        const isPermDenied = isPermissionOrAuthError(errStatus, combinedMsg);
         if (
+          isPermDenied ||
           err instanceof RequestTimeoutError ||
           err instanceof EmptyResponseError ||
           errStatus >= 500 ||
           errStatus === 408 ||
           errStatus === 425 ||
-          err instanceof TypeError
+          isNetworkConnectionError(err, combinedMsg)
         ) {
           markRouteCooldown(
             cooldownKey,
             DEFAULT_FAILOVER_COOLDOWN_MS,
             provider.name,
-            sanitizeUserFacingError(lastError.message),
+            isPermDenied ? 'Permission denied on service' : sanitizeUserFacingError(lastError.message),
             'unhealthy'
           );
         }
         nonRateLimitFailureCount++;
-        notices.push(`${formatShortProviderName(provider.name)} unavailable → checking next provider`);
+        notices.push(
+          isPermDenied
+            ? `${formatShortProviderName(provider.name)} permission denied → auto-switching`
+            : `${formatShortProviderName(provider.name)} unavailable → checking next provider`
+        );
         continue;
       }
     }
@@ -1808,9 +1875,12 @@ async function executeWithAutoFailoverInternal(
         const errStatus = err instanceof HttpStatusError ? err.status : 0;
         const errBody = err instanceof HttpStatusError ? err.responseBody : lastError.message;
 
+        const combinedKeyMsg = `${lastError.message} ${errBody}`;
+        const isPermDenied = isPermissionOrAuthError(errStatus, combinedKeyMsg);
+
         if (
           (err instanceof HttpStatusError && shouldRotateOrFallbackStatus(errStatus)) ||
-          isRateLimitLikeMessage(`${lastError.message} ${errBody}`)
+          isRateLimitLikeMessage(combinedKeyMsg)
         ) {
           const retryHeader = err instanceof HttpStatusError ? err.retryAfter : null;
           const cooldownMs = resolveFreeCooldownMs(
@@ -1838,25 +1908,39 @@ async function executeWithAutoFailoverInternal(
           ...prev,
           keys: prev.keys.map((k) =>
             k.id === keyEntry.id
-              ? { ...k, lastError: sanitizeUserFacingError(lastError!.message) }
+              ? {
+                  ...k,
+                  lastError: sanitizeUserFacingError(lastError!.message),
+                  ...(isPermDenied ? { cooldownUntil: Date.now() + DEFAULT_FAILOVER_COOLDOWN_MS } : {}),
+                }
               : k
           ),
         }));
 
         if (
+          isPermDenied ||
           err instanceof RequestTimeoutError ||
           err instanceof EmptyResponseError ||
           errStatus >= 500 ||
-          errStatus === 408
+          errStatus === 408 ||
+          isNetworkConnectionError(err, combinedKeyMsg)
         ) {
           markRouteCooldown(
             cooldownKey,
             DEFAULT_FAILOVER_COOLDOWN_MS,
             provider.name,
-            sanitizeUserFacingError(lastError.message),
+            isPermDenied ? 'Permission denied on service' : sanitizeUserFacingError(lastError.message),
             'unhealthy'
           );
-          break;
+          notices.push(
+            isPermDenied
+              ? `${formatShortProviderName(provider.name)} permission denied → auto-switching`
+              : `${formatShortProviderName(provider.name)} unavailable → switching`
+          );
+          if (!isPermDenied || triedKeyIds.size >= healthyKeys.length) {
+            break;
+          }
+          continue;
         }
       }
     }

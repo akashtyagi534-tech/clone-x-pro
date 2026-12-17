@@ -89,7 +89,7 @@ import {
   createNewWorkspace,
   migrateDeadPollinationsAlias,
 } from '../src/lib/storage';
-import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
+import type { AppSettings, CatalogProvider, ProviderConfig } from '../src/types/ai';
 
 const catalogPath = path.resolve(process.cwd(), 'public/catalog.json');
 const catalogData = JSON.parse(fs.readFileSync(catalogPath, 'utf8')) as {
@@ -1435,5 +1435,187 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
       })
     );
     expect(msgHtml).toContain('Regenerate with Image Studio');
+  });
+
+  it('excludes localhost / 127.0.0.1 / ollama-local on mobile auto-failover and switches cleanly on Gemini 403 Permission denied', async () => {
+    clearAllRouteCooldowns();
+    const google = catalogData.providers.find((p) => p.id === 'google')!;
+    const openrouter = catalogData.providers.find((p) => p.id === 'openrouter')!;
+    const huggingface = catalogData.providers.find((p) => p.id === 'huggingface')!;
+    const groq = catalogData.providers.find((p) => p.id === 'groq')!;
+    const pollinations = catalogData.providers.find((p) => p.id === 'pollinations')!;
+    const ollamaLocal = catalogData.providers.find((p) => p.id === 'ollama-local')!;
+    const lmstudio = catalogData.providers.find((p) => p.id === 'lmstudio')!;
+
+    const providersById: Record<string, CatalogProvider> = {
+      google,
+      openrouter,
+      huggingface,
+      groq,
+      pollinations,
+      'ollama-local': ollamaLocal,
+      lmstudio,
+    };
+
+    const configs: Record<string, ProviderConfig> = {
+      ...DEFAULT_PROVIDER_CONFIGS,
+      google: {
+        providerId: 'google',
+        authMode: 'key',
+        keys: [{ id: 'g1', label: 'Gem1', key: 'AIzaTest403', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'gemini-2.5-flash',
+      },
+      openrouter: {
+        providerId: 'openrouter',
+        authMode: 'key',
+        keys: [{ id: 'or1', label: 'OR1', key: 'sk-or-test', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'openrouter/free',
+      },
+      huggingface: {
+        providerId: 'huggingface',
+        authMode: 'key',
+        keys: [{ id: 'hf1', label: 'HF1', key: 'hf_test', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'Qwen/Qwen2.5-Coder-32B-Instruct:fastest',
+      },
+      groq: {
+        providerId: 'groq',
+        authMode: 'key',
+        keys: [{ id: 'gq1', label: 'Groq1', key: 'gsk_test', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'llama-3.3-70b-versatile',
+      },
+      'ollama-local': {
+        providerId: 'ollama-local',
+        authMode: 'keyless',
+        allowKeyless: true,
+        keys: [],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'deepseek-r1:8b',
+      },
+    };
+
+    const mobileSettings: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      freeEndpointPresets: DEFAULT_SETTINGS.freeEndpointPresets.map((p) =>
+        p.id === 'local-ollama' ? { ...p, enabled: true } : p
+      ),
+    };
+    const cands = buildAutoFailoverCandidates({
+      providersById,
+      configs,
+      settings: mobileSettings,
+      primaryProviderId: 'google',
+      primaryModelId: 'gemini-2.5-flash',
+      isMobileBuild: true,
+    });
+    expect(
+      cands.some((c) => c.provider.api.includes('127.0.0.1') || c.provider.id.includes('ollama-local'))
+    ).toBe(false);
+    expect(cands.map((c) => c.provider.id).slice(0, 4)).toEqual([
+      'google',
+      'openrouter',
+      'huggingface',
+      'groq',
+    ]);
+
+    const explicitCands = buildAutoFailoverCandidates({
+      providersById,
+      configs,
+      settings: mobileSettings,
+      primaryProviderId: 'ollama-local',
+      primaryModelId: 'deepseek-r1:8b',
+      isMobileBuild: true,
+    });
+    expect(explicitCands[0]?.provider.id).toBe('ollama-local');
+
+    const calledUrls: string[] = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('text.pollinations.ai/models')) {
+        return new Response(JSON.stringify([{ name: 'gpt-oss' }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response(JSON.stringify({ error: { message: 'Permission denied on the service' } }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (
+        url.includes('openrouter.ai') ||
+        url.includes('router.huggingface.co') ||
+        url.includes('groq.com')
+      ) {
+        return new Response(JSON.stringify({ error: { message: 'Temporarily overloaded' } }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('text.pollinations.ai/openai')) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'Cloud failover succeeded safely!' } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      throw new Error(`Unexpected URL called: ${url}`);
+    }) as typeof fetch;
+
+    try {
+      const res = await executeWithAutoFailover({
+        providersById,
+        configs,
+        settings: DEFAULT_SETTINGS,
+        primaryProviderId: 'google',
+        primaryModelId: 'gemini-2.5-flash',
+        messages: [{ id: 'u1', role: 'user', content: 'Build app', createdAt: 1 }],
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onProgress: () => {},
+      });
+      expect(res.content).toBe('Cloud failover succeeded safely!');
+      expect(res.providerId).toContain('pollinations');
+      expect(calledUrls.some((u) => u.includes('127.0.0.1') || u.includes('localhost'))).toBe(false);
+      const chatCalls = calledUrls.filter((u) => !u.endsWith('/models'));
+      expect(chatCalls[0]).toContain('generativelanguage.googleapis.com');
+      expect(chatCalls[1]).toContain('openrouter.ai');
+      expect(chatCalls[2]).toContain('router.huggingface.co');
+      expect(chatCalls[3]).toContain('groq.com');
+      expect(chatCalls[4]).toContain('text.pollinations.ai');
+
+      // Sequential step must immediately skip the unhealthy 403 Gemini route without stalling
+      const beforeSecondCount = calledUrls.length;
+      const res2 = await executeWithAutoFailover({
+        providersById,
+        configs,
+        settings: DEFAULT_SETTINGS,
+        primaryProviderId: 'google',
+        primaryModelId: 'gemini-2.5-flash',
+        messages: [{ id: 'u2', role: 'user', content: 'Continue step 2', createdAt: 2 }],
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onProgress: () => {},
+      });
+      expect(res2.content).toBe('Cloud failover succeeded safely!');
+      expect(calledUrls.slice(beforeSecondCount).some((u) => u.includes('generativelanguage.googleapis.com'))).toBe(
+        false
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearAllRouteCooldowns();
+    }
   });
 });
