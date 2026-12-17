@@ -409,6 +409,164 @@ export function resolveThemeCssVars(
 }
 
 export const SELF_BG_IMAGE_STORAGE_KEY = 'clonex_pro_bg_image_v1';
+export const WALLPAPER_MODE_STORAGE_KEY = 'clonex_pro_wallpaper_mode_v1';
+export const THEME_WALLPAPER_ID_STORAGE_KEY = 'clonex_pro_theme_wallpaper_id_v1';
+
+export type WallpaperMode = 'theme' | 'none' | 'picture';
+
+export interface ThemeWallpaperPreset {
+  id: string;
+  name: string;
+  subtitle: string;
+  previewGradient: string;
+  dataUrl: string;
+}
+
+function encodeSvgDataUrl(svg: string): string {
+  return `data:image/svg+xml,${encodeURIComponent(svg.replace(/\s+/g, ' ').trim())}`;
+}
+
+export const THEME_WALLPAPERS: ThemeWallpaperPreset[] = [
+  {
+    id: 'twilight-peaks',
+    name: 'Twilight Peaks',
+    subtitle: 'Deep alpine ridges & cyan aurora sky',
+    previewGradient: 'linear-gradient(135deg, #0b1026 0%, #1e1b4b 48%, #0ea5e9 100%)',
+    dataUrl: encodeSvgDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="sky" x1="0" y1="0" x2="0.4" y2="1">
+            <stop offset="0%" stop-color="#070b1a"/>
+            <stop offset="42%" stop-color="#1e1b4b"/>
+            <stop offset="76%" stop-color="#0c4a6e"/>
+            <stop offset="100%" stop-color="#0b0d12"/>
+          </linearGradient>
+          <radialGradient id="glow" cx="68%" cy="28%" r="45%">
+            <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.45"/>
+            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect width="1080" height="1920" fill="url(#sky)"/>
+        <rect width="1080" height="1920" fill="url(#glow)"/>
+        <circle cx="760" cy="420" r="3" fill="#e0f2fe" opacity="0.8"/>
+        <circle cx="240" cy="280" r="2.5" fill="#bae6fd" opacity="0.7"/>
+        <circle cx="510" cy="190" r="2" fill="#ffffff" opacity="0.6"/>
+        <circle cx="890" cy="240" r="2" fill="#c7d2fe" opacity="0.75"/>
+        <path d="M0 1120 L210 920 L430 1060 L710 830 L940 1020 L1080 910 L1080 1920 L0 1920 Z" fill="#0f172a" opacity="0.82"/>
+        <path d="M0 1280 L280 1080 L540 1240 L820 1030 L1080 1210 L1080 1920 L0 1920 Z" fill="#090d16" opacity="0.94"/>
+      </svg>
+    `),
+  },
+  {
+    id: 'winter-night',
+    name: 'Winter Night',
+    subtitle: 'Starlit glacier horizon with soft frost shimmer',
+    previewGradient: 'linear-gradient(135deg, #050c17 0%, #0f2942 52%, #1e3a5f 100%)',
+    dataUrl: encodeSvgDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="wn" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#030712"/>
+            <stop offset="55%" stop-color="#0c1e38"/>
+            <stop offset="100%" stop-color="#060b14"/>
+          </linearGradient>
+          <radialGradient id="moon" cx="28%" cy="26%" r="36%">
+            <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0.38"/>
+            <stop offset="100%" stop-color="#7dd3fc" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect width="1080" height="1920" fill="url(#wn)"/>
+        <rect width="1080" height="1920" fill="url(#moon)"/>
+        <circle cx="300" cy="440" r="68" fill="#e0f2fe" opacity="0.16"/>
+        <circle cx="300" cy="440" r="42" fill="#e0f2fe" opacity="0.28"/>
+        <path d="M0 1190 L190 1040 L480 1180 L760 990 L1080 1160 L1080 1920 L0 1920 Z" fill="#0d1b2a" opacity="0.88"/>
+        <path d="M0 1420 L340 1290 L680 1410 L1080 1260 L1080 1920 L0 1920 Z" fill="#060a12"/>
+      </svg>
+    `),
+  },
+  {
+    id: 'midnight-nebula',
+    name: 'Midnight Nebula',
+    subtitle: 'Obsidian violet & electric teal ambient clouds',
+    previewGradient: 'linear-gradient(135deg, #0b0718 0%, #31104d 50%, #0f4c5c 100%)',
+    dataUrl: encodeSvgDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <radialGradient id="n1" cx="25%" cy="30%" r="55%">
+            <stop offset="0%" stop-color="#a855f7" stop-opacity="0.45"/>
+            <stop offset="100%" stop-color="#a855f7" stop-opacity="0"/>
+          </radialGradient>
+          <radialGradient id="n2" cx="80%" cy="72%" r="50%">
+            <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.38"/>
+            <stop offset="100%" stop-color="#06b6d4" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect width="1080" height="1920" fill="#090712"/>
+        <rect width="1080" height="1920" fill="url(#n1)"/>
+        <rect width="1080" height="1920" fill="url(#n2)"/>
+      </svg>
+    `),
+  },
+  {
+    id: 'sakura-dusk',
+    name: 'Sakura Dusk',
+    subtitle: 'Warm rose twilight & soft horizon hills',
+    previewGradient: 'linear-gradient(135deg, #1b0b16 0%, #4a1936 52%, #9d174d 100%)',
+    dataUrl: encodeSvgDataUrl(`
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <linearGradient id="sd" x1="0" y1="0" x2="0.2" y2="1">
+            <stop offset="0%" stop-color="#140812"/>
+            <stop offset="50%" stop-color="#3b122b"/>
+            <stop offset="100%" stop-color="#12080f"/>
+          </linearGradient>
+          <radialGradient id="sg" cx="60%" cy="35%" r="48%">
+            <stop offset="0%" stop-color="#f472b6" stop-opacity="0.42"/>
+            <stop offset="100%" stop-color="#f472b6" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <rect width="1080" height="1920" fill="url(#sd)"/>
+        <rect width="1080" height="1920" fill="url(#sg)"/>
+        <path d="M0 1280 Q320 1120 620 1240 T1080 1180 L1080 1920 L0 1920 Z" fill="#1a0b15" opacity="0.9"/>
+      </svg>
+    `),
+  },
+];
+
+export function loadWallpaperMode(): WallpaperMode {
+  try {
+    const raw = localStorage.getItem(WALLPAPER_MODE_STORAGE_KEY);
+    if (raw === 'theme' || raw === 'none' || raw === 'picture') return raw;
+    if (loadSavedBgImage()) return 'picture';
+    return 'none';
+  } catch {
+    return 'none';
+  }
+}
+
+export function saveWallpaperMode(mode: WallpaperMode): void {
+  try {
+    localStorage.setItem(WALLPAPER_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+export function loadThemeWallpaperId(): string {
+  try {
+    return localStorage.getItem(THEME_WALLPAPER_ID_STORAGE_KEY) || THEME_WALLPAPERS[0].id;
+  } catch {
+    return THEME_WALLPAPERS[0].id;
+  }
+}
+
+export function saveThemeWallpaperId(wallpaperId: string): void {
+  try {
+    localStorage.setItem(THEME_WALLPAPER_ID_STORAGE_KEY, wallpaperId);
+  } catch {
+    // Ignore
+  }
+}
 
 export function loadSavedBgImage(): string {
   try {
@@ -421,6 +579,7 @@ export function loadSavedBgImage(): string {
 export function saveBgImageSafely(dataUrl: string): { ok: boolean; error?: string } {
   try {
     localStorage.setItem(SELF_BG_IMAGE_STORAGE_KEY, dataUrl);
+    saveWallpaperMode('picture');
     return { ok: true };
   } catch (err) {
     return { ok: false, error: (err as Error).message || 'QuotaExceededError' };
@@ -430,6 +589,9 @@ export function saveBgImageSafely(dataUrl: string): { ok: boolean; error?: strin
 export function clearSavedBgImage(): void {
   try {
     localStorage.removeItem(SELF_BG_IMAGE_STORAGE_KEY);
+    if (loadWallpaperMode() === 'picture') {
+      saveWallpaperMode('none');
+    }
   } catch {
     // Ignore storage cleanup error
   }
@@ -437,7 +599,9 @@ export function clearSavedBgImage(): void {
 
 export function applyThemeToDocument(
   themeId?: string,
-  customTheme?: CustomThemeConfig
+  customTheme?: CustomThemeConfig,
+  wallpaperModeOverride?: WallpaperMode,
+  wallpaperIdOverride?: string
 ): void {
   if (typeof document === 'undefined') return;
   const resolved = resolveThemeCssVars(themeId, customTheme);
@@ -448,9 +612,21 @@ export function applyThemeToDocument(
     root.style.setProperty(prop, value);
   }
 
-  const savedBg = loadSavedBgImage();
-  if (savedBg && savedBg.startsWith('data:image/')) {
-    root.style.setProperty('--bg-image', `url("${savedBg}")`);
+  const mode = wallpaperModeOverride ?? loadWallpaperMode();
+  let activeBgUrl = '';
+  if (mode === 'picture') {
+    const savedBg = loadSavedBgImage();
+    if (savedBg && savedBg.startsWith('data:image/')) {
+      activeBgUrl = savedBg;
+    }
+  } else if (mode === 'theme') {
+    const pickedId = wallpaperIdOverride ?? loadThemeWallpaperId();
+    const preset = THEME_WALLPAPERS.find((w) => w.id === pickedId) || THEME_WALLPAPERS[0];
+    activeBgUrl = preset.dataUrl;
+  }
+
+  if (activeBgUrl) {
+    root.style.setProperty('--bg-image', `url("${activeBgUrl}")`);
     root.setAttribute('data-has-bg-image', 'true');
   } else {
     root.style.removeProperty('--bg-image');

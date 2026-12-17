@@ -851,6 +851,33 @@ export function ChatMessageView({
               </div>
             )}
 
+            {isStreaming && !message.content && !message.reasoning && !message.selfUpgrade && (!message.agentSteps || message.agentSteps.length === 0) && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '6px 11px',
+                  borderRadius: 999,
+                  background: 'var(--accent-soft)',
+                  border: '1px solid var(--accent-soft-border)',
+                  color: 'var(--accent-primary)',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  marginBottom: 8,
+                }}
+              >
+                <RefreshCw size={12} className="cx-spin" />
+                <span>
+                  {message.mode === 'agent-pipeline' || message.mode === 'clone-app'
+                    ? 'Building…'
+                    : message.mode === 'fix-code'
+                      ? 'Patching…'
+                      : 'Thinking…'}
+                </span>
+              </div>
+            )}
+
             <div className="cx-markdown">
               <div dangerouslySetInnerHTML={{ __html: html }} />
               {isStreaming && <span className="cx-cursor" />}

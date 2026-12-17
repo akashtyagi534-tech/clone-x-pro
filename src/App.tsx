@@ -85,7 +85,14 @@ import {
   loadJobQueue,
   updateQueuedJob,
 } from './lib/jobQueue';
-import { applyThemeToDocument } from './lib/themes';
+import {
+  applyThemeToDocument,
+  loadThemeWallpaperId,
+  loadWallpaperMode,
+  saveThemeWallpaperId,
+  saveWallpaperMode,
+  type WallpaperMode,
+} from './lib/themes';
 import {
   AGENT_PROFILES,
   EFFORT_LEVEL_CONFIGS,
@@ -274,6 +281,9 @@ export function App({ initialUiMode }: AppProps) {
   const [customPlugins, setCustomPlugins] = useState<CustomToolPlugin[]>(() => loadCustomToolPlugins());
   const [privateEntries, setPrivateEntries] = useState<PrivateSpaceEntry[]>([]);
   const [lastCompletedAt, setLastCompletedAt] = useState<number | undefined>(undefined);
+  const [askFirstMode, setAskFirstMode] = useState(false);
+  const [wallpaperMode, setWallpaperMode] = useState<WallpaperMode>(() => loadWallpaperMode());
+  const [themeWallpaperId, setThemeWallpaperId] = useState<string>(() => loadThemeWallpaperId());
   const [otaUpdate, setOtaUpdate] = useState<OtaReleaseInfo | null>(null);
   const [otaDismissed, setOtaDismissed] = useState(false);
 
@@ -339,8 +349,13 @@ export function App({ initialUiMode }: AppProps) {
   const isEasyMode = uiMode === 'easy';
 
   useEffect(() => {
-    applyThemeToDocument(settings.themePreset, settings.customTheme);
-  }, [settings.themePreset, settings.customTheme]);
+    applyThemeToDocument(
+      settings.themePreset,
+      settings.customTheme,
+      wallpaperMode,
+      themeWallpaperId
+    );
+  }, [settings.themePreset, settings.customTheme, wallpaperMode, themeWallpaperId]);
 
   useEffect(() => {
     loadInitialCatalog()
@@ -1263,6 +1278,7 @@ export function App({ initialUiMode }: AppProps) {
           if (!bgRes.ok) {
             throw new Error(bgRes.error || 'Could not save background image to device storage.');
           }
+          setWallpaperMode('picture');
           handleAppendLog(
             'AI',
             'success',
@@ -1280,6 +1296,7 @@ export function App({ initialUiMode }: AppProps) {
           });
         } else if (selfIntent.kind === 'reset-theme') {
           const resetRes = resetAppThemeAndBackground();
+          setWallpaperMode('none');
           setSettings((prev) => ({
             ...prev,
             themePreset: resetRes.defaultPreset,
@@ -1312,7 +1329,7 @@ export function App({ initialUiMode }: AppProps) {
             themePreset: 'custom',
             customTheme: extracted.customTheme,
           }));
-          applyThemeToDocument('custom', extracted.customTheme);
+          applyThemeToDocument('custom', extracted.customTheme, wallpaperMode, themeWallpaperId);
           handleAppendLog(
             'AI',
             'success',
@@ -1446,7 +1463,11 @@ export function App({ initialUiMode }: AppProps) {
         );
         const composedSystem = sanitizePromptAgainstPrivateSpace(
           composeUnifiedAgentSystemPrompt({
-            baseSystemPrompt: isGuideRequest ? buildTutorSystemPrompt() : settings.systemPrompt,
+            baseSystemPrompt: `${isGuideRequest ? buildTutorSystemPrompt() : settings.systemPrompt}${
+              askFirstMode
+                ? '\n\nMode: Ask first — if the request has key ambiguities or layout choices, ask 2-4 crisp clarifying questions first before generating full code.'
+                : ''
+            }`,
             agentProfile: settings.agentProfile,
             effortLevel: settings.effortLevel,
             thinkingLevel: settings.thinkingLevel,
@@ -1754,6 +1775,8 @@ export function App({ initialUiMode }: AppProps) {
 
   return (
     <div className="cx-app">
+      {/* Fixed Wallpaper Backdrop behind BOTH main chat & sidebar drawer */}
+      <div className="cx-wallpaper-layer" aria-hidden="true" />
       {/* Compact Top Header Bar with Easy / Pro IDE Toggle */}
       <header className="cx-header">
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -2170,6 +2193,23 @@ export function App({ initialUiMode }: AppProps) {
             <>
               {/* Pro Status Pills + Mode Chips (Turbo, Thinking, Context%, Stack, Modes) */}
               <div className="cx-mode-row">
+            <button
+              type="button"
+              className={`cx-chip ${composerMode === 'agent-pipeline' ? 'active' : ''}`}
+              onClick={() =>
+                setComposerMode((m) => (m === 'agent-pipeline' ? 'chat' : 'agent-pipeline'))
+              }
+            >
+              <Cpu size={11} /> Build
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${askFirstMode ? 'active' : ''}`}
+              onClick={() => setAskFirstMode((v) => !v)}
+              title="Clarify requirements before building"
+            >
+              <HelpCircle size={11} /> Ask first
+            </button>
             <button
               type="button"
               className={`cx-chip ${settings.turboMode ? 'free-active' : ''}`}
@@ -3107,17 +3147,37 @@ export function App({ initialUiMode }: AppProps) {
         open={themeModalOpen}
         activeTheme={settings.themePreset || 'obsidian-pro'}
         customTheme={settings.customTheme}
+        wallpaperMode={wallpaperMode}
+        themeWallpaperId={themeWallpaperId}
+        onSelectWallpaperMode={(mode) => {
+          saveWallpaperMode(mode);
+          setWallpaperMode(mode);
+          applyThemeToDocument(settings.themePreset, settings.customTheme, mode, themeWallpaperId);
+        }}
+        onSelectThemeWallpaper={(id) => {
+          saveThemeWallpaperId(id);
+          saveWallpaperMode('theme');
+          setThemeWallpaperId(id);
+          setWallpaperMode('theme');
+          applyThemeToDocument(settings.themePreset, settings.customTheme, 'theme', id);
+        }}
+        onWallpaperChanged={() => {
+          setWallpaperMode(loadWallpaperMode());
+          setThemeWallpaperId(loadThemeWallpaperId());
+        }}
         onClose={() => setThemeModalOpen(false)}
-        onSelectTheme={(themeId) =>
-          setSettings((prev) => ({ ...prev, themePreset: themeId }))
-        }
-        onUpdateCustomTheme={(custom) =>
+        onSelectTheme={(themeId) => {
+          applyThemeToDocument(themeId, settings.customTheme, wallpaperMode, themeWallpaperId);
+          setSettings((prev) => ({ ...prev, themePreset: themeId }));
+        }}
+        onUpdateCustomTheme={(custom) => {
+          applyThemeToDocument('custom', custom, wallpaperMode, themeWallpaperId);
           setSettings((prev) => ({
             ...prev,
             themePreset: 'custom',
             customTheme: custom,
-          }))
-        }
+          }));
+        }}
       />
     </div>
   );

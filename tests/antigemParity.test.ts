@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
+import { HistoryDrawer } from '../src/components/HistoryDrawer';
 import { IdeToolsModal } from '../src/components/IdeToolsModal';
 import { ModelPickerModal } from '../src/components/ModelPickerModal';
 import { SettingsModal } from '../src/components/SettingsModal';
+import { ThemeModal } from '../src/components/ThemeModal';
 import { buildAutoFailoverCandidates } from '../src/lib/aiClient';
 import {
   AGENT_PROFILES,
@@ -334,5 +336,66 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
     expect(ideHtml).toContain('14 Built-In MCP Tool Modules');
     expect(ideHtml).toContain('Network Interceptor');
     expect(ideHtml).toContain('Plugin Developer');
+
+    const themeHtml = renderToString(
+      createElement(ThemeModal, {
+        open: true,
+        activeTheme: 'obsidian-pro',
+        wallpaperMode: 'theme',
+        themeWallpaperId: 'twilight-peaks',
+        onClose: () => {},
+        onSelectTheme: () => {},
+        onUpdateCustomTheme: () => {},
+      })
+    );
+    expect(themeHtml).toContain("Theme&#x27;s");
+    expect(themeHtml).toContain('My picture');
+    expect(themeHtml).toContain('Twilight Peaks');
+    expect(themeHtml).toContain('Winter Night');
+
+    const drawerHtml = renderToString(
+      createElement(HistoryDrawer, {
+        open: true,
+        workspaces: [ws],
+        activeWorkspaceId: ws.id,
+        threads: [
+          {
+            id: 't_proj',
+            title: '11-Agent: Shop App',
+            createdAt: 1,
+            updatedAt: 1,
+            messages: [],
+          },
+          {
+            id: 't_gen',
+            title: 'Quick CSS question',
+            createdAt: 2,
+            updatedAt: 2,
+            messages: [],
+          },
+        ],
+        activeThreadId: 't_proj',
+        connectedCount: 2,
+        totalProviders: 344,
+        themePreset: 'obsidian-pro',
+        liveFilesCount: 0,
+        onClose: () => {},
+        onSwitchWorkspace: () => {},
+        onCreateWorkspace: () => {},
+        onNewChat: () => {},
+        onSelectThread: () => {},
+        onDeleteThread: () => {},
+        onOpenConnect: () => {},
+        onOpenSettings: () => {},
+        onOpenThemeStudio: () => {},
+        onOpenLiveFiles: () => {},
+        onOpenWorkbench: () => {},
+        onStartAgentBuild: () => {},
+        onStartCloneApp: () => {},
+        onOpenAccounts: () => {},
+      })
+    );
+    expect(drawerHtml).toContain('projects (1)');
+    expect(drawerHtml).toContain('General (1)');
   });
 });

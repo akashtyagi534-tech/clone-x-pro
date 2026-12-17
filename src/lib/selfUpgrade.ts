@@ -11,6 +11,8 @@ import {
   clearSavedBgImage,
   resolveThemeCssVars,
   saveBgImageSafely,
+  saveWallpaperMode,
+  type WallpaperMode,
 } from './themes';
 import type {
   AppSettings,
@@ -135,17 +137,26 @@ export function detectSelfUpgradeIntent(
     /\bself[- ]?upgrade\b/,
   ];
 
-  const isSelf = selfPhrases.some((re) => re.test(text));
-  if (!isSelf) return { isSelfUpgrade: false, kind: 'code' };
-
   const explicitCodeWords =
     /\.(ts|tsx|css|java|yml|yaml|json)\b|\b(component|modal|hook|gradle|workflow|github|button|feature|logic|function|bug|crash|api)\b/.test(
       text
     );
   const themeWords =
-    /\b(theme|themes|color|colors|colour|colours|rang|palette|accent|background|dark mode|light mode|neon|cyberpunk|pink|gulabi|red|lal|blue|neela|green|hara|purple|violet|gold|golden|pastel|obsidian)\b/.test(
+    /\b(th[ei]{1,2}a?m[es]*|theem|color|colors|colour|colours|rang|palette|accent|background|backround|wallpaper|walpepar|dark mode|light mode|neon|cyberpunk|pink|gulabi|red|lal|blue|neela|green|hara|purple|violet|gold|golden|pastel|obsidian)\b/.test(
       text
     );
+  const directThemeAction =
+    /\b(add|apply|set|enable|use|switch|change|badl|lagao|lgao|dalo|daalo|dallo|banao|bano|bna|karo|kro|chahiye)\b/.test(
+      text
+    );
+
+  // Text-only theme / color request (e.g., "red neon theam add karo") applies locally with zero PAT
+  if (!separateAppIntent && !explicitCodeWords && /\b(th[ei]{1,2}a?m[es]*|theem|palette|dark mode|light mode|wallpaper|walpepar)\b/.test(text) && directThemeAction) {
+    return { isSelfUpgrade: true, kind: 'theme' };
+  }
+
+  const isSelf = selfPhrases.some((re) => re.test(text));
+  if (!isSelf) return { isSelfUpgrade: false, kind: 'code' };
 
   return {
     isSelfUpgrade: true,
@@ -372,7 +383,11 @@ export async function setAppBackgroundFromImage(params: {
     quality: number
   ) => Promise<{ dataUrl: string; base64: string; mimeType: string }>;
   saveBgFn?: (dataUrl: string) => { ok: boolean; error?: string };
-  applyThemeFn?: (themeId?: string, customTheme?: CustomThemeConfig) => void;
+  applyThemeFn?: (
+    themeId?: string,
+    customTheme?: CustomThemeConfig,
+    wallpaperModeOverride?: WallpaperMode
+  ) => void;
 }): Promise<{
   ok: boolean;
   dataUrl: string;
@@ -411,7 +426,8 @@ export async function setAppBackgroundFromImage(params: {
     }
   }
 
-  applyThemeFn(currentThemeId, currentCustomTheme);
+  saveWallpaperMode('picture');
+  applyThemeFn(currentThemeId, currentCustomTheme, 'picture');
   const approxKb = Math.max(1, Math.round((finalDataUrl.length * 3) / 4 / 1024));
   return {
     ok: true,
@@ -422,13 +438,18 @@ export async function setAppBackgroundFromImage(params: {
 }
 
 export function resetAppThemeAndBackground(
-  applyThemeFn: (themeId?: string, customTheme?: CustomThemeConfig) => void = applyThemeToDocument
+  applyThemeFn: (
+    themeId?: string,
+    customTheme?: CustomThemeConfig,
+    wallpaperModeOverride?: WallpaperMode
+  ) => void = applyThemeToDocument
 ): {
   defaultPreset: 'obsidian-pro';
   defaultCustomTheme: CustomThemeConfig;
 } {
   clearSavedBgImage();
-  applyThemeFn('obsidian-pro', DEFAULT_CUSTOM_THEME);
+  saveWallpaperMode('none');
+  applyThemeFn('obsidian-pro', DEFAULT_CUSTOM_THEME, 'none');
   return {
     defaultPreset: 'obsidian-pro',
     defaultCustomTheme: { ...DEFAULT_CUSTOM_THEME },

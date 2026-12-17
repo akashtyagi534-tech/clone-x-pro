@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import {
+  ChevronDown,
+  ChevronRight,
   CopyPlus,
   Cpu,
   Download,
@@ -72,12 +74,24 @@ export function HistoryDrawer({
   const [search, setSearch] = useState('');
   const [gridOpen, setGridOpen] = useState(false);
   const [newWsName, setNewWsName] = useState('');
+  const [projectsOpen, setProjectsOpen] = useState(true);
+  const [generalOpen, setGeneralOpen] = useState(true);
 
   if (!open) return null;
 
   const filtered = threads.filter((t) =>
     t.title.toLowerCase().includes(search.trim().toLowerCase())
   );
+
+  const projectThreads = filtered.filter(
+    (t) =>
+      t.title.startsWith('11-Agent:') ||
+      t.title.startsWith('Clone:') ||
+      t.title.startsWith('Fix:') ||
+      t.messages.some((m) => m.mode === 'agent-pipeline' || m.mode === 'clone-app' || Boolean(m.agentSteps?.length))
+  );
+  const projectIds = new Set(projectThreads.map((t) => t.id));
+  const generalThreads = filtered.filter((t) => !projectIds.has(t.id));
 
   const exportThreadMarkdown = (thread: ChatThread) => {
     const md = thread.messages
@@ -123,7 +137,7 @@ export function HistoryDrawer({
             display: 'flex',
             flexDirection: 'column',
             gap: 6,
-            background: 'var(--bg-canvas)',
+            background: 'rgba(255, 255, 255, 0.03)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
@@ -211,72 +225,145 @@ export function HistoryDrawer({
               No saved sessions yet. Conversations are persisted locally on device.
             </div>
           ) : (
-            filtered.map((thread) => {
-              const active = thread.id === activeThreadId;
-              return (
-                <div
-                  key={thread.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    padding: '9px 10px',
-                    borderRadius: 10,
-                    marginBottom: 4,
-                    background: active ? 'var(--bg-elevated)' : 'transparent',
-                    border: active
-                      ? '1px solid var(--border-strong)'
-                      : '1px solid transparent',
-                    cursor: 'pointer',
-                  }}
-                  onClick={() => {
-                    onSelectThread(thread.id);
-                    onClose();
-                  }}
-                >
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div
-                      style={{
-                        fontSize: 13,
-                        fontWeight: active ? 600 : 500,
-                        whiteSpace: 'nowrap',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                      }}
-                    >
-                      {thread.title}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                      {thread.messages.length} msgs
-                    </div>
-                  </div>
+            <>
+              {projectThreads.length > 0 && (
+                <div style={{ marginBottom: 6 }}>
                   <button
                     type="button"
-                    className="cx-icon-btn"
-                    style={{ width: 28, height: 28 }}
-                    title="Export Markdown"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      exportThreadMarkdown(thread);
-                    }}
+                    className="cx-section-toggle"
+                    onClick={() => setProjectsOpen((v) => !v)}
                   >
-                    <Download size={13} />
+                    <span>{`projects (${projectThreads.length})`}</span>
+                    {projectsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                   </button>
-                  <button
-                    type="button"
-                    className="cx-icon-btn"
-                    style={{ width: 28, height: 28, color: '#f87171' }}
-                    title="Delete session"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteThread(thread.id);
-                    }}
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                  {projectsOpen &&
+                    projectThreads.map((thread) => {
+                      const active = thread.id === activeThreadId;
+                      return (
+                        <div
+                          key={thread.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            padding: '8px 10px',
+                            borderRadius: 10,
+                            marginBottom: 4,
+                            background: active ? 'var(--accent-soft)' : 'transparent',
+                            border: active ? '1px solid var(--accent-soft-border)' : '1px solid transparent',
+                            cursor: 'pointer',
+                          }}
+                          onClick={() => {
+                            onSelectThread(thread.id);
+                            onClose();
+                          }}
+                        >
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 13, fontWeight: active ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {thread.title}
+                            </div>
+                            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                              {thread.messages.length} msgs
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="cx-icon-btn"
+                            style={{ width: 28, height: 28 }}
+                            title="Export Markdown"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              exportThreadMarkdown(thread);
+                            }}
+                          >
+                            <Download size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="cx-icon-btn"
+                            style={{ width: 28, height: 28, color: '#f87171' }}
+                            title="Delete session"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteThread(thread.id);
+                            }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      );
+                    })}
                 </div>
-              );
-            })
+              )}
+
+              <div>
+                <button
+                  type="button"
+                  className="cx-section-toggle"
+                  onClick={() => setGeneralOpen((v) => !v)}
+                >
+                  <span>{`General (${generalThreads.length})`}</span>
+                  {generalOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                </button>
+                {generalOpen &&
+                  generalThreads.map((thread) => {
+                    const active = thread.id === activeThreadId;
+                    return (
+                      <div
+                        key={thread.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '8px 10px',
+                          borderRadius: 10,
+                          marginBottom: 4,
+                          background: active ? 'var(--accent-soft)' : 'transparent',
+                          border: active ? '1px solid var(--accent-soft-border)' : '1px solid transparent',
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => {
+                          onSelectThread(thread.id);
+                          onClose();
+                        }}
+                      >
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: active ? 600 : 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {thread.title}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {thread.messages.length} msgs
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="cx-icon-btn"
+                          style={{ width: 28, height: 28 }}
+                          title="Export Markdown"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            exportThreadMarkdown(thread);
+                          }}
+                        >
+                          <Download size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="cx-icon-btn"
+                          style={{ width: 28, height: 28, color: '#f87171' }}
+                          title="Delete session"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteThread(thread.id);
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            </>
           )}
         </div>
 

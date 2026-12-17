@@ -1,12 +1,23 @@
 import { useState } from 'react';
-import { Check, Palette, RotateCcw, Sparkles, X } from 'lucide-react';
+import { Check, Image as ImageIcon, Palette, RotateCcw, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { fileToImageAttachment } from '../lib/mediaAnalyzer';
+import { setAppBackgroundFromImage } from '../lib/selfUpgrade';
 import {
   DEFAULT_CUSTOM_THEME,
   THEME_CATEGORIES,
   THEME_GALLERY,
+  THEME_WALLPAPERS,
+  applyThemeToDocument,
+  clearSavedBgImage,
   isLightHex,
+  loadSavedBgImage,
+  loadThemeWallpaperId,
+  loadWallpaperMode,
   mixHex,
   normalizeThemeId,
+  saveThemeWallpaperId,
+  saveWallpaperMode,
+  type WallpaperMode,
 } from '../lib/themes';
 import type { CustomThemeConfig, ThemeCategory, ThemePreset } from '../types/ai';
 
@@ -14,6 +25,11 @@ interface ThemeModalProps {
   open: boolean;
   activeTheme: ThemePreset;
   customTheme?: CustomThemeConfig;
+  wallpaperMode?: WallpaperMode;
+  themeWallpaperId?: string;
+  onSelectWallpaperMode?: (mode: WallpaperMode) => void;
+  onSelectThemeWallpaper?: (wallpaperId: string) => void;
+  onWallpaperChanged?: () => void;
   onClose: () => void;
   onSelectTheme: (themeId: ThemePreset) => void;
   onUpdateCustomTheme: (custom: CustomThemeConfig) => void;
@@ -31,13 +47,44 @@ export function ThemeModal({
   open,
   activeTheme,
   customTheme,
+  wallpaperMode: wallpaperModeProp,
+  themeWallpaperId: themeWallpaperIdProp,
+  onSelectWallpaperMode,
+  onSelectThemeWallpaper,
+  onWallpaperChanged,
   onClose,
   onSelectTheme,
   onUpdateCustomTheme,
 }: ThemeModalProps) {
   const [categoryFilter, setCategoryFilter] = useState<'all' | ThemeCategory>('all');
+  const [localMode, setLocalMode] = useState<WallpaperMode>(() => loadWallpaperMode());
+  const [localWallId, setLocalWallId] = useState<string>(() => loadThemeWallpaperId());
+  const [savedPicUrl, setSavedPicUrl] = useState<string>(() => loadSavedBgImage());
+  const [uploadMsg, setUploadMsg] = useState<string | null>(null);
 
   if (!open) return null;
+
+  const activeWallpaperMode = wallpaperModeProp ?? localMode;
+  const activeWallpaperId = themeWallpaperIdProp ?? localWallId;
+
+  const handleSetMode = (mode: WallpaperMode) => {
+    saveWallpaperMode(mode);
+    setLocalMode(mode);
+    onSelectWallpaperMode?.(mode);
+    applyThemeToDocument(activeTheme, customTheme, mode, activeWallpaperId);
+    onWallpaperChanged?.();
+  };
+
+  const handlePickWallpaperPreset = (wallpaperId: string) => {
+    saveThemeWallpaperId(wallpaperId);
+    saveWallpaperMode('theme');
+    setLocalWallId(wallpaperId);
+    setLocalMode('theme');
+    onSelectThemeWallpaper?.(wallpaperId);
+    onSelectWallpaperMode?.('theme');
+    applyThemeToDocument(activeTheme, customTheme, 'theme', wallpaperId);
+    onWallpaperChanged?.();
+  };
 
   const normalizedActive = normalizeThemeId(activeTheme);
   const currentCustom: CustomThemeConfig = {
@@ -125,7 +172,7 @@ export function ThemeModal({
           })}
         </div>
 
-        {/* Scrollable 2-Column Live Preview Grid + Customizer */}
+        {/* Scrollable 2-Column Live Preview Grid + Wallpaper Mode + Customizer */}
         <div
           style={{
             flex: 1,
@@ -136,6 +183,139 @@ export function ThemeModal({
             gap: 14,
           }}
         >
+          {/* Chat Wallpaper Mode Segmented Selector: Theme's | None | My picture */}
+          <div className="cx-custom-theme-box">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                <ImageIcon size={15} color="var(--accent-primary)" />
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    Chat &amp; Sidebar Wallpaper
+                  </div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                    Visible behind both main chat &amp; sidebar drawer
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 4, background: 'var(--bg-canvas)', padding: 3, borderRadius: 10, border: '1px solid var(--border-subtle)' }}>
+                {(
+                  [
+                    { id: 'theme', label: "Theme's" },
+                    { id: 'none', label: 'None' },
+                    { id: 'picture', label: 'My picture' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`cx-chip ${activeWallpaperMode === opt.id ? 'active' : ''}`}
+                    style={{ padding: '4px 9px', fontSize: 11.5 }}
+                    onClick={() => handleSetMode(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {activeWallpaperMode === 'theme' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+                {THEME_WALLPAPERS.map((wp) => {
+                  const picked = activeWallpaperId === wp.id;
+                  return (
+                    <button
+                      key={wp.id}
+                      type="button"
+                      onClick={() => handlePickWallpaperPreset(wp.id)}
+                      style={{
+                        textAlign: 'left',
+                        padding: 8,
+                        borderRadius: 10,
+                        border: picked ? '2px solid var(--accent-primary)' : '1px solid var(--border-subtle)',
+                        background: wp.previewGradient,
+                        color: '#ffffff',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        minHeight: 54,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, fontWeight: 700 }}>
+                        <span>{wp.name}</span>
+                        {picked && <Check size={13} />}
+                      </div>
+                      <span style={{ fontSize: 10, opacity: 0.85 }}>{wp.subtitle}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeWallpaperMode === 'picture' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                {savedPicUrl && (
+                  <img
+                    src={savedPicUrl}
+                    alt="Active wallpaper"
+                    style={{ width: 48, height: 48, borderRadius: 8, objectFit: 'cover', border: '1px solid var(--border-strong)' }}
+                  />
+                )}
+                <label className="cx-secondary-btn" style={{ cursor: 'pointer', fontSize: 12, padding: '6px 11px' }}>
+                  <Upload size={13} /> {savedPicUrl ? 'Change Picture' : 'Choose Picture'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      void (async () => {
+                        try {
+                          const img = await fileToImageAttachment(file);
+                          const res = await setAppBackgroundFromImage({
+                            imageDataUrl: img.dataUrl,
+                            imageName: img.name,
+                            currentThemeId: activeTheme,
+                            currentCustomTheme: customTheme,
+                          });
+                          if (!res.ok) {
+                            setUploadMsg(res.error || 'Could not apply picture.');
+                            return;
+                          }
+                          setSavedPicUrl(res.dataUrl);
+                          setLocalMode('picture');
+                          onSelectWallpaperMode?.('picture');
+                          onWallpaperChanged?.();
+                          setUploadMsg(`Picture applied live (${res.approxKb} KB)!`);
+                        } catch (err) {
+                          setUploadMsg((err as Error).message);
+                        }
+                      })();
+                    }}
+                  />
+                </label>
+                {savedPicUrl && (
+                  <button
+                    type="button"
+                    className="cx-copy-btn"
+                    style={{ color: '#f87171', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    onClick={() => {
+                      clearSavedBgImage();
+                      setSavedPicUrl('');
+                      handleSetMode('none');
+                      setUploadMsg('Removed picture wallpaper.');
+                    }}
+                  >
+                    <Trash2 size={12} /> Remove
+                  </button>
+                )}
+                {uploadMsg && <span className="cx-badge connected">{uploadMsg}</span>}
+              </div>
+            )}
+          </div>
+
           <div className="cx-theme-grid">
             {visibleThemes.map((theme) => {
               const selected = normalizedActive === theme.id;

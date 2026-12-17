@@ -20,7 +20,7 @@ import {
   validateThemeCssVars,
   verifySelfUpgradePreFlight,
 } from '../src/lib/selfUpgrade';
-import { SELF_BG_IMAGE_STORAGE_KEY } from '../src/lib/themes';
+import { SELF_BG_IMAGE_STORAGE_KEY, applyThemeToDocument } from '../src/lib/themes';
 import { DEFAULT_PROVIDER_CONFIGS, DEFAULT_SETTINGS } from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig, SelfUpgradeStatus } from '../src/types/ai';
 
@@ -54,6 +54,10 @@ describe('Chat-Driven Self-Upgrade Engine', () => {
     expect(detectSelfUpgradeIntent('modify yourself to update your own UI footer')).toEqual({
       isSelfUpgrade: true,
       kind: 'code',
+    });
+    expect(detectSelfUpgradeIntent('red neon theam add karo')).toEqual({
+      isSelfUpgrade: true,
+      kind: 'theme',
     });
 
     // Direct Image-to-Background intents (require attached image)
@@ -249,7 +253,9 @@ FILE: src/App.tsx
         return { dataUrl: compact, base64: 'mock', mimeType: 'image/jpeg' };
       };
 
-      // 1. Primary compression pass (1024px @ 0.72)
+      // 1. Primary compression pass (1024px @ 0.72) from "Iski theam bana ke upne me dallo"
+      const bgIntent = detectSelfUpgradeIntent('Iski theam bana ke upne me dallo', true);
+      expect(bgIntent).toEqual({ isSelfUpgrade: true, kind: 'set-bg' });
       const pass1 = await setAppBackgroundFromImage({
         imageDataUrl: 'data:image/png;base64,ORIGINAL',
         compressFn: mockCompress,
@@ -260,6 +266,13 @@ FILE: src/App.tsx
       expect(store.get(SELF_BG_IMAGE_STORAGE_KEY)).toContain('data:image/jpeg');
       expect(attrs.get('data-has-bg-image')).toBe('true');
       expect(styles.get('--bg-image')).toContain('url(');
+
+      // 1b. Text-only "red neon theam add karo" updates --accent-primary synchronously with zero PAT/API calls
+      const textThemeIntent = detectSelfUpgradeIntent('red neon theam add karo', false);
+      expect(textThemeIntent).toEqual({ isSelfUpgrade: true, kind: 'theme' });
+      const extractedRed = extractCustomThemeFromPrompt('red neon theam add karo');
+      applyThemeToDocument('custom', extractedRed.customTheme);
+      expect(styles.get('--accent-primary')).toBe('#ef4444');
 
       // 2. Simulated localStorage quota failure triggers automatic 768px @ 0.58 compression fallback
       failLargeWriteOnce = true;
