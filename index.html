@@ -6,13 +6,103 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#0D0D12" />
+    <meta name="theme-color" content="#14141C" />
     <meta name="color-scheme" content="dark" />
-    <link rel="icon" type="image/png" href="/icon-192.png" />
+    <link rel="icon" type="image/png" href="./icon-192.png" />
     <title>Clone X Pro</title>
+    <style>
+      html, body, #root {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #14141C;
+        color: #F8FAFC;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      }
+      .cx-boot-fallback {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        height: 100%;
+        gap: 10px;
+        text-align: center;
+        padding: 24px;
+      }
+    </style>
+    <script>
+      (function () {
+        var pendingErrors = [];
+
+        function escapeHtml(s) {
+          return String(s || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;');
+        }
+
+        function renderErrorNow(title, detail) {
+          var root = document.getElementById('root');
+          if (!root) {
+            pendingErrors.push({ title: title, detail: detail });
+            return;
+          }
+          if (root.getAttribute('data-cx-mounted') === '1') {
+            var banner = document.createElement('div');
+            banner.style.cssText =
+              'position:fixed;left:12px;right:12px;bottom:12px;z-index:99999;background:#2a1215;border:1px solid #ef4444;color:#fecaca;padding:12px;border-radius:10px;font-size:12px;max-height:40vh;overflow:auto;';
+            banner.innerText = title + '\n' + detail;
+            document.body.appendChild(banner);
+            return;
+          }
+          root.innerHTML =
+            '<div style="padding:24px;background:#14141C;color:#F8FAFC;min-height:100vh;box-sizing:border-box;overflow:auto;">' +
+            '<h2 style="margin:0 0 8px;color:#f87171;font-size:17px;">' + escapeHtml(title) + '</h2>' +
+            '<p style="margin:0 0 12px;font-size:13px;color:#9CA3AF;">Clone X Pro encountered a startup error inside WebView.</p>' +
+            '<pre style="white-space:pre-wrap;word-break:break-word;background:#0D0D12;border:1px solid #262635;border-radius:10px;padding:12px;font-size:12px;color:#fca5a5;">' +
+            escapeHtml(detail) +
+            '</pre>' +
+            '<button onclick="try{localStorage.clear();}catch(e){}location.reload();" style="margin-top:12px;padding:10px 14px;border-radius:8px;border:none;background:#6366f1;color:#fff;font-weight:600;cursor:pointer;">Reset Local Data &amp; Reload</button>' +
+            '</div>';
+        }
+
+        document.addEventListener('DOMContentLoaded', function () {
+          while (pendingErrors.length > 0) {
+            var item = pendingErrors.shift();
+            renderErrorNow(item.title, item.detail);
+          }
+        });
+
+        window.addEventListener('error', function (ev) {
+          var target = ev && ev.target;
+          var info =
+            ev && ev.error && ev.error.stack
+              ? ev.error.stack
+              : target && target.tagName
+                ? 'Failed to load ' + target.tagName + ': ' + (target.src || target.href || 'unknown')
+                : ev && ev.message
+                  ? ev.message + ' (' + (ev.filename || '') + ':' + (ev.lineno || 0) + ')'
+                  : 'Unknown script error';
+          renderErrorNow('Runtime Error', info);
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (ev) {
+          var reason = ev && ev.reason
+            ? (ev.reason.stack || ev.reason.message || String(ev.reason))
+            : 'Unhandled Promise Rejection';
+          renderErrorNow('Unhandled Promise Rejection', reason);
+        });
+      })();
+    </script>
   </head>
-  <body class="bg-[#0D0D12] text-white antialiased selection:bg-indigo-500/30">
-    <div id="root"></div>
+  <body class="bg-[#14141C] text-white antialiased selection:bg-indigo-500/30">
+    <div id="root">
+      <div class="cx-boot-fallback">
+        <div style="font-size:18px;font-weight:700;letter-spacing:-0.02em;">Clone X Pro</div>
+        <div style="font-size:13px;color:#9CA3AF;">Initializing workspace...</div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

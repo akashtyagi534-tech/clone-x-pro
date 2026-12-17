@@ -13,6 +13,8 @@ export type ProviderFilterTab =
 const LIVE_CATALOG_CACHE_KEY = 'clonex_pro_live_catalog_v1';
 const metadata = rawMetadata as ProviderMetadataFile;
 
+export const BOOTSTRAP_PROVIDERS: CatalogProvider[] = metadata.extraProviders.slice(0, 3);
+
 export interface LoadedCatalog {
   providers: CatalogProvider[];
   source: 'bundled' | 'live';
@@ -32,7 +34,7 @@ export async function loadInitialCatalog(): Promise<LoadedCatalog> {
     // Ignore malformed cache and load bundled catalog.json
   }
 
-  const res = await fetch('/catalog.json');
+  const res = await fetch('./catalog.json');
   if (!res.ok) {
     throw new Error(`Unable to load provider catalog (${res.status})`);
   }
@@ -94,9 +96,10 @@ export function customDefinitionToProvider(def: CustomProviderDefinition): Catal
 }
 
 export function isProviderConnected(
-  provider: CatalogProvider,
+  provider?: CatalogProvider | null,
   config?: ProviderConfig
 ): boolean {
+  if (!provider) return false;
   if (!config) {
     return provider.authModes[0] === 'keyless' && Boolean(provider.api.trim());
   }

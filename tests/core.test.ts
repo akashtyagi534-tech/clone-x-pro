@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createElement } from 'react';
+import { renderToString } from 'react-dom/server';
+import App from '../src/App';
 import {
   customDefinitionToProvider,
   filterProviders,
@@ -247,5 +250,13 @@ describe('Protocol Builders, SSE Parsing & Thinking Extraction', () => {
     const split = splitThinkingBlocks('<think>Analyzing bug</think>Fixed code here.');
     expect(split.reasoning).toBe('Analyzing bug');
     expect(split.content).toBe('Fixed code here.');
+  });
+});
+
+describe('Initial App Render Smoke Test', () => {
+  it('renders App safely without localStorage or fetched catalog', () => {
+    const html = renderToString(createElement(App));
+    expect(html).toContain('Clone X Pro');
+    expect(html).toContain('openai-fast');
   });
 });

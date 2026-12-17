@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APK_NAME: CloneXPro-v1.0.0.apk
+  APK_NAME: CloneXPro-v1.0.1.apk
 
 jobs:
   build-apk:
@@ -120,10 +120,10 @@ jobs:
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CloneXPro-v1.0.0-apk
+          name: CloneXPro-v1.0.1-apk
           path: |
-            artifacts/CloneXPro-v1.0.0.apk
-            artifacts/CloneXPro-v1.0.0.apk.sha256
+            artifacts/CloneXPro-v1.0.1.apk
+            artifacts/CloneXPro-v1.0.1.apk.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -131,26 +131,26 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.0.0"
+          TAG="v1.0.1"
           NOTES=$(cat <<'EOF'
-          ## Clone X Pro (`com.clonex.pro`) — v1.0.0
+          ## Clone X Pro (`com.clonex.pro`) — v1.0.1
 
-          Dark-themed multi-AI aggregator & mobile coding assistant built with React, TypeScript, Vite, and Capacitor Android.
+          Fixes startup black-screen crash on initial render, sets relative Vite asset paths (`base: './'`), adds boot-time WebView error overlay + React ErrorBoundary, and keeps `#14141C` charcoal splash fallback.
 
           ### Highlights
-          - **343+ Provider Directory (`models.dev` + custom):** Instant live search, auth badges (`key`, `sign in`, `key · server login`), and Custom OpenAI-Compatible Provider builder.
-          - **Free / Ready-to-Use Filter:** Filter free-tier providers and models in one tap, plus optional keyless/local endpoint routing (Ollama, LM Studio, custom proxies).
+          - **344+ Provider Directory (`models.dev` + custom):** Instant live search, auth badges (`key`, `sign in`, `key · server login`), and Custom OpenAI-Compatible Provider builder.
+          - **Keyless Out-of-the-Box + Free Tier 1-Click Setup:** Pre-configured keyless `pollinations` (`openai-fast`) plus instant 1-tap key setup for Gemini AI Studio, Groq, OpenRouter `:free`, Cerebras, and Mistral.
           - **Multi-Key Rotation & 429 Fallback:** Save multiple API keys per provider with Failover or Round-Robin rotation and automatic `Retry-After` cooldowns.
           - **Native Android SSE Streaming:** Custom `NativeAiHttp` Capacitor bridge enables CORS-free token streaming across all providers.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" --clobber
-            gh release edit "$TAG" --title "Clone X Pro v1.0.0" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "Clone X Pro v1.0.1" --notes "$NOTES" --latest
           else
             gh release create "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" \
               --target "$GITHUB_SHA" \
-              --title "Clone X Pro v1.0.0" \
+              --title "Clone X Pro v1.0.1" \
               --notes "$NOTES" \
               --latest
           fi

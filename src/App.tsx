@@ -16,6 +16,7 @@ import { ProviderDrawer } from './components/ProviderDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { sendChatWithRotation } from './lib/aiClient';
 import {
+  BOOTSTRAP_PROVIDERS,
   customDefinitionToProvider,
   isProviderConnected,
   loadInitialCatalog,
@@ -70,7 +71,7 @@ const STARTER_PROMPTS = [
 ];
 
 export function App() {
-  const [baseProviders, setBaseProviders] = useState<CatalogProvider[]>([]);
+  const [baseProviders, setBaseProviders] = useState<CatalogProvider[]>(() => BOOTSTRAP_PROVIDERS);
   const [catalogSource, setCatalogSource] = useState<'bundled' | 'live'>('bundled');
   const [customProviders, setCustomProviders] = useState<CustomProviderDefinition[]>(() =>
     loadCustomProviders()
@@ -406,7 +407,8 @@ export function App() {
           <div className="cx-model-pill-text">
             <span className="cx-model-pill-provider">
               {activeProvider?.name || selection.providerId}
-              {settings.useFreeBuiltInMode && !isProviderConnected(activeProvider, activeConfig)
+              {settings.useFreeBuiltInMode &&
+              !(activeProvider ? isProviderConnected(activeProvider, activeConfig) : false)
                 ? ' · Free Endpoint'
                 : ''}
             </span>
