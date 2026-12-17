@@ -18,11 +18,19 @@ import {
   parseRetryAfterMs,
   selectNextApiKey,
 } from '../src/lib/keyRotation';
-import { buildRequestSpec, parseSsePayloadLine } from '../src/lib/aiClient';
+import {
+  buildAutoFailoverCandidates,
+  buildRequestSpec,
+  clearAllRouteCooldowns,
+  executeWithAutoFailover,
+  parseSsePayloadLine,
+} from '../src/lib/aiClient';
+import { ChatMessageView } from '../src/components/ChatMessageView';
 import {
   ELEVEN_AGENT_DEFINITIONS,
   extractGeneratedFiles,
   getStackAgentDefinitions,
+  runElevenAgentPipeline,
 } from '../src/lib/agentPipeline';
 import {
   RateLimitCooldownError,
@@ -427,5 +435,365 @@ describe('Self-Healing Pollinations Discovery & Fallback', () => {
       '{"error":"Free limit reached: 1 reply every 45 seconds per network. Retry after 23s"}'
     );
     expect(ms).toBe(23_000);
+  });
+});
+
+describe('Instant Multi-Provider Auto-Failover Router', () => {
+  it('orders active provider -> configured API key providers -> keyless backups', () => {
+    const providersById: Record<string, CatalogProvider> = {
+      pollinations: {
+        id: 'pollinations',
+        name: 'Pollinations (Free Keyless)',
+        api: 'https://text.pollinations.ai/openai',
+        exactChatEndpoint: true,
+        protocol: 'openai',
+        authBadges: ['keyless'],
+        authModes: ['keyless'],
+        env: [],
+        doc: '',
+        freeTier: true,
+        models: [{ id: 'openai', name: 'openai', free: true }],
+      },
+      google: {
+        id: 'google',
+        name: 'Google Gemini',
+        api: 'https://generativelanguage.googleapis.com/v1beta',
+        protocol: 'gemini',
+        authBadges: ['key'],
+        authModes: ['key'],
+        env: ['GEMINI_API_KEY'],
+        doc: '',
+        freeTier: true,
+        models: [{ id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', free: true }],
+      },
+    };
+
+    const configs: Record<string, ProviderConfig> = {
+      ...DEFAULT_PROVIDER_CONFIGS,
+      google: {
+        providerId: 'google',
+        authMode: 'key',
+        keys: [
+          {
+            id: 'g1',
+            label: 'Gemini Key',
+            key: 'AIzaTestKey123',
+            enabled: true,
+            requestsCount: 0,
+          },
+        ],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'gemini-2.5-flash',
+      },
+    };
+
+    const chain = buildAutoFailoverCandidates({
+      providersById,
+      configs,
+      settings: DEFAULT_SETTINGS,
+      primaryProviderId: 'pollinations',
+      primaryModelId: 'openai',
+      rankedPollinations: ['openai', 'gpt-oss'],
+    });
+
+    expect(chain[0].provider.id).toBe('pollinations');
+    expect(chain[1].provider.id).toBe('google');
+    expect(chain.slice(2).some((c) => c.modelId === 'gpt-oss')).toBe(true);
+  });
+
+  it('switches in <1s on 429/empty responses and skips cooled-down routes cleanly', async () => {
+    clearAllRouteCooldowns();
+    const originalFetch = globalThis.fetch;
+    const calls: string[] = [];
+    const progressEvents: Array<{ providerId: string; switchBadge?: string }> = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      calls.push(url);
+      if (url.includes('pollinations.ai/models')) {
+        return new Response(
+          JSON.stringify([{ name: 'openai', output_modalities: ['text'], aliases: ['openai'] }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('text.pollinations.ai/openai')) {
+        return new Response('{"error":"Rate limit reached"}', { status: 429 });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Instant Gemini fallback OK' }] } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 502 });
+    }) as typeof fetch;
+
+    try {
+      const providersById: Record<string, CatalogProvider> = {
+        pollinations: catalogData.providers.find((p) => p.id === 'pollinations')!,
+        google: catalogData.providers.find((p) => p.id === 'google')!,
+      };
+      const configs: Record<string, ProviderConfig> = {
+        ...DEFAULT_PROVIDER_CONFIGS,
+        google: {
+          providerId: 'google',
+          authMode: 'key',
+          keys: [{ id: 'g1', label: 'Primary', key: 'AIzaMockKey', enabled: true, requestsCount: 0 }],
+          rotationMode: 'failover',
+          roundRobinIndex: 0,
+          selectedModelId: 'gemini-2.5-flash',
+        },
+      };
+
+      const res = await executeWithAutoFailover({
+        providersById,
+        configs,
+        settings: DEFAULT_SETTINGS,
+        primaryProviderId: 'pollinations',
+        primaryModelId: 'openai',
+        messages: [{ id: 'u1', role: 'user', content: 'hi', createdAt: 1 }],
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onProgress: (p) => progressEvents.push({ providerId: p.providerId, switchBadge: p.switchBadge }),
+      });
+
+      expect(res.providerId).toBe('google');
+      expect(res.content).toContain('Instant Gemini fallback OK');
+      expect(res.switchBadge).toBe('Switched: Pollinations → Gemini (Free)');
+      expect(progressEvents.some((e) => e.switchBadge === 'Switched: Pollinations → Gemini (Free)')).toBe(
+        true
+      );
+
+      // Next request must skip cooled-down Pollinations immediately (no extra fetch to pollinations)
+      calls.length = 0;
+      const res2 = await executeWithAutoFailover({
+        providersById,
+        configs,
+        settings: DEFAULT_SETTINGS,
+        primaryProviderId: 'pollinations',
+        primaryModelId: 'openai',
+        messages: [{ id: 'u2', role: 'user', content: 'hi again', createdAt: 2 }],
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onProgress: () => {},
+      });
+      expect(res2.providerId).toBe('google');
+      expect(calls.some((u) => u.includes('text.pollinations.ai/openai'))).toBe(false);
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearAllRouteCooldowns();
+    }
+  });
+
+  it('throws RateLimitCooldownError only when ALL Ready providers are on cooldown & renders header pill', async () => {
+    clearAllRouteCooldowns();
+    const originalFetch = globalThis.fetch;
+
+    globalThis.fetch = (async () => {
+      return new Response('{"error":"Rate limit"}', {
+        status: 429,
+        headers: { 'Retry-After': '14' },
+      });
+    }) as typeof fetch;
+
+    try {
+      const providersById: Record<string, CatalogProvider> = {
+        pollinations: catalogData.providers.find((p) => p.id === 'pollinations')!,
+      };
+      await expect(
+        executeWithAutoFailover({
+          providersById,
+          configs: DEFAULT_PROVIDER_CONFIGS,
+          settings: { ...DEFAULT_SETTINGS, useFreeBuiltInMode: false, autoFallbackProviders: false },
+          primaryProviderId: 'pollinations',
+          primaryModelId: 'openai',
+          messages: [{ id: 'u1', role: 'user', content: 'test', createdAt: 1 }],
+          signal: new AbortController().signal,
+          onUpdateConfig: () => {},
+          onProgress: () => {},
+        })
+      ).rejects.toBeInstanceOf(RateLimitCooldownError);
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearAllRouteCooldowns();
+    }
+
+    const msgHtml = renderToString(
+      createElement(ChatMessageView, {
+        message: {
+          id: 'm1',
+          role: 'assistant',
+          content: 'Recovered seamlessly',
+          createdAt: Date.now(),
+          providerName: 'Google Gemini',
+          modelId: 'gemini-2.5-flash',
+          isFree: true,
+          switchBadge: 'Switched: Pollinations → Gemini (Free)',
+        },
+      })
+    );
+    expect(msgHtml).toContain('Switched: Pollinations → Gemini (Free)');
+  });
+
+  it('keeps multi-step agent pipeline running seamlessly across mid-run 429 failover', async () => {
+    clearAllRouteCooldowns();
+    const originalFetch = globalThis.fetch;
+    let polCalls = 0;
+    let gemCalls = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('pollinations.ai/models')) {
+        return new Response(
+          JSON.stringify([{ name: 'openai', output_modalities: ['text'], aliases: ['openai'] }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('text.pollinations.ai/openai')) {
+        polCalls++;
+        if (polCalls === 1) {
+          return new Response(
+            JSON.stringify({ choices: [{ message: { content: 'QA check ok' } }] }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response('{"error":"busy"}', { status: 429 });
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        gemCalls++;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: 'Patched cleanly\n<<<FILE path="lib/main.dart">>>\nvoid main(){}\n<<<END_FILE>>>',
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 500 });
+    }) as typeof fetch;
+
+    try {
+      const providersById: Record<string, CatalogProvider> = {
+        pollinations: catalogData.providers.find((p) => p.id === 'pollinations')!,
+        google: catalogData.providers.find((p) => p.id === 'google')!,
+      };
+      const configs: Record<string, ProviderConfig> = {
+        ...DEFAULT_PROVIDER_CONFIGS,
+        google: {
+          providerId: 'google',
+          authMode: 'key',
+          keys: [{ id: 'g1', label: 'Primary', key: 'AIzaMockKey', enabled: true, requestsCount: 0 }],
+          rotationMode: 'failover',
+          roundRobinIndex: 0,
+          selectedModelId: 'gemini-2.5-flash',
+        },
+      };
+
+      const started = Date.now();
+      const pipelineRes = await runElevenAgentPipeline({
+        userPrompt: 'Fix null bug',
+        mode: 'fix-code',
+        targetStack: 'flutter',
+        existingFiles: {},
+        providersById,
+        configs,
+        settings: DEFAULT_SETTINGS,
+        primaryProviderId: 'pollinations',
+        primaryModelId: 'openai',
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onStepsUpdate: () => {},
+        onFilesProduced: () => {},
+      });
+
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(polCalls).toBe(2); // Step 1 succeeded, Step 2 hit 429 and immediately switched; Step 3 stayed on Gemini
+      expect(gemCalls).toBe(2); // Step 2 + Step 3
+      expect(pipelineRes.providerId).toBe('google');
+      expect(pipelineRes.switchBadge).toBe('Switched: Pollinations → Gemini (Free)');
+      expect(pipelineRes.steps.every((s) => s.status === 'done' || s.status === 'passed')).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearAllRouteCooldowns();
+    }
+  });
+
+  it('fails over immediately when a provider returns HTTP 200 with empty content or 502', async () => {
+    clearAllRouteCooldowns();
+    const originalFetch = globalThis.fetch;
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('pollinations.ai/models')) {
+        return new Response(
+          JSON.stringify([{ name: 'openai', output_modalities: ['text'], aliases: ['openai'] }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('text.pollinations.ai/openai')) {
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '   ' } }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: 'Recovered from empty response' }] } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('', { status: 502 });
+    }) as typeof fetch;
+
+    try {
+      const providersById: Record<string, CatalogProvider> = {
+        pollinations: catalogData.providers.find((p) => p.id === 'pollinations')!,
+        google: catalogData.providers.find((p) => p.id === 'google')!,
+      };
+      const configs: Record<string, ProviderConfig> = {
+        ...DEFAULT_PROVIDER_CONFIGS,
+        google: {
+          providerId: 'google',
+          authMode: 'key',
+          keys: [{ id: 'g1', label: 'Primary', key: 'AIzaMockKey', enabled: true, requestsCount: 0 }],
+          rotationMode: 'failover',
+          roundRobinIndex: 0,
+          selectedModelId: 'gemini-2.5-flash',
+        },
+      };
+
+      const res = await executeWithAutoFailover({
+        providersById,
+        configs,
+        settings: DEFAULT_SETTINGS,
+        primaryProviderId: 'pollinations',
+        primaryModelId: 'openai',
+        messages: [{ id: 'u1', role: 'user', content: 'test empty', createdAt: 1 }],
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onProgress: () => {},
+      });
+
+      expect(res.providerId).toBe('google');
+      expect(res.content).toBe('Recovered from empty response');
+      expect(res.switchBadge).toBe('Switched: Pollinations → Gemini (Free)');
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearAllRouteCooldowns();
+    }
   });
 });

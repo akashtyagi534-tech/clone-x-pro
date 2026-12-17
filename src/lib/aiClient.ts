@@ -9,16 +9,18 @@ import {
 import {
   applyKeyRateLimit,
   applyKeySuccess,
-  parseRetryAfterMs,
+  getHealthyKeys,
   selectNextApiKey,
 } from './keyRotation';
 import { splitThinkingBlocks } from './markdown';
 import {
   discoverLivePollinationsModels,
   isInvalidModelError,
+  isPollinationsModelInvalid,
   markPollinationsModelInvalid,
   pickHealthyPollinationsModel,
 } from './pollinationsDiscovery';
+import { DEFAULT_POLLINATIONS_MODEL, migrateDeadPollinationsAlias } from './storage';
 import type {
   AppSettings,
   CatalogModel,
@@ -72,6 +74,111 @@ export class HttpStatusError extends Error {
     this.retryAfter = retryAfter;
     this.responseBody = responseBody;
   }
+}
+
+export class RequestTimeoutError extends Error {
+  constructor(providerName: string, timeoutMs: number) {
+    super(`${providerName} timed out after ${Math.round(timeoutMs / 1000)}s`);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+export class EmptyResponseError extends Error {
+  constructor(providerName: string) {
+    super(`${providerName} returned an empty response`);
+    this.name = 'EmptyResponseError';
+  }
+}
+
+export const DEFAULT_FAILOVER_COOLDOWN_MS = 60_000;
+export const FIRST_RESPONSE_TIMEOUT_MS = 9_500;
+export const STREAM_IDLE_TIMEOUT_MS = 20_000;
+
+export interface RouteCooldownEntry {
+  until: number;
+  kind: 'rate_limit' | 'unhealthy';
+  providerName: string;
+  reason: string;
+}
+
+const routeCooldownMap = new Map<string, RouteCooldownEntry>();
+
+export function markRouteCooldown(
+  key: string,
+  durationMs: number,
+  providerName: string,
+  reason: string,
+  kind: 'rate_limit' | 'unhealthy' = 'rate_limit',
+  now = Date.now()
+): void {
+  const safeMs = Math.max(1_000, durationMs);
+  const existing = routeCooldownMap.get(key);
+  const nextUntil = now + safeMs;
+  if (!existing || nextUntil > existing.until || existing.kind !== 'rate_limit') {
+    routeCooldownMap.set(key, {
+      until: nextUntil,
+      kind,
+      providerName,
+      reason,
+    });
+  }
+}
+
+export function getRouteCooldownEntry(
+  key: string,
+  now = Date.now()
+): RouteCooldownEntry | null {
+  const entry = routeCooldownMap.get(key);
+  if (!entry) return null;
+  if (entry.until <= now) {
+    routeCooldownMap.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+export function getRouteCooldownRemainingMs(key: string, now = Date.now()): number {
+  const entry = getRouteCooldownEntry(key, now);
+  return entry ? Math.max(0, entry.until - now) : 0;
+}
+
+export function clearRouteCooldown(providerId: string): void {
+  routeCooldownMap.delete(`provider:${providerId}`);
+  if (providerId === 'pollinations' || providerId === 'free-preset:pollinations-free') {
+    routeCooldownMap.delete('endpoint:pollinations');
+  }
+}
+
+export function clearAllRouteCooldowns(): void {
+  routeCooldownMap.clear();
+}
+
+export function formatShortProviderName(name: string): string {
+  const cleaned = name
+    .replace(/\s*\(Free Keyless\)/gi, '')
+    .replace(/\s*Free\s*\(Keyless\)/gi, '')
+    .replace(/\s*\(Keyless Public\)/gi, '')
+    .replace(/\s*\(Keyless\)/gi, '')
+    .replace(/\s*API key/gi, '')
+    .replace(/^Google(?:\s+Gemini|\s+AI\s+Studio)?$/i, 'Gemini')
+    .trim();
+  return cleaned || name;
+}
+
+export function buildSwitchBadge(params: {
+  fromProviderName: string;
+  toProviderName: string;
+  toModelId: string;
+  toIsFree: boolean;
+}): string {
+  const fromShort = formatShortProviderName(params.fromProviderName);
+  const toShort = formatShortProviderName(params.toProviderName);
+  const freeSuffix =
+    params.toIsFree && !toShort.toLowerCase().includes('free') ? ' (Free)' : '';
+  if (fromShort.toLowerCase() === toShort.toLowerCase()) {
+    return `Switched: ${toShort} · ${params.toModelId}${freeSuffix}`;
+  }
+  return `Switched: ${fromShort} → ${toShort}${freeSuffix}`;
 }
 
 export function buildRequestSpec(params: {
@@ -467,186 +574,271 @@ function extractReadableError(status: number, body: string): string {
 async function executeStreamingTransport(
   spec: RequestSpec,
   signal: AbortSignal,
-  onDelta: (delta: ParsedDelta) => void
+  onDelta: (delta: ParsedDelta) => void,
+  providerName = 'AI Provider',
+  timeoutMs = FIRST_RESPONSE_TIMEOUT_MS
 ): Promise<void> {
-  // 1. Native Android streaming plugin when inside APK (zero WebView CORS limits + live SSE)
-  if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeAiHttp')) {
-    const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    let buffer = '';
-    let settled = false;
-
-    await new Promise<void>((resolve, reject) => {
-      const cleanups: Array<() => void> = [];
-      const cleanup = () => {
-        for (const fn of cleanups) fn();
-      };
-
-      const onAbort = () => {
-        NativeAiHttp.abortStream({ requestId }).catch(() => {});
-        if (!settled) {
-          settled = true;
-          cleanup();
-          reject(new DOMException('Aborted', 'AbortError'));
-        }
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      cleanups.push(() => signal.removeEventListener('abort', onAbort));
-
-      Promise.all([
-        NativeAiHttp.addListener('streamChunk', (ev) => {
-          if (ev.requestId !== requestId || !ev.chunk) return;
-          buffer += ev.chunk;
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-          for (const line of lines) {
-            const parsed = parseSsePayloadLine(line, spec.protocol);
-            if (parsed) onDelta(parsed);
-          }
-        }),
-        NativeAiHttp.addListener('streamDone', (ev) => {
-          if (ev.requestId !== requestId || settled) return;
-          settled = true;
-          if (buffer.trim()) {
-            const parsed = parseSsePayloadLine(buffer, spec.protocol);
-            if (parsed) {
-              onDelta(parsed);
-            } else if (!buffer.trim().startsWith('data:')) {
-              const single = formatNonStreamJsonResponse(buffer, spec.protocol);
-              onDelta({ text: single.content, reasoning: single.reasoning, done: true });
-            }
-          }
-          cleanup();
-          resolve();
-        }),
-        NativeAiHttp.addListener('streamError', (ev) => {
-          if (ev.requestId !== requestId || settled) return;
-          settled = true;
-          cleanup();
-          const status = ev.status || 500;
-          const retryAfter = ev.headers?.['retry-after'] || ev.headers?.['Retry-After'] || null;
-          reject(
-            new HttpStatusError(
-              status,
-              extractReadableError(status, ev.error || ''),
-              retryAfter,
-              ev.error || ''
-            )
-          );
-        }),
-      ]).then((handles) => {
-        for (const h of handles) cleanups.push(() => h.remove().catch(() => {}));
-        return NativeAiHttp.startStream({
-          requestId,
-          url: spec.url,
-          method: spec.method,
-          headers: spec.headers,
-          body: spec.body,
-        });
-      }).catch((err) => {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          reject(err);
-        }
-      });
-    });
-    return;
+  if (signal.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
   }
 
-  // 2. Standard browser fetch + ReadableStream SSE
-  try {
-    const response = await fetch(spec.url, {
-      method: spec.method,
-      headers: spec.headers,
-      body: spec.method === 'POST' ? spec.body : undefined,
-      signal,
-    });
+  const attemptController = new AbortController();
+  let timedOut = false;
+  let receivedFirstActivity = false;
+  let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  let nativeAbortHandle: (() => void) | null = null;
 
-    if (!response.ok) {
-      const errorText = await response.text().catch(() => '');
-      throw new HttpStatusError(
-        response.status,
-        extractReadableError(response.status, errorText),
-        response.headers.get('retry-after'),
-        errorText
-      );
+  const armWatchdog = (ms: number) => {
+    if (watchdogTimer) clearTimeout(watchdogTimer);
+    watchdogTimer = setTimeout(() => {
+      timedOut = true;
+      attemptController.abort();
+      nativeAbortHandle?.();
+    }, ms);
+  };
+
+  const markActivity = () => {
+    receivedFirstActivity = true;
+    armWatchdog(STREAM_IDLE_TIMEOUT_MS);
+  };
+
+  const onParentAbort = () => {
+    attemptController.abort();
+    nativeAbortHandle?.();
+  };
+  signal.addEventListener('abort', onParentAbort, { once: true });
+  armWatchdog(timeoutMs);
+
+  const cleanupTransportTimers = () => {
+    if (watchdogTimer) {
+      clearTimeout(watchdogTimer);
+      watchdogTimer = null;
     }
+    signal.removeEventListener('abort', onParentAbort);
+  };
 
-    const contentType = response.headers.get('content-type') || '';
-    if (!response.body || (!contentType.includes('text/event-stream') && spec.protocol === 'search')) {
-      const raw = await response.text();
-      const parsed = formatNonStreamJsonResponse(raw, spec.protocol);
-      onDelta({ text: parsed.content, reasoning: parsed.reasoning, done: true });
+  try {
+    // 1. Native Android streaming plugin when inside APK (zero WebView CORS limits + live SSE)
+    if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeAiHttp')) {
+      const requestId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      let buffer = '';
+      let settled = false;
+
+      await new Promise<void>((resolve, reject) => {
+        const cleanups: Array<() => void> = [];
+        const cleanup = () => {
+          for (const fn of cleanups) fn();
+        };
+
+        nativeAbortHandle = () => {
+          NativeAiHttp.abortStream({ requestId }).catch(() => {});
+          if (!settled) {
+            settled = true;
+            cleanup();
+            reject(
+              timedOut && !signal.aborted
+                ? new RequestTimeoutError(providerName, timeoutMs)
+                : new DOMException('Aborted', 'AbortError')
+            );
+          }
+        };
+
+        attemptController.signal.addEventListener('abort', nativeAbortHandle, { once: true });
+        cleanups.push(() => attemptController.signal.removeEventListener('abort', nativeAbortHandle!));
+
+        Promise.all([
+          NativeAiHttp.addListener('streamChunk', (ev) => {
+            if (ev.requestId !== requestId || !ev.chunk) return;
+            markActivity();
+            buffer += ev.chunk;
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+            for (const line of lines) {
+              const parsed = parseSsePayloadLine(line, spec.protocol);
+              if (parsed) onDelta(parsed);
+            }
+          }),
+          NativeAiHttp.addListener('streamDone', (ev) => {
+            if (ev.requestId !== requestId || settled) return;
+            settled = true;
+            if (buffer.trim()) {
+              const parsed = parseSsePayloadLine(buffer, spec.protocol);
+              if (parsed) {
+                onDelta(parsed);
+              } else if (!buffer.trim().startsWith('data:')) {
+                const single = formatNonStreamJsonResponse(buffer, spec.protocol);
+                onDelta({ text: single.content, reasoning: single.reasoning, done: true });
+              }
+            }
+            cleanup();
+            resolve();
+          }),
+          NativeAiHttp.addListener('streamError', (ev) => {
+            if (ev.requestId !== requestId || settled) return;
+            settled = true;
+            cleanup();
+            if (timedOut && !signal.aborted) {
+              reject(new RequestTimeoutError(providerName, timeoutMs));
+              return;
+            }
+            const status = ev.status || 500;
+            const retryAfter = ev.headers?.['retry-after'] || ev.headers?.['Retry-After'] || null;
+            reject(
+              new HttpStatusError(
+                status,
+                extractReadableError(status, ev.error || ''),
+                retryAfter,
+                ev.error || ''
+              )
+            );
+          }),
+        ])
+          .then((handles) => {
+            for (const h of handles) cleanups.push(() => h.remove().catch(() => {}));
+            return NativeAiHttp.startStream({
+              requestId,
+              url: spec.url,
+              method: spec.method,
+              headers: spec.headers,
+              body: spec.body,
+            });
+          })
+          .catch((err) => {
+            if (!settled) {
+              settled = true;
+              cleanup();
+              reject(err);
+            }
+          });
+      });
       return;
     }
 
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let gotSseData = false;
-    let rawFallback = '';
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      const chunk = decoder.decode(value, { stream: true });
-      rawFallback += chunk;
-      buffer += chunk;
-
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        if (line.trim().startsWith('data:')) gotSseData = true;
-        const parsed = parseSsePayloadLine(line, spec.protocol);
-        if (parsed) onDelta(parsed);
-      }
-    }
-
-    if (buffer.trim()) {
-      const parsed = parseSsePayloadLine(buffer, spec.protocol);
-      if (parsed) {
-        gotSseData = true;
-        onDelta(parsed);
-      }
-    }
-
-    if (!gotSseData && rawFallback.trim()) {
-      const single = formatNonStreamJsonResponse(rawFallback, spec.protocol);
-      if (single.content || single.reasoning) {
-        onDelta({ text: single.content, reasoning: single.reasoning, done: true });
-      }
-    }
-  } catch (err) {
-    // 3. Native CapacitorHttp fallback if native fetch hit CORS without NativeAiHttp
-    if (
-      Capacitor.isNativePlatform() &&
-      !(err instanceof HttpStatusError) &&
-      (err as Error).name !== 'AbortError'
-    ) {
-      const nonStreamBody = JSON.parse(spec.body) as Record<string, unknown>;
-      if ('stream' in nonStreamBody) nonStreamBody.stream = false;
-      const urlWithoutSse = spec.url.replace(':streamGenerateContent?alt=sse', ':generateContent');
-      const res = await CapacitorHttp.request({
-        url: urlWithoutSse,
+    // 2. Standard browser fetch + ReadableStream SSE with 9.5s first-byte timeout
+    try {
+      const response = await fetch(spec.url, {
         method: spec.method,
         headers: spec.headers,
-        data: nonStreamBody,
+        body: spec.method === 'POST' ? spec.body : undefined,
+        signal: attemptController.signal,
       });
-      if (res.status >= 400) {
-        const bodyStr = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || {});
+
+      markActivity();
+
+      if (!response.ok) {
+        const errorText = await response.text().catch(() => '');
         throw new HttpStatusError(
-          res.status,
-          extractReadableError(res.status, bodyStr),
-          res.headers?.['retry-after'] || res.headers?.['Retry-After'] || null,
-          bodyStr
+          response.status,
+          extractReadableError(response.status, errorText),
+          response.headers.get('retry-after'),
+          errorText
         );
       }
-      const raw = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || {});
-      const parsed = formatNonStreamJsonResponse(raw, spec.protocol);
-      onDelta({ text: parsed.content, reasoning: parsed.reasoning, done: true });
-      return;
+
+      const contentType = response.headers.get('content-type') || '';
+      if (!response.body || (!contentType.includes('text/event-stream') && spec.protocol === 'search')) {
+        const raw = await response.text();
+        const parsed = formatNonStreamJsonResponse(raw, spec.protocol);
+        onDelta({ text: parsed.content, reasoning: parsed.reasoning, done: true });
+        return;
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let gotSseData = false;
+      let rawFallback = '';
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        markActivity();
+        const chunk = decoder.decode(value, { stream: true });
+        rawFallback += chunk;
+        buffer += chunk;
+
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (line.trim().startsWith('data:')) gotSseData = true;
+          const parsed = parseSsePayloadLine(line, spec.protocol);
+          if (parsed) onDelta(parsed);
+        }
+      }
+
+      if (buffer.trim()) {
+        const parsed = parseSsePayloadLine(buffer, spec.protocol);
+        if (parsed) {
+          gotSseData = true;
+          onDelta(parsed);
+        }
+      }
+
+      if (!gotSseData && rawFallback.trim()) {
+        const single = formatNonStreamJsonResponse(rawFallback, spec.protocol);
+        if (single.content || single.reasoning) {
+          onDelta({ text: single.content, reasoning: single.reasoning, done: true });
+        }
+      }
+    } catch (err) {
+      if (timedOut && !signal.aborted) {
+        throw new RequestTimeoutError(
+          providerName,
+          receivedFirstActivity ? STREAM_IDLE_TIMEOUT_MS : timeoutMs
+        );
+      }
+      // 3. Native CapacitorHttp fallback if native fetch hit CORS without NativeAiHttp
+      if (
+        Capacitor.isNativePlatform() &&
+        !(err instanceof HttpStatusError) &&
+        !(err instanceof RequestTimeoutError) &&
+        !signal.aborted &&
+        (err as Error).name !== 'AbortError'
+      ) {
+        const nonStreamBody = JSON.parse(spec.body) as Record<string, unknown>;
+        if ('stream' in nonStreamBody) nonStreamBody.stream = false;
+        const urlWithoutSse = spec.url.replace(':streamGenerateContent?alt=sse', ':generateContent');
+        armWatchdog(timeoutMs);
+        const res = await Promise.race([
+          CapacitorHttp.request({
+            url: urlWithoutSse,
+            method: spec.method,
+            headers: spec.headers,
+            data: nonStreamBody,
+            connectTimeout: timeoutMs,
+            readTimeout: timeoutMs,
+          }),
+          new Promise<never>((_, reject) => {
+            attemptController.signal.addEventListener(
+              'abort',
+              () =>
+                reject(
+                  timedOut && !signal.aborted
+                    ? new RequestTimeoutError(providerName, timeoutMs)
+                    : new DOMException('Aborted', 'AbortError')
+                ),
+              { once: true }
+            );
+          }),
+        ]);
+        if (res.status >= 400) {
+          const bodyStr = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || {});
+          throw new HttpStatusError(
+            res.status,
+            extractReadableError(res.status, bodyStr),
+            res.headers?.['retry-after'] || res.headers?.['Retry-After'] || null,
+            bodyStr
+          );
+        }
+        const raw = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || {});
+        const parsed = formatNonStreamJsonResponse(raw, spec.protocol);
+        onDelta({ text: parsed.content, reasoning: parsed.reasoning, done: true });
+        return;
+      }
+      throw err;
     }
-    throw err;
+  } finally {
+    cleanupTransportTimers();
   }
 }
 
@@ -669,8 +861,25 @@ export interface SendChatParams {
     modelId: string;
     isFree?: boolean;
     keyLabel?: string;
+    switchBadge?: string;
     fallbackNotices: string[];
   }) => void;
+}
+
+export type AutoFailoverRequest = SendChatParams;
+
+export interface AutoFailoverResult {
+  content: string;
+  reasoning: string;
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  isFree: boolean;
+  keyLabel?: string;
+  switchBadge?: string;
+  latencyMs: number;
+  usage: TokenUsageStats;
+  fallbackNotices: string[];
 }
 
 let requestQueueTail: Promise<void> = Promise.resolve();
@@ -684,33 +893,240 @@ function runSerialized<T>(fn: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export function sendChatWithRotation(params: SendChatParams): Promise<{
-  content: string;
-  reasoning: string;
-  providerId: string;
-  providerName: string;
+interface FailoverCandidate {
+  provider: CatalogProvider;
+  config?: ProviderConfig;
   modelId: string;
+  directKey?: string;
+  tier: 'primary' | 'configured' | 'keyless_preset';
+  cooldownKey: string;
   isFree: boolean;
-  keyLabel?: string;
-  latencyMs: number;
-  usage: TokenUsageStats;
-  fallbackNotices: string[];
-}> {
-  return runSerialized(() => sendChatWithRotationInternal(params));
+  isKeyless: boolean;
+  usesOAuth: boolean;
+  isPollinationsKeyless: boolean;
 }
 
-async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
-  content: string;
-  reasoning: string;
-  providerId: string;
-  providerName: string;
+function createFailoverCandidate(params: {
+  provider: CatalogProvider;
+  config?: ProviderConfig;
   modelId: string;
-  isFree: boolean;
-  keyLabel?: string;
-  latencyMs: number;
-  usage: TokenUsageStats;
-  fallbackNotices: string[];
-}> {
+  directKey?: string;
+  tier: FailoverCandidate['tier'];
+}): FailoverCandidate {
+  const { provider, config, modelId, directKey, tier } = params;
+  const isFree =
+    Boolean(provider.freeTier) ||
+    Boolean(provider.models.find((m) => m.id === modelId)?.free) ||
+    config?.authMode === 'keyless';
+  const usesOAuth = config?.authMode === 'sign_in' && Boolean(config?.oauthToken?.trim());
+  const hasKey = Boolean(config?.keys?.some((k) => k.enabled && k.key.trim()));
+  const isKeyless =
+    !directKey &&
+    !usesOAuth &&
+    (config?.authMode === 'keyless' ||
+      Boolean(config?.allowKeyless) ||
+      (!config && !hasKey && provider.authModes.includes('keyless')));
+  const isPollinationsRoute =
+    provider.id === 'pollinations' ||
+    provider.id === 'free-preset:pollinations-free' ||
+    provider.api.includes('text.pollinations.ai');
+  const isPollinationsKeyless = isPollinationsRoute && isKeyless && !hasKey;
+  const cooldownKey = isPollinationsKeyless ? 'endpoint:pollinations' : `provider:${provider.id}`;
+
+  return {
+    provider,
+    config,
+    modelId,
+    directKey,
+    tier,
+    cooldownKey,
+    isFree,
+    isKeyless,
+    usesOAuth,
+    isPollinationsKeyless,
+  };
+}
+
+export function buildAutoFailoverCandidates(params: {
+  providersById: Record<string, CatalogProvider>;
+  configs: Record<string, ProviderConfig>;
+  settings: AppSettings;
+  primaryProviderId: string;
+  primaryModelId: string;
+  rankedPollinations?: string[];
+}): FailoverCandidate[] {
+  const {
+    providersById,
+    configs,
+    settings,
+    primaryProviderId,
+    primaryModelId,
+    rankedPollinations = [DEFAULT_POLLINATIONS_MODEL],
+  } = params;
+
+  const candidates: FailoverCandidate[] = [];
+  const seenRoutes = new Set<string>();
+
+  const pushUnique = (cand: FailoverCandidate) => {
+    const key = `${cand.provider.api || cand.provider.id}::${cand.modelId}`;
+    if (seenRoutes.has(key)) return;
+    seenRoutes.add(key);
+    candidates.push(cand);
+  };
+
+  // 1. Primary active user-selected provider
+  const primaryProvider = providersById[primaryProviderId];
+  if (primaryProvider) {
+    const primaryCfg = configs[primaryProvider.id];
+    const resolvedPrimaryModel =
+      primaryProvider.id === 'pollinations'
+        ? pickHealthyPollinationsModel(primaryModelId, rankedPollinations)
+        : primaryModelId;
+    pushUnique(
+      createFailoverCandidate({
+        provider: primaryProvider,
+        config: primaryCfg,
+        modelId: resolvedPrimaryModel,
+        tier: 'primary',
+      })
+    );
+  }
+
+  // 2. All other configured & Ready API-key / OAuth / custom providers
+  if (settings.autoFallbackProviders !== false) {
+    const configuredEntries = Object.values(configs)
+      .filter((cfg) => cfg.providerId !== primaryProviderId)
+      .map((cfg) => ({ cfg, provider: providersById[cfg.providerId] }))
+      .filter((item): item is { cfg: ProviderConfig; provider: CatalogProvider } =>
+        Boolean(item.provider)
+      )
+      .map(({ cfg, provider }) => {
+        const enabledKeys = (cfg.keys || []).filter((k) => k.enabled && k.key.trim().length > 0);
+        const healthyKeyCount = getHealthyKeys(enabledKeys).length;
+        const hasOAuth = cfg.authMode === 'sign_in' && Boolean(cfg.oauthToken?.trim());
+        const isUnkeyedPollinations =
+          provider.id === 'pollinations' && enabledKeys.length === 0 && !hasOAuth;
+        const hasCustomKeyless =
+          (cfg.allowKeyless || cfg.authMode === 'keyless') && !isUnkeyedPollinations;
+        const readyScore =
+          healthyKeyCount > 0 ? 3 : enabledKeys.length > 0 || hasOAuth ? 2 : hasCustomKeyless ? 1 : 0;
+        return { cfg, provider, readyScore };
+      })
+      .filter((item) => item.readyScore > 0)
+      .sort((a, b) => b.readyScore - a.readyScore);
+
+    for (const { cfg, provider } of configuredEntries) {
+      const rawFallbackModel =
+        cfg.selectedModelId ||
+        provider.models.find((m) => m.free)?.id ||
+        provider.models[0]?.id;
+      if (!rawFallbackModel) continue;
+      const fallbackModel =
+        provider.id === 'pollinations'
+          ? pickHealthyPollinationsModel(rawFallbackModel, rankedPollinations)
+          : rawFallbackModel;
+      pushUnique(
+        createFailoverCandidate({
+          provider,
+          config: cfg,
+          modelId: fallbackModel,
+          tier: 'configured',
+        })
+      );
+    }
+  }
+
+  // 3. Other live keyless / free presets & discovered /models candidates
+  if (settings.useFreeBuiltInMode || primaryProviderId === 'pollinations') {
+    if (settings.useFreeBuiltInMode) {
+      for (const preset of settings.freeEndpointPresets) {
+        if (!preset.enabled || !preset.baseUrl.trim()) continue;
+        const isPolPreset =
+          preset.id === 'pollinations-free' || preset.baseUrl.includes('text.pollinations.ai');
+        const presetModel = isPolPreset
+          ? pickHealthyPollinationsModel(migrateDeadPollinationsAlias(preset.modelId), rankedPollinations)
+          : preset.modelId;
+        pushUnique(
+          createFailoverCandidate({
+            provider: {
+              id: `free-preset:${preset.id}`,
+              name: preset.name,
+              api: preset.baseUrl.trim(),
+              exactChatEndpoint: preset.baseUrl.includes('text.pollinations.ai/openai'),
+              protocol: 'openai',
+              authBadges: ['server login'],
+              authModes: ['keyless', 'server_login'],
+              env: [],
+              doc: '',
+              freeTier: true,
+              models: [{ id: presetModel, name: presetModel, free: true }],
+            },
+            config: {
+              providerId: `free-preset:${preset.id}`,
+              customBaseUrl: preset.baseUrl.trim(),
+              authMode: preset.apiKey ? 'key' : 'keyless',
+              keys: [],
+              rotationMode: 'failover',
+              roundRobinIndex: 0,
+              allowKeyless: !preset.apiKey,
+            },
+            modelId: presetModel,
+            directKey: preset.apiKey?.trim(),
+            tier: 'keyless_preset',
+          })
+        );
+      }
+    }
+
+    const polProvider = providersById.pollinations;
+    if (polProvider) {
+      for (const aliasModel of rankedPollinations) {
+        if (!aliasModel || isPollinationsModelInvalid(aliasModel)) continue;
+        pushUnique(
+          createFailoverCandidate({
+            provider: polProvider,
+            config: configs.pollinations,
+            modelId: aliasModel,
+            tier: 'keyless_preset',
+          })
+        );
+      }
+    }
+
+    if (settings.autoFallbackProviders !== false && settings.useFreeBuiltInMode) {
+      for (const p of Object.values(providersById)) {
+        if (p.id === 'pollinations' || p.id === primaryProviderId) continue;
+        if (!p.authModes.includes('keyless') || !p.api.trim()) continue;
+        const m = p.models.find((item) => item.free)?.id || p.models[0]?.id;
+        if (!m) continue;
+        pushUnique(
+          createFailoverCandidate({
+            provider: p,
+            config: configs[p.id],
+            modelId: m,
+            tier: 'keyless_preset',
+          })
+        );
+      }
+    }
+  }
+
+  return candidates;
+}
+
+export function executeWithAutoFailover(
+  request: AutoFailoverRequest
+): Promise<AutoFailoverResult> {
+  return runSerialized(() => executeWithAutoFailoverInternal(request));
+}
+
+export function sendChatWithRotation(params: SendChatParams): Promise<AutoFailoverResult> {
+  return executeWithAutoFailover(params);
+}
+
+async function executeWithAutoFailoverInternal(
+  request: AutoFailoverRequest
+): Promise<AutoFailoverResult> {
   const {
     providersById,
     configs,
@@ -723,106 +1139,77 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
     onModelAutoSwitched,
     onUpdateConfig,
     onProgress,
-  } = params;
+  } = request;
 
   const startedAt = Date.now();
   const notices: string[] = [];
-
-  // Build ordered candidate targets: primary provider first, then free presets or fallback providers.
-  interface CandidateTarget {
-    provider: CatalogProvider;
-    config?: ProviderConfig;
-    modelId: string;
-    directKey?: string;
-  }
-
-  const candidates: CandidateTarget[] = [];
-
   const primaryProvider = providersById[primaryProviderId];
-  if (primaryProvider) {
-    candidates.push({
-      provider: primaryProvider,
-      config: configs[primaryProvider.id],
-      modelId: primaryModelId,
-    });
-  }
+  const primaryDisplayName = primaryProvider?.name || primaryProviderId;
 
-  if (settings.useFreeBuiltInMode) {
-    for (const preset of settings.freeEndpointPresets) {
-      if (!preset.enabled || !preset.baseUrl.trim()) continue;
-      candidates.push({
-        provider: {
-          id: `free-preset:${preset.id}`,
-          name: preset.name,
-          api: preset.baseUrl.trim(),
-          exactChatEndpoint: preset.baseUrl.includes('text.pollinations.ai/openai'),
-          protocol: 'openai',
-          authBadges: ['server login'],
-          authModes: ['keyless', 'server_login'],
-          env: [],
-          doc: '',
-          freeTier: true,
-          models: [{ id: preset.modelId, name: preset.modelId, free: true }],
-        },
-        config: {
-          providerId: `free-preset:${preset.id}`,
-          customBaseUrl: preset.baseUrl.trim(),
-          authMode: preset.apiKey ? 'key' : 'keyless',
-          keys: [],
-          rotationMode: 'failover',
-          roundRobinIndex: 0,
-          allowKeyless: !preset.apiKey,
-        },
-        modelId: preset.modelId,
-        directKey: preset.apiKey?.trim(),
-      });
-    }
-  }
+  const needsDiscovery =
+    primaryProviderId === 'pollinations' ||
+    settings.useFreeBuiltInMode ||
+    Boolean(configs.pollinations);
+  const discovery = needsDiscovery
+    ? await discoverLivePollinationsModels(false).catch(() => ({
+        fetchedAt: Date.now(),
+        models: [],
+        rankedCandidates: [DEFAULT_POLLINATIONS_MODEL],
+      }))
+    : { fetchedAt: Date.now(), models: [], rankedCandidates: [DEFAULT_POLLINATIONS_MODEL] };
 
-  if (settings.autoFallbackProviders) {
-    for (const cfg of Object.values(configs)) {
-      if (cfg.providerId === primaryProviderId) continue;
-      const p = providersById[cfg.providerId];
-      if (!p) continue;
-      const hasValidAuth =
-        cfg.allowKeyless ||
-        cfg.authMode === 'keyless' ||
-        Boolean(cfg.oauthToken?.trim()) ||
-        cfg.keys.some((k) => k.enabled && k.key.trim());
-      if (!hasValidAuth) continue;
-      const fallbackModel =
-        cfg.selectedModelId ||
-        p.models.find((m) => m.free)?.id ||
-        p.models[0]?.id;
-      if (!fallbackModel) continue;
-      candidates.push({ provider: p, config: cfg, modelId: fallbackModel });
-    }
-  }
+  const candidates = buildAutoFailoverCandidates({
+    providersById,
+    configs,
+    settings,
+    primaryProviderId,
+    primaryModelId,
+    rankedPollinations: discovery.rankedCandidates,
+  });
 
   const chatHistory = messages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
 
   let lastError: Error | null = null;
-  let lastRateLimitError: RateLimitCooldownError | null = null;
-  const seenRoutes = new Set<string>();
+  let refreshedLivePollinations = false;
+  let nonRateLimitFailureCount = 0;
+  const rateLimitEntries: Array<{ providerName: string; remainingMs: number }> = [];
 
-  for (const target of candidates) {
-    const { provider, config, modelId } = target;
-    const routeKey = `${provider.api}::${modelId}`;
-    if (seenRoutes.has(routeKey)) continue;
-    seenRoutes.add(routeKey);
+  for (let ci = 0; ci < candidates.length; ci++) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
 
-    const isFree =
-      Boolean(provider.freeTier) ||
-      Boolean(provider.models.find((m) => m.id === modelId)?.free) ||
-      config?.authMode === 'keyless';
-    const isKeyless =
-      Boolean(target.directKey === '' && config?.allowKeyless) ||
-      config?.authMode === 'keyless' ||
-      Boolean(config?.allowKeyless) ||
-      (!config && provider.authModes.includes('keyless'));
-    const usesOAuth = config?.authMode === 'sign_in' && Boolean(config?.oauthToken?.trim());
+    const target = candidates[ci];
+    const { provider, config, modelId, cooldownKey, isFree, isKeyless, usesOAuth } = target;
+
+    if (target.isPollinationsKeyless && isPollinationsModelInvalid(modelId)) {
+      continue;
+    }
+
+    // Immediate (<1ms) skip if this provider/route is already cooling down in memory
+    const activeCooldown = getRouteCooldownEntry(cooldownKey);
+    if (activeCooldown) {
+      const remMs = Math.max(1_000, activeCooldown.until - Date.now());
+      if (activeCooldown.kind === 'rate_limit') {
+        rateLimitEntries.push({ providerName: provider.name, remainingMs: remMs });
+      } else {
+        nonRateLimitFailureCount++;
+      }
+      continue;
+    }
+
+    const switchedFromPrimary =
+      provider.id !== primaryProviderId || modelId !== primaryModelId;
+    const switchBadge = switchedFromPrimary
+      ? buildSwitchBadge({
+          fromProviderName: primaryDisplayName,
+          toProviderName: provider.name,
+          toModelId: modelId,
+          toIsFree: isFree,
+        })
+      : undefined;
 
     if (usesOAuth || isKeyless || target.directKey) {
       const token = target.directKey || (usesOAuth ? config?.oauthToken?.trim() : undefined);
@@ -832,86 +1219,18 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
           ? 'FREE • No Key Needed'
           : 'Preset Key';
 
-      const isPollinationsRoute =
-        provider.id === 'pollinations' ||
-        provider.id === 'free-preset:pollinations-free' ||
-        provider.api.includes('text.pollinations.ai');
-
-      if (isPollinationsRoute && !token) {
-        let discovery = await discoverLivePollinationsModels(false);
-        const initialCandidate = pickHealthyPollinationsModel(modelId, discovery.rankedCandidates);
-        const queue = Array.from(
-          new Set([initialCandidate, ...discovery.rankedCandidates])
-        );
-        let refreshedLive = false;
-
-        for (let qi = 0; qi < queue.length; qi++) {
-          const candidateModel = queue[qi];
-          try {
-            const result = await streamSingleAttempt({
-              provider,
-              config,
-              modelId: candidateModel,
-              chatHistory,
-              systemPrompt: systemPromptOverride ?? settings.systemPrompt,
-              settings,
-              authToken: undefined,
-              keyLabel: label,
-              isFree,
-              notices,
-              signal,
-              onProgress,
-            });
-            if (candidateModel !== primaryModelId) {
-              onModelAutoSwitched?.('pollinations', candidateModel);
-            }
-            return {
-              ...result,
-              providerId: provider.id,
-              providerName: provider.name,
-              modelId: candidateModel,
-              isFree,
-              keyLabel: label,
-              latencyMs: Date.now() - startedAt,
-              fallbackNotices: notices,
-            };
-          } catch (err) {
-            if ((err as Error).name === 'AbortError') throw err;
-            lastError = err as Error;
-            const errStatus = err instanceof HttpStatusError ? err.status : 0;
-            const errBody = err instanceof HttpStatusError ? err.responseBody : lastError.message;
-
-            if (
-              errStatus === 429 ||
-              errStatus === 402 ||
-              isRateLimitLikeMessage(`${lastError.message} ${errBody}`)
-            ) {
-              const retryMs = resolveFreeCooldownMs(
-                err instanceof HttpStatusError ? err.retryAfter : null,
-                errBody || lastError.message
-              );
-              lastRateLimitError = new RateLimitCooldownError(provider.name, retryMs);
-              notices.push(`${provider.name} free lane is busy → checking next route…`);
-              break;
-            }
-
-            if (isInvalidModelError(errStatus, `${lastError.message} ${errBody}`)) {
-              markPollinationsModelInvalid(candidateModel);
-              if (!refreshedLive) {
-                refreshedLive = true;
-                discovery = await discoverLivePollinationsModels(true);
-                for (const m of discovery.rankedCandidates) {
-                  if (!queue.includes(m)) queue.push(m);
-                }
-              }
-              continue;
-            }
-
-            notices.push(`${provider.name} unavailable → checking next fallback…`);
-            break;
-          }
-        }
-        continue;
+      if (switchedFromPrimary) {
+        onProgress({
+          content: '',
+          reasoning: '',
+          providerId: provider.id,
+          providerName: provider.name,
+          modelId,
+          isFree,
+          keyLabel: label,
+          switchBadge,
+          fallbackNotices: [...notices],
+        });
       }
 
       try {
@@ -925,10 +1244,18 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
           authToken: token,
           keyLabel: label,
           isFree,
+          switchBadge,
           notices,
           signal,
           onProgress,
         });
+
+        if (provider.id === primaryProviderId && modelId !== primaryModelId) {
+          onModelAutoSwitched?.(provider.id, modelId);
+        } else if (provider.id === 'pollinations' && primaryProviderId === 'pollinations' && modelId !== primaryModelId) {
+          onModelAutoSwitched?.('pollinations', modelId);
+        }
+
         return {
           ...result,
           providerId: provider.id,
@@ -936,54 +1263,146 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
           modelId,
           isFree,
           keyLabel: label,
+          switchBadge,
           latencyMs: Date.now() - startedAt,
           fallbackNotices: notices,
         };
       } catch (err) {
-        if ((err as Error).name === 'AbortError') throw err;
+        if ((err as Error).name === 'AbortError' || signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
         lastError = err as Error;
         const errStatus = err instanceof HttpStatusError ? err.status : 0;
         const errBody = err instanceof HttpStatusError ? err.responseBody : lastError.message;
+        const combinedMsg = `${lastError.message} ${errBody}`;
+
         if (
           errStatus === 429 ||
           errStatus === 402 ||
-          isRateLimitLikeMessage(`${lastError.message} ${errBody}`)
+          isRateLimitLikeMessage(combinedMsg)
         ) {
           const retryMs = resolveFreeCooldownMs(
             err instanceof HttpStatusError ? err.retryAfter : null,
-            errBody || lastError.message
+            errBody || lastError.message,
+            DEFAULT_FAILOVER_COOLDOWN_MS
           );
-          lastRateLimitError = new RateLimitCooldownError(provider.name, retryMs);
-          notices.push(`${provider.name} free lane is busy → checking next route…`);
-        } else {
-          notices.push(`${provider.name} unavailable → checking next fallback…`);
+          markRouteCooldown(cooldownKey, retryMs, provider.name, 'Rate limit', 'rate_limit');
+          rateLimitEntries.push({ providerName: provider.name, remainingMs: retryMs });
+          notices.push(`${formatShortProviderName(provider.name)} busy → switched immediately`);
+          continue;
         }
+
+        if (isInvalidModelError(errStatus, combinedMsg)) {
+          if (target.isPollinationsKeyless) {
+            markPollinationsModelInvalid(modelId);
+            if (!refreshedLivePollinations) {
+              refreshedLivePollinations = true;
+              const fresh = await discoverLivePollinationsModels(true).catch(() => null);
+              if (fresh) {
+                for (const m of fresh.rankedCandidates) {
+                  if (
+                    m &&
+                    !isPollinationsModelInvalid(m) &&
+                    !candidates.some((c) => c.isPollinationsKeyless && c.modelId === m)
+                  ) {
+                    candidates.push(
+                      createFailoverCandidate({
+                        provider,
+                        config,
+                        modelId: m,
+                        tier: 'keyless_preset',
+                      })
+                    );
+                  }
+                }
+              }
+            }
+          } else {
+            markRouteCooldown(
+              cooldownKey,
+              DEFAULT_FAILOVER_COOLDOWN_MS,
+              provider.name,
+              'Invalid model',
+              'unhealthy'
+            );
+            nonRateLimitFailureCount++;
+          }
+          notices.push(`${formatShortProviderName(provider.name)} model unavailable → auto-switching`);
+          continue;
+        }
+
+        if (
+          err instanceof RequestTimeoutError ||
+          err instanceof EmptyResponseError ||
+          errStatus >= 500 ||
+          errStatus === 408 ||
+          errStatus === 425 ||
+          err instanceof TypeError
+        ) {
+          markRouteCooldown(
+            cooldownKey,
+            DEFAULT_FAILOVER_COOLDOWN_MS,
+            provider.name,
+            sanitizeUserFacingError(lastError.message),
+            'unhealthy'
+          );
+        }
+        nonRateLimitFailureCount++;
+        notices.push(`${formatShortProviderName(provider.name)} unavailable → checking next provider`);
         continue;
       }
     }
 
+    // Keyed provider with multi-key rotation inside the same provider before hopping providers
     const enabledKeys = (config?.keys || []).filter((k) => k.enabled && k.key.trim());
     if (enabledKeys.length === 0) {
       lastError = new Error(
         `No API key configured for ${provider.name}. Open "Connect a provider" or enable Free Endpoints.`
       );
+      nonRateLimitFailureCount++;
       continue;
+    }
+
+    const healthyKeys = getHealthyKeys(enabledKeys);
+    if (healthyKeys.length === 0) {
+      const earliestKeyUntil = Math.min(
+        ...enabledKeys.map((k) => k.cooldownUntil || Date.now() + DEFAULT_FAILOVER_COOLDOWN_MS)
+      );
+      const remMs = Math.max(1_000, earliestKeyUntil - Date.now());
+      markRouteCooldown(cooldownKey, remMs, provider.name, 'All keys cooling down', 'rate_limit');
+      rateLimitEntries.push({ providerName: provider.name, remainingMs: remMs });
+      continue;
+    }
+
+    if (switchedFromPrimary) {
+      onProgress({
+        content: '',
+        reasoning: '',
+        providerId: provider.id,
+        providerName: provider.name,
+        modelId,
+        isFree,
+        keyLabel: healthyKeys[0]?.label,
+        switchBadge,
+        fallbackNotices: [...notices],
+      });
     }
 
     const triedKeyIds = new Set<string>();
     let currentConfig = config!;
+    let providerRateLimitedAllKeys = true;
 
-    while (triedKeyIds.size < enabledKeys.length) {
-      const selection = selectNextApiKey(currentConfig, triedKeyIds);
-      if (!selection.entry) break;
+    while (triedKeyIds.size < healthyKeys.length) {
+      const keySelection = selectNextApiKey(currentConfig, triedKeyIds);
+      if (!keySelection.entry || keySelection.usedFallbackCooldownKey) break;
 
-      const keyEntry = selection.entry;
+      const keyEntry = keySelection.entry;
       triedKeyIds.add(keyEntry.id);
 
       if (currentConfig.rotationMode === 'round-robin') {
         onUpdateConfig(provider.id, (prev) => ({
           ...prev,
-          roundRobinIndex: selection.nextRoundRobinIndex,
+          roundRobinIndex: keySelection.nextRoundRobinIndex,
         }));
       }
 
@@ -998,6 +1417,7 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
           authToken: keyEntry.key.trim(),
           keyLabel: keyEntry.label || `Key #${triedKeyIds.size}`,
           isFree,
+          switchBadge,
           notices,
           signal,
           onProgress,
@@ -1015,62 +1435,94 @@ async function sendChatWithRotationInternal(params: SendChatParams): Promise<{
           modelId,
           isFree,
           keyLabel: keyEntry.label,
+          switchBadge,
           latencyMs: Date.now() - startedAt,
           fallbackNotices: notices,
         };
       } catch (err) {
-        if ((err as Error).name === 'AbortError') throw err;
+        if ((err as Error).name === 'AbortError' || signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
         lastError = err as Error;
+        const errStatus = err instanceof HttpStatusError ? err.status : 0;
+        const errBody = err instanceof HttpStatusError ? err.responseBody : lastError.message;
 
         if (
-          (err instanceof HttpStatusError && shouldRotateOrFallbackStatus(err.status)) ||
-          isRateLimitLikeMessage(lastError.message)
+          (err instanceof HttpStatusError && shouldRotateOrFallbackStatus(errStatus)) ||
+          isRateLimitLikeMessage(`${lastError.message} ${errBody}`)
         ) {
           const retryHeader = err instanceof HttpStatusError ? err.retryAfter : null;
-          const cooldownMs = parseRetryAfterMs(retryHeader);
-          const cleanReason = 'Rate limit cooldown';
+          const cooldownMs = resolveFreeCooldownMs(
+            retryHeader,
+            errBody || lastError.message,
+            DEFAULT_FAILOVER_COOLDOWN_MS
+          );
           const updatedKeys = applyKeyRateLimit(
             currentConfig.keys,
             keyEntry.id,
-            cleanReason,
+            'Rate limit cooldown',
             cooldownMs
           );
           currentConfig = { ...currentConfig, keys: updatedKeys };
           onUpdateConfig(provider.id, (prev) => ({
             ...prev,
-            keys: applyKeyRateLimit(prev.keys, keyEntry.id, cleanReason, cooldownMs),
+            keys: applyKeyRateLimit(prev.keys, keyEntry.id, 'Rate limit cooldown', cooldownMs),
           }));
-
-          lastRateLimitError = new RateLimitCooldownError(
-            provider.name,
-            resolveFreeCooldownMs(retryHeader)
-          );
-          notices.push(
-            `${provider.name} [${keyEntry.label}] is cooling down → rotating to next key…`
-          );
+          notices.push(`${formatShortProviderName(provider.name)} [${keyEntry.label}] busy → rotating`);
           continue;
         }
 
+        providerRateLimitedAllKeys = false;
         onUpdateConfig(provider.id, (prev) => ({
           ...prev,
           keys: prev.keys.map((k) =>
             k.id === keyEntry.id
-              ? { ...k, lastError: sanitizeUserFacingError((err as Error).message) }
+              ? { ...k, lastError: sanitizeUserFacingError(lastError!.message) }
               : k
           ),
         }));
-        notices.push(`${provider.name} [${keyEntry.label}] unavailable → trying next key…`);
+
+        if (
+          err instanceof RequestTimeoutError ||
+          err instanceof EmptyResponseError ||
+          errStatus >= 500 ||
+          errStatus === 408
+        ) {
+          markRouteCooldown(
+            cooldownKey,
+            DEFAULT_FAILOVER_COOLDOWN_MS,
+            provider.name,
+            sanitizeUserFacingError(lastError.message),
+            'unhealthy'
+          );
+          break;
+        }
       }
     }
 
-    if (candidates.length > 1) {
-      notices.push(`${provider.name} busy → switching to next configured provider…`);
+    if (providerRateLimitedAllKeys) {
+      markRouteCooldown(
+        cooldownKey,
+        DEFAULT_FAILOVER_COOLDOWN_MS,
+        provider.name,
+        'Rate limit',
+        'rate_limit'
+      );
+      rateLimitEntries.push({
+        providerName: provider.name,
+        remainingMs: getRouteCooldownRemainingMs(cooldownKey) || DEFAULT_FAILOVER_COOLDOWN_MS,
+      });
+    } else {
+      nonRateLimitFailureCount++;
     }
   }
 
-  if (lastRateLimitError) {
-    throw lastRateLimitError;
+  // Only surface countdown timer when every Ready provider in the chain is simultaneously on rate-limit cooldown
+  if (rateLimitEntries.length > 0 && nonRateLimitFailureCount === 0) {
+    const earliest = [...rateLimitEntries].sort((a, b) => a.remainingMs - b.remainingMs)[0];
+    throw new RateLimitCooldownError(earliest.providerName, earliest.remainingMs);
   }
+
   if (lastError) {
     throw new Error(sanitizeUserFacingError(lastError.message));
   }
@@ -1087,6 +1539,7 @@ async function streamSingleAttempt(params: {
   authToken?: string;
   keyLabel?: string;
   isFree?: boolean;
+  switchBadge?: string;
   notices: string[];
   signal: AbortSignal;
   onProgress: SendChatParams['onProgress'];
@@ -1101,6 +1554,7 @@ async function streamSingleAttempt(params: {
     authToken,
     keyLabel,
     isFree,
+    switchBadge,
     notices,
     signal,
     onProgress,
@@ -1138,31 +1592,41 @@ async function streamSingleAttempt(params: {
   let reportedInputTokens = 0;
   let reportedOutputTokens = 0;
 
-  await executeStreamingTransport(spec, signal, (delta) => {
-    if (delta.text) rawContent += delta.text;
-    if (delta.reasoning) explicitReasoning += delta.reasoning;
-    if (delta.usage) {
-      if (delta.usage.inputTokens > 0) reportedInputTokens = delta.usage.inputTokens;
-      if (delta.usage.outputTokens > 0) reportedOutputTokens = delta.usage.outputTokens;
-    }
+  await executeStreamingTransport(
+    spec,
+    signal,
+    (delta) => {
+      if (delta.text) rawContent += delta.text;
+      if (delta.reasoning) explicitReasoning += delta.reasoning;
+      if (delta.usage) {
+        if (delta.usage.inputTokens > 0) reportedInputTokens = delta.usage.inputTokens;
+        if (delta.usage.outputTokens > 0) reportedOutputTokens = delta.usage.outputTokens;
+      }
 
-    const split = splitThinkingBlocks(rawContent);
-    const combinedReasoning = [explicitReasoning, split.reasoning].filter(Boolean).join('\n\n');
+      const split = splitThinkingBlocks(rawContent);
+      const combinedReasoning = [explicitReasoning, split.reasoning].filter(Boolean).join('\n\n');
 
-    onProgress({
-      content: split.content,
-      reasoning: combinedReasoning,
-      providerId: provider.id,
-      providerName: provider.name,
-      modelId,
-      isFree,
-      keyLabel,
-      fallbackNotices: [...notices],
-    });
-  });
+      onProgress({
+        content: split.content,
+        reasoning: combinedReasoning,
+        providerId: provider.id,
+        providerName: provider.name,
+        modelId,
+        isFree,
+        keyLabel,
+        switchBadge,
+        fallbackNotices: [...notices],
+      });
+    },
+    provider.name
+  );
 
   const split = splitThinkingBlocks(rawContent);
   const fullReasoning = [explicitReasoning, split.reasoning].filter(Boolean).join('\n\n');
+  if (!split.content.trim() && !fullReasoning.trim()) {
+    throw new EmptyResponseError(provider.name);
+  }
+
   const inputChars =
     finalSystemPrompt.length + chatHistory.reduce((sum, m) => sum + m.content.length, 0);
   const outputChars = split.content.length + fullReasoning.length;

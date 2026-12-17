@@ -30,7 +30,11 @@ import { ModelPickerModal } from './components/ModelPickerModal';
 import { ProviderDrawer } from './components/ProviderDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { runElevenAgentPipeline } from './lib/agentPipeline';
-import { sendChatWithRotation } from './lib/aiClient';
+import {
+  clearRouteCooldown,
+  executeWithAutoFailover,
+  getRouteCooldownRemainingMs,
+} from './lib/aiClient';
 import { analyzeAppArchive, formatBlueprintForAgents } from './lib/appCloner';
 import {
   BOOTSTRAP_PROVIDERS,
@@ -147,6 +151,7 @@ export function App() {
   const [pendingCooldownPrompt, setPendingCooldownPrompt] = useState<{
     prompt: string;
     mode: ComposerMode;
+    assistantMsgId?: string;
   } | null>(null);
 
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -165,6 +170,7 @@ export function App() {
   const [analyzingArchive, setAnalyzingArchive] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
+  const isSendingRef = useRef(false);
   const speechStopRef = useRef<(() => void) | null>(null);
   const cloneFileInputRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -235,11 +241,16 @@ export function App() {
       cooldownSeconds === 0 &&
       pendingCooldownPrompt &&
       settings.autoRetryAfterCooldown &&
-      !streamingMsgId
+      !streamingMsgId &&
+      !isSendingRef.current
     ) {
       const queued = pendingCooldownPrompt;
       setPendingCooldownPrompt(null);
-      void runPrompt(queued.prompt, queued.mode);
+      void runPrompt(
+        queued.prompt,
+        queued.mode,
+        queued.assistantMsgId ? { replaceAssistantMsgId: queued.assistantMsgId } : undefined
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cooldownSeconds, pendingCooldownPrompt, settings.autoRetryAfterCooldown, streamingMsgId]);
@@ -326,7 +337,18 @@ export function App() {
   }, [activeThread?.messages.length, streamingMsgId]);
 
   const handleSaveConfig = (providerId: string, config: ProviderConfig) => {
+    clearRouteCooldown(providerId);
+    setCooldownSeconds(0);
     setConfigs((prev) => ({ ...prev, [providerId]: config }));
+  };
+
+  const handleSwitchActiveEngine = (providerId: string, modelId: string) => {
+    setSelection({ providerId, modelId });
+    const key = providerId === 'pollinations' ? 'endpoint:pollinations' : `provider:${providerId}`;
+    if (getRouteCooldownRemainingMs(key) === 0) {
+      setCooldownSeconds(0);
+      setPendingCooldownPrompt(null);
+    }
   };
 
   const handleUpdateConfig = (
@@ -362,6 +384,8 @@ export function App() {
   };
 
   const handleAddCustomProvider = (def: CustomProviderDefinition, initialKey?: string) => {
+    clearRouteCooldown(def.id);
+    setCooldownSeconds(0);
     setCustomProviders((prev) => [def, ...prev]);
     setConfigs((prev) => ({
       ...prev,
@@ -496,7 +520,11 @@ export function App() {
     }
   };
 
-  const runPrompt = async (promptText: string, overrideMode?: ComposerMode) => {
+  const runPrompt = async (
+    promptText: string,
+    overrideMode?: ComposerMode,
+    options?: { replaceAssistantMsgId?: string }
+  ) => {
     const modeToRun = overrideMode ?? composerMode;
     if (modeToRun === 'push-github') {
       await handlePushLiveFilesToGitHub(promptText.trim() || undefined);
@@ -511,9 +539,10 @@ export function App() {
           }`
         : trimmedInput;
     const trimmed = effectiveUserPrompt.trim();
-    if (!trimmed || streamingMsgId || cooldownSeconds > 0) return;
+    if (!trimmed || isSendingRef.current || streamingMsgId) return;
+    if (!options?.replaceAssistantMsgId && cooldownSeconds > 0) return;
 
-    let targetThreadId = activeThreadId;
+    isSendingRef.current = true;
     const now = Date.now();
     const displayUserContent =
       modeToRun === 'clone-app' && cloneBlueprint
@@ -521,31 +550,83 @@ export function App() {
             trimmedInput || 'Rebuild clean-room app and push to GitHub'
           }`
         : trimmed;
-    const userMsg: ChatMessage = {
-      id: `m_u_${now}`,
-      role: 'user',
-      content: displayUserContent,
-      createdAt: now,
-      mode: modeToRun,
-    };
-    const assistantMsgId = `m_a_${now + 1}`;
-    const placeholderAssistant: ChatMessage = {
-      id: assistantMsgId,
-      role: 'assistant',
-      content: '',
-      reasoning: '',
-      createdAt: now + 1,
-      mode: modeToRun,
-      providerId: selection.providerId,
-      providerName: activeProvider?.name || selection.providerId,
-      modelId: selection.modelId,
-      isFree: activeIsFree,
-    };
 
+    const existingThread = activeThreadId
+      ? threads.find((t) => t.id === activeThreadId)
+      : undefined;
+    const targetThreadId: string = existingThread ? existingThread.id : `t_${now}`;
+    let assistantMsgId = options?.replaceAssistantMsgId || `m_a_${now + 1}`;
     let historyForRequest: ChatMessage[] = [];
 
-    if (!targetThreadId) {
-      targetThreadId = `t_${now}`;
+    // Also reuse an expired cooldown card in place if user re-submits the exact same prompt manually
+    const lastMsg = existingThread?.messages[existingThread.messages.length - 1];
+    const prevUserMsg = existingThread?.messages[existingThread.messages.length - 2];
+    const shouldReuseExpiredCooldownTurn =
+      !options?.replaceAssistantMsgId &&
+      Boolean(existingThread && lastMsg?.role === 'assistant' && lastMsg.cooldownInfo) &&
+      prevUserMsg?.role === 'user' &&
+      prevUserMsg.content === displayUserContent;
+
+    const targetReplaceId =
+      options?.replaceAssistantMsgId ||
+      (shouldReuseExpiredCooldownTurn ? lastMsg!.id : undefined);
+
+    if (existingThread && targetReplaceId) {
+      assistantMsgId = targetReplaceId;
+      const replaceIdx = existingThread.messages.findIndex((m) => m.id === targetReplaceId);
+      historyForRequest =
+        replaceIdx > 0
+          ? existingThread.messages.slice(0, replaceIdx).filter((m) => !m.error && !m.cooldownInfo)
+          : [];
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === existingThread.id
+            ? {
+                ...t,
+                updatedAt: now,
+                messages: t.messages.map((m) =>
+                  m.id === targetReplaceId
+                    ? {
+                        ...m,
+                        content: '',
+                        reasoning: '',
+                        error: undefined,
+                        cooldownInfo: undefined,
+                        switchBadge: undefined,
+                        fallbackNotices: undefined,
+                        agentSteps: undefined,
+                        githubPush: undefined,
+                        providerId: selection.providerId,
+                        providerName: activeProvider?.name || selection.providerId,
+                        modelId: selection.modelId,
+                        isFree: activeIsFree,
+                      }
+                    : m
+                ),
+              }
+            : t
+        )
+      );
+    } else if (!existingThread) {
+      const userMsg: ChatMessage = {
+        id: `m_u_${now}`,
+        role: 'user',
+        content: displayUserContent,
+        createdAt: now,
+        mode: modeToRun,
+      };
+      const placeholderAssistant: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        reasoning: '',
+        createdAt: now + 1,
+        mode: modeToRun,
+        providerId: selection.providerId,
+        providerName: activeProvider?.name || selection.providerId,
+        modelId: selection.modelId,
+        isFree: activeIsFree,
+      };
       const newThread: ChatThread = {
         id: targetThreadId,
         title:
@@ -564,8 +645,29 @@ export function App() {
       setThreads((prev) => [newThread, ...prev]);
       setActiveThreadId(targetThreadId);
     } else {
-      const existing = threads.find((t) => t.id === targetThreadId);
-      historyForRequest = [...(existing?.messages || []), userMsg];
+      const userMsg: ChatMessage = {
+        id: `m_u_${now}`,
+        role: 'user',
+        content: displayUserContent,
+        createdAt: now,
+        mode: modeToRun,
+      };
+      const placeholderAssistant: ChatMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        reasoning: '',
+        createdAt: now + 1,
+        mode: modeToRun,
+        providerId: selection.providerId,
+        providerName: activeProvider?.name || selection.providerId,
+        modelId: selection.modelId,
+        isFree: activeIsFree,
+      };
+      historyForRequest = [
+        ...existingThread.messages.filter((m) => !m.error && !m.cooldownInfo),
+        userMsg,
+      ];
       setThreads((prev) =>
         prev.map((t) =>
           t.id === targetThreadId
@@ -605,6 +707,9 @@ export function App() {
           signal: controller.signal,
           onUpdateConfig: handleUpdateConfig,
           onModelAutoSwitched: handleModelAutoSwitched,
+          onEngineStatus: (patch) => {
+            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
+          },
           onStepsUpdate: (steps, summaryMd) => {
             createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
               content: summaryMd,
@@ -639,10 +744,11 @@ export function App() {
           providerName: result.providerName,
           modelId: result.modelId,
           isFree: result.isFree,
+          switchBadge: result.switchBadge,
           latencyMs: Date.now() - pipeStarted,
         });
       } else {
-        const result = await sendChatWithRotation({
+        const result = await executeWithAutoFailover({
           providersById,
           configs,
           settings,
@@ -663,13 +769,14 @@ export function App() {
         });
 
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-          content: result.content || '_(Empty response returned)_',
+          content: result.content,
           reasoning: result.reasoning,
           providerId: result.providerId,
           providerName: result.providerName,
           modelId: result.modelId,
           isFree: result.isFree,
           keyLabel: result.keyLabel,
+          switchBadge: result.switchBadge,
           latencyMs: result.latencyMs,
           usage: result.usage,
           fallbackNotices: result.fallbackNotices,
@@ -683,9 +790,16 @@ export function App() {
       } else if (err instanceof RateLimitCooldownError) {
         setCooldownSeconds(err.cooldownSeconds);
         setCooldownProviderName(err.providerName);
-        setPendingCooldownPrompt({ prompt: trimmed, mode: modeToRun });
+        setPendingCooldownPrompt({
+          prompt: trimmed,
+          mode: modeToRun,
+          assistantMsgId,
+        });
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
           content: '',
+          reasoning: '',
+          switchBadge: undefined,
+          fallbackNotices: undefined,
           cooldownInfo: {
             seconds: err.cooldownSeconds,
             providerName: err.providerName,
@@ -698,6 +812,7 @@ export function App() {
         });
       }
     } finally {
+      isSendingRef.current = false;
       abortRef.current = null;
       setStreamingMsgId(null);
     }
@@ -807,16 +922,21 @@ export function App() {
     }
   };
 
-  const handleRetryLast = () => {
-    if (!activeThread || streamingMsgId || cooldownSeconds > 0) return;
-    const lastUser = [...activeThread.messages].reverse().find((m) => m.role === 'user');
-    if (!lastUser) return;
-    setThreads((prev) =>
-      prev.map((t) =>
-        t.id === activeThread.id ? { ...t, messages: t.messages.slice(0, -2) } : t
-      )
+  const handleRetryMessage = (targetAssistantMsg: ChatMessage) => {
+    if (!activeThread || streamingMsgId || cooldownSeconds > 0 || isSendingRef.current) return;
+    const msgIdx = activeThread.messages.findIndex((m) => m.id === targetAssistantMsg.id);
+    if (msgIdx === -1) return;
+    const precedingUser = [...activeThread.messages.slice(0, msgIdx)]
+      .reverse()
+      .find((m) => m.role === 'user');
+    const promptToRetry =
+      targetAssistantMsg.cooldownInfo?.pendingPrompt || precedingUser?.content;
+    if (!promptToRetry) return;
+    void runPrompt(
+      promptToRetry,
+      precedingUser?.mode || targetAssistantMsg.mode || composerMode,
+      { replaceAssistantMsgId: targetAssistantMsg.id }
     );
-    void runPrompt(lastUser.content, lastUser.mode || composerMode);
   };
 
   return (
@@ -1028,7 +1148,9 @@ export function App() {
               }
               onToggleSpeak={handleToggleSpeak}
               onRetry={
-                msg.role === 'assistant' && !streamingMsgId ? handleRetryLast : undefined
+                msg.role === 'assistant' && !streamingMsgId
+                  ? () => handleRetryMessage(msg)
+                  : undefined
               }
               onOpenLiveFiles={() => setLiveFilesOpen(true)}
             />
@@ -1385,7 +1507,7 @@ export function App() {
         autoFallbackProviders={settings.autoFallbackProviders}
         githubConfig={githubConfig}
         onClose={() => setAccountsOpen(false)}
-        onSwitchEngine={(providerId, modelId) => setSelection({ providerId, modelId })}
+        onSwitchEngine={handleSwitchActiveEngine}
         onOpenProviderSettings={(providerId) => {
           setProviderDrawerInitialId(providerId);
           setProvidersOpen(true);
@@ -1419,7 +1541,7 @@ export function App() {
           setProvidersOpen(false);
           setProviderDrawerInitialId(null);
         }}
-        onSelectModel={(providerId, modelId) => setSelection({ providerId, modelId })}
+        onSelectModel={handleSwitchActiveEngine}
         onSaveConfig={handleSaveConfig}
         onAddCustomProvider={handleAddCustomProvider}
         onDeleteCustomProvider={handleDeleteCustomProvider}
@@ -1436,7 +1558,7 @@ export function App() {
         activeProviderId={selection.providerId}
         activeModelId={selection.modelId}
         onClose={() => setModelPickerOpen(false)}
-        onSelect={(providerId, modelId) => setSelection({ providerId, modelId })}
+        onSelect={handleSwitchActiveEngine}
         onOpenConnect={() => setProvidersOpen(true)}
       />
 

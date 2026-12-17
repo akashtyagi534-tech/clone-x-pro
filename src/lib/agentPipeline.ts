@@ -1,4 +1,8 @@
-import { sendChatWithRotation, type SendChatParams } from './aiClient';
+import {
+  executeWithAutoFailover,
+  type AutoFailoverResult,
+  type SendChatParams,
+} from './aiClient';
 import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from './cooldown';
 import { pollGitHubActionsAndRelease, pushLiveFilesToGitHub } from './githubClient';
 import type {
@@ -214,6 +218,13 @@ export interface RunPipelineParams {
   onCooldownTick?: (secondsRemaining: number, providerName: string) => void;
   onGitHubPushUpdate?: (summary: GitHubPushSummary) => void;
   onModelAutoSwitched?: (providerId: string, modelId: string) => void;
+  onEngineStatus?: (patch: {
+    providerId: string;
+    providerName: string;
+    modelId: string;
+    isFree: boolean;
+    switchBadge?: string;
+  }) => void;
 }
 
 export async function runElevenAgentPipeline(params: RunPipelineParams): Promise<{
@@ -224,6 +235,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
   providerName: string;
   modelId: string;
   isFree: boolean;
+  switchBadge?: string;
   usage: TokenUsageStats;
   githubPush?: GitHubPushSummary;
 }> {
@@ -245,6 +257,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     onCooldownTick,
     onGitHubPushUpdate,
     onModelAutoSwitched,
+    onEngineStatus,
   } = params;
 
   const stackDefs = getStackAgentDefinitions(targetStack);
@@ -267,6 +280,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
   let lastProviderName = providersById[primaryProviderId]?.name || primaryProviderId;
   let lastModelId = primaryModelId;
   let lastIsFree = true;
+  let latestSwitchBadge: string | undefined;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
   let lastContextLimit = 128_000;
@@ -334,17 +348,17 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       .join('\n');
 
     let attempt = 0;
-    let stepResult: Awaited<ReturnType<typeof sendChatWithRotation>> | null = null;
+    let stepResult: AutoFailoverResult | null = null;
 
-    while (attempt < 4) {
+    while (attempt < 2) {
       attempt++;
       try {
-        stepResult = await sendChatWithRotation({
+        stepResult = await executeWithAutoFailover({
           providersById,
           configs,
           settings,
-          primaryProviderId,
-          primaryModelId,
+          primaryProviderId: lastProviderId,
+          primaryModelId: lastModelId,
           messages: [
             {
               id: `agent_${def.id}_${attempt}`,
@@ -358,9 +372,22 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
           onUpdateConfig,
           onModelAutoSwitched,
           onProgress: (patch) => {
+            if (patch.switchBadge) {
+              latestSwitchBadge = patch.switchBadge;
+            }
+            onEngineStatus?.({
+              providerId: patch.providerId,
+              providerName: patch.providerName,
+              modelId: patch.modelId,
+              isFree: Boolean(patch.isFree),
+              switchBadge: latestSwitchBadge || patch.switchBadge,
+            });
             steps[i] = {
               ...steps[i],
               status: 'running',
+              summary: patch.switchBadge
+                ? `${patch.switchBadge} · ${def.role.toLowerCase()}…`
+                : steps[i].summary,
               thought: patch.reasoning || patch.content.slice(0, 900),
             };
             onStepsUpdate([...steps], buildProgressMarkdown(i));
@@ -369,14 +396,15 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
         break;
       } catch (err) {
         if ((err as Error).name === 'AbortError') throw err;
-        if (err instanceof RateLimitCooldownError && attempt < 4) {
+        // executeWithAutoFailover throws RateLimitCooldownError ONLY when every Ready provider in the chain is simultaneously on cooldown.
+        if (err instanceof RateLimitCooldownError && attempt < 2) {
           let remaining = err.cooldownSeconds;
           while (remaining > 0) {
             steps[i] = {
               ...steps[i],
               status: 'retrying',
               cooldownRemainingSec: remaining,
-              summary: `Free lane busy — auto-resuming in ${remaining}s…`,
+              summary: `All providers busy — auto-resuming in ${remaining}s…`,
             };
             onCooldownTick?.(remaining, err.providerName);
             onStepsUpdate([...steps], buildProgressMarkdown(i));
@@ -401,10 +429,20 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       throw new Error(`Agent ${def.name} did not return a response.`);
     }
 
+    if (stepResult.switchBadge) {
+      latestSwitchBadge = stepResult.switchBadge;
+    }
     lastProviderId = stepResult.providerId;
     lastProviderName = stepResult.providerName;
     lastModelId = stepResult.modelId;
     lastIsFree = stepResult.isFree;
+    onEngineStatus?.({
+      providerId: lastProviderId,
+      providerName: lastProviderName,
+      modelId: lastModelId,
+      isFree: lastIsFree,
+      switchBadge: latestSwitchBadge,
+    });
     totalInputTokens += stepResult.usage.inputTokens;
     totalOutputTokens += stepResult.usage.outputTokens;
     lastContextLimit = stepResult.usage.contextLimit;
@@ -523,6 +561,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     providerName: lastProviderName,
     modelId: lastModelId,
     isFree: lastIsFree,
+    switchBadge: latestSwitchBadge,
     usage: {
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,

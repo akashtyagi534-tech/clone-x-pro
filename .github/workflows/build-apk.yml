@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APK_NAME: CloneXPro-v1.4.0.apk
+  APK_NAME: CloneXPro-v1.5.0.apk
 
 jobs:
   build-apk:
@@ -120,10 +120,10 @@ jobs:
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CloneXPro-v1.4.0-apk
+          name: CloneXPro-v1.5.0-apk
           path: |
-            artifacts/CloneXPro-v1.4.0.apk
-            artifacts/CloneXPro-v1.4.0.apk.sha256
+            artifacts/CloneXPro-v1.5.0.apk
+            artifacts/CloneXPro-v1.5.0.apk.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -131,25 +131,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.4.0"
+          TAG="v1.5.0"
           NOTES=$(cat <<'EOF'
-          ## Clone X Pro IDE (`com.clonex.pro`) — v1.4.0
+          ## Clone X Pro IDE (`com.clonex.pro`) — v1.5.0
 
-          Implements a **Self-Healing Keyless Default Engine** so Pollinations model renames/alias deprecations never break chat or the 11-agent pipeline.
+          Upgrades **AI Routing** and the **11-Agent Autonomous Pipeline** with a bulletproof **Instant Multi-Provider Auto-Failover Chain** (`executeWithAutoFailover`).
 
           ### Highlights
-          - **Live Pollinations `/models` Discovery:** Fetches active keyless models on startup and before requests (`https://text.pollinations.ai/models` with `/openai/models` fallback), replacing dead `openai-fast` aliases (including `localStorage` migration).
-          - **Silent Model Auto-Fallback:** Automatically detects `Invalid model or alias`, `404`, and `5xx` errors, blacklists the broken alias for the session, retries cleanly on the next live candidate, and updates the model pill seamlessly.
-          - **Accurate Free-Lane Cooldown Parsing:** Parses `Retry after Xs` on Pollinations rate/free-limit responses into the live countdown card while keeping all `v1.3.0` IDE features intact (`Accounts`, `Clone App`, 11-Agent Flutter/Capacitor pipeline, TTS + Mic).
+          - **Zero Waiting Loop (`< 1s` Failover):** Automatically switches across active provider → configured API-key/OAuth/custom providers (`Gemini`, `Groq`, `OpenRouter :free`, etc.) → live `/models` keyless backups on HTTP 429/402, `Invalid model or alias`, 5xx, 9.5s timeout, or empty responses with an in-memory 60s route cooldown map.
+          - **Inline Header Badge & Single Card Updates:** Displays compact status (`Switched: Pollinations → Gemini (Free)`) right inside the single active assistant card without duplicating user messages or stacking busy cards.
+          - **Seamless 11-Agent Continuity:** Every step routes via `executeWithAutoFailover()` and stays on the healthy recovered engine so Steps 1–11 finish and auto-push to GitHub uninterrupted. Live countdown timer appears only when every Ready provider is simultaneously on cooldown.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" --clobber
-            gh release edit "$TAG" --title "Clone X Pro IDE v1.4.0" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "Clone X Pro IDE v1.5.0" --notes "$NOTES" --latest
           else
             gh release create "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" \
               --target "$GITHUB_SHA" \
-              --title "Clone X Pro IDE v1.4.0" \
+              --title "Clone X Pro IDE v1.5.0" \
               --notes "$NOTES" \
               --latest
           fi

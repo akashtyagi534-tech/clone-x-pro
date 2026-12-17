@@ -122,6 +122,15 @@ export function ChatMessageView({
           {message.keyLabel && !message.isFree && (
             <span className="cx-badge">{message.keyLabel}</span>
           )}
+          {message.switchBadge && (
+            <span
+              className="cx-badge connected"
+              title="Instant multi-provider auto-failover active"
+              style={{ fontSize: 10.5 }}
+            >
+              <RefreshCw size={10} /> {message.switchBadge}
+            </span>
+          )}
           {message.generatedFilesCount && message.generatedFilesCount > 0 && onOpenLiveFiles && (
             <button
               type="button"
@@ -141,8 +150,10 @@ export function ChatMessageView({
           )}
         </div>
 
-        {/* Fallback / Rotation Notices */}
-        {message.fallbackNotices && message.fallbackNotices.length > 0 && (
+        {/* Fallback / Status Notices (hidden when compact header switchBadge already summarizes recovery) */}
+        {!message.switchBadge &&
+          message.fallbackNotices &&
+          message.fallbackNotices.length > 0 && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
             {message.fallbackNotices.map((notice, idx) => (
               <div key={idx} className="cx-badge warn" style={{ width: 'fit-content' }}>
@@ -354,8 +365,8 @@ export function ChatMessageView({
                 <Clock size={15} />
                 <span>
                   {liveSeconds > 0
-                    ? `Free lane is busy — next message ready in ${liveSeconds}s`
-                    : 'Free lane ready — you can send now!'}
+                    ? `All active providers busy — next message ready in ${liveSeconds}s`
+                    : 'Provider lane ready — you can send now!'}
                 </span>
               </div>
               <span className="cx-pill retrying cx-mono">

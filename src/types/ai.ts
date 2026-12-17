@@ -159,6 +159,7 @@ export interface ChatMessage {
   keyLabel?: string;
   latencyMs?: number;
   usage?: TokenUsageStats;
+  switchBadge?: string;
   fallbackNotices?: string[];
   agentSteps?: AgentStepRecord[];
   generatedFilesCount?: number;

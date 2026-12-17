@@ -36,7 +36,8 @@ export function isRateLimitLikeMessage(message: string): boolean {
 
 export function resolveFreeCooldownMs(
   retryAfterHeader: string | null | undefined,
-  errorBody?: string
+  errorBody?: string,
+  fallbackMs = FREE_DEFAULT_COOLDOWN_MS
 ): number {
   if (retryAfterHeader) return parseRetryAfterMs(retryAfterHeader);
   if (errorBody) {
@@ -48,7 +49,7 @@ export function resolveFreeCooldownMs(
       }
     }
   }
-  return FREE_DEFAULT_COOLDOWN_MS;
+  return fallbackMs;
 }
 
 export function sanitizeUserFacingError(rawMessage: string): string {

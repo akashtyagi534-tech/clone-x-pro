@@ -71,8 +71,8 @@ public class NativeAiHttpPlugin extends Plugin {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod(method);
-            conn.setConnectTimeout(25000);
-            conn.setReadTimeout(120000);
+            conn.setConnectTimeout(9000);
+            conn.setReadTimeout(20000);
             conn.setDoInput(true);
 
             Iterator<String> keys = headersObj.keys();
