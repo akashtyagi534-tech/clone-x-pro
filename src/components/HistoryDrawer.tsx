@@ -4,9 +4,11 @@ import {
   Cpu,
   Download,
   FileCode2,
+  FolderKanban,
   LayoutGrid,
   MessageSquarePlus,
   Palette,
+  Plus,
   Search,
   Settings,
   Trash2,
@@ -14,10 +16,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { resolveThemeDisplayName } from '../lib/themes';
-import type { ChatThread, ThemePreset } from '../types/ai';
+import type { ChatThread, ThemePreset, WorkspaceProject } from '../types/ai';
 
 interface HistoryDrawerProps {
   open: boolean;
+  workspaces: WorkspaceProject[];
+  activeWorkspaceId: string;
   threads: ChatThread[];
   activeThreadId: string | null;
   connectedCount: number;
@@ -25,6 +29,8 @@ interface HistoryDrawerProps {
   themePreset: ThemePreset;
   liveFilesCount: number;
   onClose: () => void;
+  onSwitchWorkspace: (workspaceId: string) => void;
+  onCreateWorkspace: (name: string) => void;
   onNewChat: () => void;
   onSelectThread: (id: string) => void;
   onDeleteThread: (id: string) => void;
@@ -32,6 +38,7 @@ interface HistoryDrawerProps {
   onOpenSettings: () => void;
   onOpenThemeStudio: () => void;
   onOpenLiveFiles: () => void;
+  onOpenWorkbench: () => void;
   onStartAgentBuild: () => void;
   onStartCloneApp: () => void;
   onOpenAccounts: () => void;
@@ -39,6 +46,8 @@ interface HistoryDrawerProps {
 
 export function HistoryDrawer({
   open,
+  workspaces,
+  activeWorkspaceId,
   threads,
   activeThreadId,
   connectedCount,
@@ -46,6 +55,8 @@ export function HistoryDrawer({
   themePreset,
   liveFilesCount,
   onClose,
+  onSwitchWorkspace,
+  onCreateWorkspace,
   onNewChat,
   onSelectThread,
   onDeleteThread,
@@ -53,12 +64,14 @@ export function HistoryDrawer({
   onOpenSettings,
   onOpenThemeStudio,
   onOpenLiveFiles,
+  onOpenWorkbench,
   onStartAgentBuild,
   onStartCloneApp,
   onOpenAccounts,
 }: HistoryDrawerProps) {
   const [search, setSearch] = useState('');
   const [gridOpen, setGridOpen] = useState(false);
+  const [newWsName, setNewWsName] = useState('');
 
   if (!open) return null;
 
@@ -94,12 +107,61 @@ export function HistoryDrawer({
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span style={{ fontWeight: 700, fontSize: 15 }}>Sessions</span>
-            <span className="cx-badge connected cx-mono">v1.6</span>
+            <span style={{ fontWeight: 700, fontSize: 15 }}>Workspaces</span>
+            <span className="cx-badge connected cx-mono">v6.7</span>
           </div>
           <button type="button" className="cx-icon-btn" onClick={onClose} aria-label="Close drawer">
             <X size={16} />
           </button>
+        </div>
+
+        {/* Multi-Project Workspace Switcher */}
+        <div
+          style={{
+            padding: '10px 12px',
+            borderBottom: '1px solid var(--border-subtle)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            background: 'var(--bg-canvas)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
+            <FolderKanban size={12} color="var(--accent-primary)" /> Project Workspace
+          </div>
+          <select
+            className="cx-input"
+            style={{ padding: '6px 8px', fontSize: 12 }}
+            value={activeWorkspaceId}
+            onChange={(e) => onSwitchWorkspace(e.target.value)}
+          >
+            {workspaces.map((ws) => (
+              <option key={ws.id} value={ws.id}>
+                {ws.name} ({Object.keys(ws.liveFiles).length} files · {ws.threads.length} chats)
+              </option>
+            ))}
+          </select>
+          <div style={{ display: 'flex', gap: 5 }}>
+            <input
+              className="cx-input"
+              style={{ padding: '5px 8px', fontSize: 11.5 }}
+              placeholder="New isolated project name..."
+              value={newWsName}
+              onChange={(e) => setNewWsName(e.target.value)}
+            />
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              style={{ padding: '5px 9px', fontSize: 11.5 }}
+              disabled={!newWsName.trim()}
+              onClick={() => {
+                onCreateWorkspace(newWsName.trim());
+                setNewWsName('');
+              }}
+            >
+              <Plus size={12} />
+            </button>
+          </div>
         </div>
 
         <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -275,10 +337,22 @@ export function HistoryDrawer({
               onClick={() => {
                 setGridOpen(false);
                 onClose();
+                onOpenWorkbench();
+              }}
+            >
+              <Zap size={13} color="#fbbf24" /> IDE Studio
+            </button>
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              style={{ fontSize: 11.5, padding: '7px 8px', gridColumn: 'span 2' }}
+              onClick={() => {
+                setGridOpen(false);
+                onClose();
                 onOpenConnect();
               }}
             >
-              <Zap size={13} color="#fbbf24" /> {totalProviders} AI
+              <Zap size={13} color="var(--free-green-text)" /> {totalProviders} AI Catalog
             </button>
           </div>
         )}

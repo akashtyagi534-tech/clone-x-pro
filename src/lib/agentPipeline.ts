@@ -1,18 +1,33 @@
 import {
   executeWithAutoFailover,
+  lookupWebDocsSnippet,
   type AutoFailoverResult,
   type SendChatParams,
 } from './aiClient';
 import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from './cooldown';
-import { pollGitHubActionsAndRelease, pushLiveFilesToGitHub } from './githubClient';
+import {
+  generateEnvExampleFile,
+  generateProguardGradleSnippet,
+  scaffoldEcosystemAddons,
+  validateProjectDependencies,
+} from './devopsTools';
+import {
+  fetchFailedActionsJobLogs,
+  pollGitHubActionsAndRelease,
+  pushLiveFilesToGitHub,
+} from './githubClient';
+import { appendActivityLog } from './jobQueue';
 import type {
   AgentStepRecord,
   AppSettings,
+  BuildPreferences,
   CatalogProvider,
   GeneratedFile,
   GitHubConfig,
   GitHubPushSummary,
+  ImageAttachment,
   ProviderConfig,
+  SecretEnvVar,
   TargetStack,
   TokenUsageStats,
 } from '../types/ai';
@@ -205,6 +220,9 @@ export interface RunPipelineParams {
   mode: 'agent-pipeline' | 'clone-app' | 'fix-code';
   targetStack: TargetStack;
   existingFiles: Record<string, GeneratedFile>;
+  imageAttachments?: ImageAttachment[];
+  buildPrefs?: BuildPreferences;
+  envVars?: SecretEnvVar[];
   githubConfig?: GitHubConfig;
   providersById: Record<string, CatalogProvider>;
   configs: Record<string, ProviderConfig>;
@@ -215,6 +233,7 @@ export interface RunPipelineParams {
   onUpdateConfig: SendChatParams['onUpdateConfig'];
   onStepsUpdate: (steps: AgentStepRecord[], summaryMarkdown: string) => void;
   onFilesProduced: (newFiles: GeneratedFile[]) => void;
+  onBeforeBuildCheckpoint?: (label: string, files: Record<string, GeneratedFile>) => void;
   onCooldownTick?: (secondsRemaining: number, providerName: string) => void;
   onGitHubPushUpdate?: (summary: GitHubPushSummary) => void;
   onModelAutoSwitched?: (providerId: string, modelId: string) => void;
@@ -244,6 +263,9 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     mode,
     targetStack,
     existingFiles,
+    imageAttachments,
+    buildPrefs,
+    envVars,
     githubConfig,
     providersById,
     configs,
@@ -254,11 +276,19 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     onUpdateConfig,
     onStepsUpdate,
     onFilesProduced,
+    onBeforeBuildCheckpoint,
     onCooldownTick,
     onGitHubPushUpdate,
     onModelAutoSwitched,
     onEngineStatus,
   } = params;
+
+  if (Object.keys(existingFiles).length > 0 && onBeforeBuildCheckpoint) {
+    onBeforeBuildCheckpoint(
+      `Pre-${mode} snapshot (${new Date().toLocaleTimeString()})`,
+      existingFiles
+    );
+  }
 
   const stackDefs = getStackAgentDefinitions(targetStack);
   const selectedDefs =
@@ -347,8 +377,14 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       .filter(Boolean)
       .join('\n');
 
+    const webLookupNote =
+      buildPrefs?.webLookupEnabled && i === 0
+        ? await lookupWebDocsSnippet(userPrompt).catch(() => '')
+        : '';
+
     let attempt = 0;
     let stepResult: AutoFailoverResult | null = null;
+    const passImages = Boolean(imageAttachments?.length && def.id <= 4);
 
     while (attempt < 2) {
       attempt++;
@@ -363,7 +399,10 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
             {
               id: `agent_${def.id}_${attempt}`,
               role: 'user',
-              content: stepPrompt,
+              content: webLookupNote
+                ? `${stepPrompt}\n\n[Live Docs Lookup]\n${webLookupNote}`
+                : stepPrompt,
+              imageAttachments: passImages ? imageAttachments : undefined,
               createdAt: Date.now(),
             },
           ],
@@ -486,11 +525,44 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     onStepsUpdate([...steps], buildProgressMarkdown(i));
   }
 
+  // Auto-inject requested ecosystem add-ons (.env.example, Firebase, AdMob, i18n, Crash Logger, ProGuard)
+  if (mode !== 'fix-code' && Object.keys(workingFiles).length > 0) {
+    const addons: GeneratedFile[] = [generateEnvExampleFile(envVars || [])];
+    if (buildPrefs) {
+      addons.push(
+        ...scaffoldEcosystemAddons({
+          stack: targetStack,
+          appName: githubConfig?.repo || 'Clone X App',
+          injectFirebase: buildPrefs.injectFirebase,
+          injectAdMob: buildPrefs.injectAdMob,
+          injectI18n: buildPrefs.injectI18n,
+          injectCrashLogger: buildPrefs.injectCrashLogger,
+        })
+      );
+      if (buildPrefs.enableProguardOptimization) {
+        addons.push(...generateProguardGradleSnippet(workingFiles));
+      }
+    }
+    for (const addon of addons) {
+      if (!workingFiles[addon.path] || addon.path === '.env.example') {
+        workingFiles[addon.path] = addon;
+      }
+    }
+    onFilesProduced(addons);
+  }
+
   let githubPush: GitHubPushSummary | undefined;
   let gitExtraNote = '';
   const allFilesCount = Object.keys(workingFiles).length;
 
-  // Fully autonomous GitHub Push + GitHub Actions APK polling if PAT is configured
+  // Dependency health check before CI push
+  const depCheck = validateProjectDependencies(workingFiles);
+  if (!depCheck.ok && depCheck.issues.length > 0) {
+    const errSummary = depCheck.issues.map((i) => `${i.file}: ${i.message}`).join(' | ');
+    appendActivityLog('GitHub', 'warn', `Dependency advisor: ${errSummary}`);
+  }
+
+  // Fully autonomous GitHub Push + GitHub Actions APK polling + Auto-Heal CI Logs (max 2 attempts)
   if (
     mode !== 'fix-code' &&
     githubConfig?.token.trim() &&
@@ -506,22 +578,89 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       githubPush = await pushLiveFilesToGitHub({
         config: githubConfig,
         files: workingFiles,
-        commitMessage: `feat: autonomous ${stackLabel} build via Clone X Pro 11-Agent Pipeline`,
+        commitMessage: `feat: autonomous ${stackLabel} build via Clone X Pro v6.7.0`,
         onStatus: (msg) => {
+          appendActivityLog('GitHub', 'info', msg);
           onStepsUpdate([...steps], buildProgressMarkdown(steps.length - 1, msg));
         },
       });
       onGitHubPushUpdate?.(githubPush);
 
       if (workingFiles['.github/workflows/build-apk.yml']) {
-        const pollRes = await pollGitHubActionsAndRelease({
+        let pollRes = await pollGitHubActionsAndRelease({
           config: githubConfig,
           commitSha: githubPush.commitSha,
           signal,
           onStatus: (msg) => {
+            appendActivityLog('GitHub', 'info', msg);
             onStepsUpdate([...steps], buildProgressMarkdown(steps.length - 1, msg));
           },
         });
+
+        // Auto-read failing GitHub Actions logs & run AI self-fix up to 2 attempts
+        let healAttempt = 0;
+        while (pollRes.conclusion === 'failure' && pollRes.runId && healAttempt < 2 && !signal.aborted) {
+          healAttempt++;
+          appendActivityLog(
+            'GitHub',
+            'warn',
+            `Actions build failed — auto-healing attempt ${healAttempt}/2 from CI logs…`
+          );
+          onStepsUpdate(
+            [...steps],
+            buildProgressMarkdown(
+              steps.length - 1,
+              `GitHub Actions failed — reading build logs & auto-healing (${healAttempt}/2)…`
+            )
+          );
+          const failureLog = await fetchFailedActionsJobLogs(githubConfig, pollRes.runId);
+          const healRes = await executeWithAutoFailover({
+            providersById,
+            configs,
+            settings,
+            primaryProviderId: lastProviderId,
+            primaryModelId: lastModelId,
+            messages: [
+              {
+                id: `ci_heal_${healAttempt}`,
+                role: 'user',
+                content: [
+                  `Fix the failing CI APK build error below and emit only corrected files via <<<FILE path="...">>> ... <<<END_FILE>>>.`,
+                  `Target Stack: ${stackLabel}`,
+                  `Existing Files: ${Object.keys(workingFiles).join(', ')}`,
+                  `\nFailing GitHub Actions Logs:\n${failureLog}`,
+                ].join('\n'),
+                createdAt: Date.now(),
+              },
+            ],
+            signal,
+            onUpdateConfig,
+            onModelAutoSwitched,
+            onProgress: () => {},
+          });
+          const patches = extractGeneratedFiles(healRes.content, 'Auto-Fixer (CI Heal)');
+          if (patches.length === 0) break;
+          for (const patchFile of patches) {
+            workingFiles[patchFile.path] = patchFile;
+          }
+          onFilesProduced(patches);
+          githubPush = await pushLiveFilesToGitHub({
+            config: githubConfig,
+            files: workingFiles,
+            commitMessage: `fix(ci): auto-heal build failure attempt ${healAttempt}`,
+            onStatus: (msg) =>
+              onStepsUpdate([...steps], buildProgressMarkdown(steps.length - 1, msg)),
+          });
+          onGitHubPushUpdate?.(githubPush);
+          pollRes = await pollGitHubActionsAndRelease({
+            config: githubConfig,
+            commitSha: githubPush.commitSha,
+            signal,
+            onStatus: (msg) =>
+              onStepsUpdate([...steps], buildProgressMarkdown(steps.length - 1, msg)),
+          });
+        }
+
         githubPush = {
           ...githubPush,
           actionsUrl: pollRes.actionsUrl,
@@ -534,6 +673,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
           : `\n- **GitHub Actions:** [${pollRes.conclusion}](${pollRes.actionsUrl})`;
       }
     } catch (err) {
+      appendActivityLog('GitHub', 'error', (err as Error).message);
       gitExtraNote = `\n- **GitHub Auto-Push Note:** ${sanitizeUserFacingError((err as Error).message)}`;
     }
   } else if (mode !== 'fix-code' && allFilesCount > 0) {

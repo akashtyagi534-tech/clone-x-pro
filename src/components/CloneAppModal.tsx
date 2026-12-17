@@ -1,0 +1,524 @@
+import { useEffect, useState } from 'react';
+import {
+  Camera,
+  CheckCircle2,
+  CopyPlus,
+  FileArchive,
+  Layers,
+  Loader2,
+  RefreshCw,
+  Search,
+  Smartphone,
+  Upload,
+  X,
+} from 'lucide-react';
+import { analyzeAppArchive } from '../lib/appCloner';
+import {
+  isNativeInstalledAppsAvailable,
+  listDeviceInstalledApps,
+  loadInstalledAppApkBytes,
+} from '../lib/installedApps';
+import type {
+  AppBlueprint,
+  ImageAttachment,
+  InstalledAppInfo,
+  TargetStack,
+} from '../types/ai';
+
+interface CloneAppModalProps {
+  open: boolean;
+  targetStack: TargetStack;
+  initialBlueprint: AppBlueprint | null;
+  initialScreenshot: ImageAttachment | null;
+  onClose: () => void;
+  onCycleStack: () => void;
+  onBlueprintReady: (bp: AppBlueprint) => void;
+  onScreenshotReady: (img: ImageAttachment | null) => void;
+  onStartRebuild: (params: {
+    blueprint: AppBlueprint | null;
+    screenshot: ImageAttachment | null;
+    notes: string;
+  }) => void;
+}
+
+type ClonerTab = 'installed' | 'upload' | 'screenshot';
+
+export function CloneAppModal({
+  open,
+  targetStack,
+  initialBlueprint,
+  initialScreenshot,
+  onClose,
+  onCycleStack,
+  onBlueprintReady,
+  onScreenshotReady,
+  onStartRebuild,
+}: CloneAppModalProps) {
+  const nativeAvailable = isNativeInstalledAppsAvailable();
+  const [tab, setTab] = useState<ClonerTab>(nativeAvailable ? 'installed' : 'upload');
+  const [apps, setApps] = useState<InstalledAppInfo[]>([]);
+  const [loadingApps, setLoadingApps] = useState(false);
+  const [appsError, setAppsError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [extractingPkg, setExtractingPkg] = useState<string | null>(null);
+  const [notes, setNotes] = useState('');
+
+  const loadInstalled = async () => {
+    setLoadingApps(true);
+    setAppsError(null);
+    try {
+      const res = await listDeviceInstalledApps(false);
+      if (!res.native) {
+        setAppsError(
+          'Native Installed Apps scanner runs inside the Android APK build. Use Upload APK / ZIP or Screenshot-to-UI here.'
+        );
+        setApps([]);
+      } else {
+        setApps(res.apps);
+      }
+    } catch (err) {
+      setAppsError((err as Error).message || 'Unable to list installed apps');
+    } finally {
+      setLoadingApps(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open && tab === 'installed' && apps.length === 0 && !loadingApps) {
+      void loadInstalled();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, tab]);
+
+  if (!open) return null;
+
+  const filteredApps = apps.filter((a) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      a.appName.toLowerCase().includes(q) || a.packageName.toLowerCase().includes(q)
+    );
+  });
+
+  const handlePickInstalledApp = async (app: InstalledAppInfo) => {
+    setExtractingPkg(app.packageName);
+    setAppsError(null);
+    try {
+      const extracted = await loadInstalledAppApkBytes(app.packageName);
+      const bp = await analyzeAppArchive(extracted.bytes, extracted.fileName);
+      onBlueprintReady({ ...bp, appName: app.appName || bp.appName });
+    } catch (err) {
+      setAppsError((err as Error).message || `Failed to inspect ${app.appName}`);
+    } finally {
+      setExtractingPkg(null);
+    }
+  };
+
+  const handleFileUpload = async (file: File | undefined) => {
+    if (!file) return;
+    setAppsError(null);
+    try {
+      const bp = await analyzeAppArchive(file, file.name);
+      onBlueprintReady(bp);
+    } catch (err) {
+      setAppsError((err as Error).message || 'Archive parse failed');
+    }
+  };
+
+  const handleScreenshotUpload = async (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      onScreenshotReady({
+        id: `img_${Date.now()}`,
+        name: file.name,
+        mimeType: file.type || 'image/png',
+        base64,
+        dataUrl,
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const stackLabel =
+    targetStack === 'flutter' ? 'Flutter' : targetStack === 'html5' ? 'HTML5' : 'Capacitor';
+
+  const canRebuild = Boolean(initialBlueprint || initialScreenshot);
+
+  return (
+    <div className="cx-center-backdrop" onClick={onClose}>
+      <div className="cx-theme-modal" onClick={(e) => e.stopPropagation()}>
+        {/* Header */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '13px 16px',
+            borderBottom: '1px solid var(--border-subtle)',
+            background: 'var(--bg-panel)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <CopyPlus size={18} color="var(--accent-primary)" />
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 700 }}>App Cloner Studio</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                Installed Android APK · Archive Blueprint · Vision Screenshot-to-UI
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="cx-icon-btn"
+            style={{ width: 32, height: 32 }}
+            onClick={onClose}
+            aria-label="Close App Cloner"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* 3 Cloning Input Tabs */}
+        <div className="cx-chips-row">
+          <button
+            type="button"
+            className={`cx-chip ${tab === 'installed' ? 'active' : ''}`}
+            onClick={() => setTab('installed')}
+          >
+            <Smartphone size={12} /> Pick Installed App
+          </button>
+          <button
+            type="button"
+            className={`cx-chip ${tab === 'upload' ? 'active' : ''}`}
+            onClick={() => setTab('upload')}
+          >
+            <FileArchive size={12} /> Upload APK / ZIP
+          </button>
+          <button
+            type="button"
+            className={`cx-chip ${tab === 'screenshot' ? 'active' : ''}`}
+            onClick={() => setTab('screenshot')}
+          >
+            <Camera size={12} /> Screenshot-to-UI (Vision)
+          </button>
+        </div>
+
+        <div
+          style={{
+            flex: 1,
+            overflowY: 'auto',
+            padding: 14,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+          }}
+        >
+          {appsError && (
+            <div className="cx-badge warn" style={{ whiteSpace: 'normal', padding: '7px 10px' }}>
+              {appsError}
+            </div>
+          )}
+
+          {tab === 'installed' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              <div style={{ display: 'flex', gap: 7 }}>
+                <div style={{ position: 'relative', flex: 1 }}>
+                  <Search
+                    size={14}
+                    style={{
+                      position: 'absolute',
+                      left: 10,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      color: 'var(--text-muted)',
+                    }}
+                  />
+                  <input
+                    className="cx-input"
+                    style={{ paddingLeft: 32 }}
+                    placeholder="Search installed Android apps or package ID..."
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  onClick={() => void loadInstalled()}
+                  disabled={loadingApps}
+                >
+                  <RefreshCw size={13} /> {loadingApps ? 'Scanning…' : 'Refresh'}
+                </button>
+              </div>
+
+              <div
+                style={{
+                  maxHeight: 230,
+                  overflowY: 'auto',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: 11,
+                  background: 'var(--bg-canvas)',
+                }}
+              >
+                {loadingApps ? (
+                  <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--text-muted)' }}>
+                    <Loader2 size={16} /> Scanning PackageManager…
+                  </div>
+                ) : filteredApps.length === 0 ? (
+                  <div style={{ padding: 18, textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
+                    {apps.length === 0
+                      ? 'No installed packages returned in this runtime. Switch to Upload APK / ZIP or Screenshot-to-UI.'
+                      : 'No matching apps found.'}
+                  </div>
+                ) : (
+                  filteredApps.slice(0, 80).map((app) => (
+                    <button
+                      key={app.packageName}
+                      type="button"
+                      className="cx-provider-row"
+                      disabled={extractingPkg === app.packageName}
+                      onClick={() => void handlePickInstalledApp(app)}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                        {app.iconBase64 ? (
+                          <img
+                            src={`data:image/png;base64,${app.iconBase64}`}
+                            alt=""
+                            style={{ width: 32, height: 32, borderRadius: 8, flexShrink: 0 }}
+                          />
+                        ) : (
+                          <div
+                            style={{
+                              width: 32,
+                              height: 32,
+                              borderRadius: 8,
+                              background: 'var(--accent-soft)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontSize: 12,
+                              fontWeight: 700,
+                            }}
+                          >
+                            {app.appName.slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 13, fontWeight: 600 }}>{app.appName}</div>
+                          <div
+                            className="cx-mono"
+                            style={{
+                              fontSize: 10.5,
+                              color: 'var(--text-muted)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {app.packageName} · v{app.versionName || '1.0'} ({(app.sizeBytes / (1024 * 1024)).toFixed(1)} MB)
+                          </div>
+                        </div>
+                      </div>
+                      <span className="cx-badge connected">
+                        {extractingPkg === app.packageName ? 'Extracting…' : 'Clone'}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === 'upload' && (
+            <label
+              style={{
+                border: '1.5px dashed var(--accent-soft-border)',
+                borderRadius: 12,
+                padding: 20,
+                textAlign: 'center',
+                background: 'var(--bg-canvas)',
+                cursor: 'pointer',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <Upload size={22} color="var(--accent-primary)" />
+              <div style={{ fontSize: 13.5, fontWeight: 700 }}>
+                Select APK, ZIP, AAB, or Source File
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                Unpacked 100% locally on-device with JSZip — auto-redacts any API keys
+              </div>
+              <input
+                type="file"
+                accept=".apk,.zip,.aab,.dart,.tsx,.ts,.js,.html"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleFileUpload(f);
+                }}
+              />
+            </label>
+          )}
+
+          {tab === 'screenshot' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label
+                style={{
+                  border: '1.5px dashed var(--accent-soft-border)',
+                  borderRadius: 12,
+                  padding: 16,
+                  textAlign: 'center',
+                  background: 'var(--bg-canvas)',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 6,
+                }}
+              >
+                <Camera size={22} color="var(--accent-primary)" />
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  {initialScreenshot
+                    ? `Selected: ${initialScreenshot.name}`
+                    : 'Upload Any App Screenshot (PNG / JPG / WebP)'}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  Gemini / HF Qwen-VL / GPT Vision will extract layout, colors & widgets into {stackLabel}
+                </div>
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    void handleScreenshotUpload(f);
+                  }}
+                />
+              </label>
+
+              {initialScreenshot && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: 8,
+                    borderRadius: 10,
+                    background: 'var(--bg-canvas)',
+                    border: '1px solid var(--border-subtle)',
+                  }}
+                >
+                  <img
+                    src={initialScreenshot.dataUrl}
+                    alt={initialScreenshot.name}
+                    style={{
+                      width: 64,
+                      height: 64,
+                      objectFit: 'cover',
+                      borderRadius: 8,
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  />
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>{initialScreenshot.name}</div>
+                    <div style={{ fontSize: 11, color: 'var(--free-green-text)' }}>
+                      Ready for Vision UI Extraction
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="cx-copy-btn"
+                    onClick={() => onScreenshotReady(null)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Extracted App Blueprint Card */}
+          {initialBlueprint && (
+            <div
+              style={{
+                padding: 11,
+                borderRadius: 12,
+                background: 'var(--bg-canvas)',
+                border: '1px solid var(--accent-soft-border)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, color: 'var(--free-green-text)' }}>
+                  <CheckCircle2 size={15} /> Blueprint Ready: {initialBlueprint.appName || initialBlueprint.fileName}
+                </span>
+                <span className="cx-badge connected">{initialBlueprint.detectedStack}</span>
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                {initialBlueprint.manifestSummary} · {initialBlueprint.entryCount} entries
+                {initialBlueprint.packageId ? ` · ${initialBlueprint.packageId}` : ''}
+              </div>
+              {initialBlueprint.paletteColors.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                  {initialBlueprint.paletteColors.map((hex) => (
+                    <span key={hex} className="cx-badge cx-mono" style={{ gap: 4 }}>
+                      <span
+                        style={{
+                          width: 9,
+                          height: 9,
+                          borderRadius: 3,
+                          background: hex,
+                          border: '1px solid rgba(255,255,255,0.25)',
+                        }}
+                      />
+                      {hex}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <textarea
+            className="cx-input"
+            rows={2}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Custom rebranding / feature notes (e.g. 'Rename to MyPay Pro, add dark theme & UPI log')..."
+          />
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="cx-chip active" onClick={onCycleStack}>
+              <Layers size={11} /> Target Stack: {stackLabel}
+            </button>
+            <button
+              type="button"
+              className="cx-primary-btn"
+              disabled={!canRebuild}
+              onClick={() => {
+                onClose();
+                onStartRebuild({
+                  blueprint: initialBlueprint,
+                  screenshot: initialScreenshot,
+                  notes,
+                });
+              }}
+            >
+              <CopyPlus size={14} /> Rebuild Clone &amp; Push to GitHub
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

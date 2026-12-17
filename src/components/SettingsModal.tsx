@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { GitBranch, Palette, Plus, Trash2, Wifi, X } from 'lucide-react';
+import { Cloud, GitBranch, KeyRound, Palette, Plus, Trash2, Wifi, X } from 'lucide-react';
 import { testGitHubConnection } from '../lib/githubClient';
+import { testRailwayConnection } from '../lib/railwayClient';
 import { SYSTEM_PROMPT_PRESETS } from '../lib/storage';
 import { resolveThemeDisplayName } from '../lib/themes';
 import type { AppSettings, GitHubConfig } from '../types/ai';
@@ -31,6 +32,8 @@ export function SettingsModal({
   const [newModel, setNewModel] = useState('');
   const [ghTesting, setGhTesting] = useState(false);
   const [ghTestMsg, setGhTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [rwTesting, setRwTesting] = useState(false);
+  const [rwTestMsg, setRwTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   if (!open) return null;
 
@@ -63,6 +66,14 @@ export function SettingsModal({
     const res = await testGitHubConnection(githubConfig);
     setGhTesting(false);
     setGhTestMsg({ ok: res.ok, text: res.message });
+  };
+
+  const handleTestRailway = async () => {
+    setRwTesting(true);
+    setRwTestMsg(null);
+    const res = await testRailwayConnection(settings.railway);
+    setRwTesting(false);
+    setRwTestMsg({ ok: res.ok, text: res.message });
   };
 
   return (
@@ -192,6 +203,124 @@ export function SettingsModal({
                   {ghTestMsg.text}
                 </span>
               )}
+            </div>
+          </div>
+
+          {/* One-Tap Railway Auto-Deploy Config */}
+          <div
+            style={{
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+              <Cloud size={15} color="#a78bfa" />
+              <span>Railway Auto-Deploy</span>
+            </div>
+            <input
+              className="cx-input"
+              type="password"
+              placeholder="Railway API Token"
+              value={settings.railway.token}
+              onChange={(e) =>
+                update({ railway: { ...settings.railway, token: e.target.value } })
+              }
+            />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <input
+                className="cx-input"
+                placeholder="Project ID"
+                value={settings.railway.projectId}
+                onChange={(e) =>
+                  update({ railway: { ...settings.railway, projectId: e.target.value } })
+                }
+              />
+              <input
+                className="cx-input"
+                placeholder="Service ID (optional)"
+                value={settings.railway.serviceId}
+                onChange={(e) =>
+                  update({ railway: { ...settings.railway, serviceId: e.target.value } })
+                }
+              />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                onClick={handleTestRailway}
+                disabled={rwTesting}
+              >
+                <Wifi size={13} /> {rwTesting ? 'Checking…' : 'Test Railway'}
+              </button>
+              {rwTestMsg && (
+                <span className={`cx-badge ${rwTestMsg.ok ? 'free' : 'danger'}`}>
+                  {rwTestMsg.text}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Signed Release Keystore Manager */}
+          <div
+            style={{
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+              <KeyRound size={15} color="#fbbf24" />
+              <span>Signed Release Keystore Manager (.jks / .p12)</span>
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+              Stored locally for CI signing secrets (`CXP_KEYSTORE_BASE64`, alias &amp; passwords). Never embedded in generated app files.
+            </div>
+            <textarea
+              className="cx-input cx-mono"
+              rows={2}
+              placeholder="Base64 Keystore (.jks / .p12)"
+              value={settings.keystore.keystoreBase64}
+              onChange={(e) =>
+                update({ keystore: { ...settings.keystore, keystoreBase64: e.target.value } })
+              }
+            />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+              <input
+                className="cx-input"
+                placeholder="Key Alias"
+                value={settings.keystore.keyAlias}
+                onChange={(e) =>
+                  update({ keystore: { ...settings.keystore, keyAlias: e.target.value } })
+                }
+              />
+              <input
+                className="cx-input"
+                type="password"
+                placeholder="Store Pass"
+                value={settings.keystore.keystorePassword}
+                onChange={(e) =>
+                  update({ keystore: { ...settings.keystore, keystorePassword: e.target.value } })
+                }
+              />
+              <input
+                className="cx-input"
+                type="password"
+                placeholder="Key Pass"
+                value={settings.keystore.keyPassword}
+                onChange={(e) =>
+                  update({ keystore: { ...settings.keystore, keyPassword: e.target.value } })
+                }
+              />
             </div>
           </div>
 

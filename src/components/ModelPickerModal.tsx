@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
-import { Check, Search, ShieldCheck, X, Zap } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Search, ShieldCheck, Sparkles, X, Zap } from 'lucide-react';
+import { HF_HUB_CURATED_MODELS, OPENROUTER_FREE_POOL } from '../lib/aiClient';
 import { isProviderConnected } from '../lib/catalog';
 import type { CatalogModel, CatalogProvider, ProviderConfig } from '../types/ai';
 
@@ -9,12 +10,13 @@ interface ModelPickerModalProps {
   configs: Record<string, ProviderConfig>;
   activeProviderId: string;
   activeModelId: string;
+  initialTab?: ModelChip;
   onClose: () => void;
   onSelect: (providerId: string, modelId: string) => void;
   onOpenConnect: () => void;
 }
 
-type ModelChip = 'free' | 'connected' | 'all';
+export type ModelChip = 'free' | 'hf-hub' | 'connected' | 'all';
 
 interface FlattenedModel {
   provider: CatalogProvider;
@@ -28,16 +30,59 @@ export function ModelPickerModal({
   configs,
   activeProviderId,
   activeModelId,
+  initialTab = 'free',
   onClose,
   onSelect,
   onOpenConnect,
 }: ModelPickerModalProps) {
-  const [chip, setChip] = useState<ModelChip>('free');
+  const [chip, setChip] = useState<ModelChip>(initialTab);
   const [query, setQuery] = useState('');
+  const [hfSuffix, setHfSuffix] = useState<':fastest' | ':cheapest'>(':fastest');
+
+  useEffect(() => {
+    if (open) setChip(initialTab);
+  }, [open, initialTab]);
 
   const items = useMemo(() => {
     const q = query.trim().toLowerCase();
     const out: FlattenedModel[] = [];
+
+    if (chip === 'hf-hub') {
+      const hfProvider = providers.find((p) => p.id === 'huggingface');
+      const orProvider = providers.find((p) => p.id === 'openrouter');
+      if (hfProvider) {
+        const hfConnected = isProviderConnected(hfProvider, configs.huggingface);
+        for (const m of HF_HUB_CURATED_MODELS) {
+          const idWithSuffix = m.id.replace(/:(fastest|cheapest)$/, hfSuffix);
+          if (q && !idWithSuffix.toLowerCase().includes(q) && !m.name.toLowerCase().includes(q)) {
+            continue;
+          }
+          out.push({
+            provider: hfProvider,
+            model: {
+              id: idWithSuffix,
+              name: `${m.name.replace(/\(.*\)/, '')}(${hfSuffix})`,
+              free: true,
+              reasoning: m.role === 'reasoning',
+              vision: m.role === 'vision',
+            },
+            connected: hfConnected,
+          });
+        }
+      }
+      if (orProvider) {
+        const orConnected = isProviderConnected(orProvider, configs.openrouter);
+        for (const freeId of OPENROUTER_FREE_POOL) {
+          if (q && !freeId.toLowerCase().includes(q)) continue;
+          out.push({
+            provider: orProvider,
+            model: { id: freeId, name: freeId, free: true },
+            connected: orConnected,
+          });
+        }
+      }
+      return out;
+    }
 
     for (const p of providers) {
       const cfg = configs[p.id];
@@ -105,6 +150,13 @@ export function ModelPickerModal({
           </button>
           <button
             type="button"
+            className={`cx-chip ${chip === 'hf-hub' ? 'active' : ''}`}
+            onClick={() => setChip('hf-hub')}
+          >
+            <Sparkles size={12} /> HF Hub / :free
+          </button>
+          <button
+            type="button"
             className={`cx-chip ${chip === 'connected' ? 'active' : ''}`}
             onClick={() => setChip('connected')}
           >
@@ -118,6 +170,35 @@ export function ModelPickerModal({
             All Catalog
           </button>
         </div>
+
+        {chip === 'hf-hub' && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '6px 14px',
+              background: 'var(--bg-canvas)',
+              borderBottom: '1px solid var(--border-subtle)',
+              fontSize: 11.5,
+            }}
+          >
+            <span style={{ color: 'var(--text-secondary)' }}>HF Router Routing Policy:</span>
+            <div style={{ display: 'flex', gap: 5 }}>
+              {([':fastest', ':cheapest'] as const).map((sfx) => (
+                <button
+                  key={sfx}
+                  type="button"
+                  className={`cx-chip cx-mono ${hfSuffix === sfx ? 'active' : ''}`}
+                  style={{ padding: '2px 8px', fontSize: 11 }}
+                  onClick={() => setHfSuffix(sfx)}
+                >
+                  {sfx}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div style={{ padding: '10px 14px', borderBottom: '1px solid var(--border-subtle)' }}>
           <div style={{ position: 'relative' }}>

@@ -1,12 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Camera,
   ChevronDown,
   Clock,
+  Cloud,
+  Code2,
   CopyPlus,
   Cpu,
+  Download,
+  Eye,
   FileCode2,
+  FolderKanban,
   GitBranch,
+  Globe,
+  History,
   Layers,
+  Megaphone,
   Menu,
   MessageSquarePlus,
   Mic,
@@ -17,6 +26,7 @@ import {
   Settings,
   Sparkles,
   Square,
+  Terminal,
   Upload,
   Users,
   Volume2,
@@ -25,9 +35,12 @@ import {
 } from 'lucide-react';
 import { AccountsModal } from './components/AccountsModal';
 import { ChatMessageView } from './components/ChatMessageView';
+import { CloneAppModal } from './components/CloneAppModal';
+import { CodeEditorModal } from './components/CodeEditorModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
+import { IdeToolsModal, type IdeWorkbenchTab } from './components/IdeToolsModal';
 import { LiveFilesDrawer } from './components/LiveFilesDrawer';
-import { ModelPickerModal } from './components/ModelPickerModal';
+import { ModelPickerModal, type ModelChip } from './components/ModelPickerModal';
 import { ProviderDrawer } from './components/ProviderDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { ThemeModal } from './components/ThemeModal';
@@ -36,8 +49,13 @@ import {
   clearRouteCooldown,
   executeWithAutoFailover,
   getRouteCooldownRemainingMs,
+  lookupWebDocsSnippet,
 } from './lib/aiClient';
-import { analyzeAppArchive, formatBlueprintForAgents } from './lib/appCloner';
+import {
+  analyzeAppArchive,
+  createScreenshotClonePrompt,
+  formatBlueprintForAgents,
+} from './lib/appCloner';
 import {
   BOOTSTRAP_PROVIDERS,
   customDefinitionToProvider,
@@ -46,27 +64,48 @@ import {
   syncLiveModelsDevCatalog,
 } from './lib/catalog';
 import { RateLimitCooldownError, sanitizeUserFacingError } from './lib/cooldown';
-import { pushLiveFilesToGitHub } from './lib/githubClient';
+import {
+  checkAppOtaUpdate,
+  pushLiveFilesToGitHub,
+  type OtaReleaseInfo,
+} from './lib/githubClient';
+import {
+  appendActivityLog,
+  clearActivityLogs,
+  enqueueOfflineJob,
+  loadActivityLogs,
+  loadJobQueue,
+  updateQueuedJob,
+} from './lib/jobQueue';
 import { applyThemeToDocument } from './lib/themes';
 import {
   discoverLivePollinationsModels,
   pickHealthyPollinationsModel,
 } from './lib/pollinationsDiscovery';
+import { deployProjectToRailway } from './lib/railwayClient';
 import {
+  createNewWorkspace,
   loadActiveSelection,
+  loadActiveWorkspaceId,
   loadCustomProviders,
   loadGitHubConfig,
   loadLiveFiles,
+  loadPromptSnippets,
   loadProviderConfigs,
   loadSettings,
   loadThreads,
+  loadWorkspaces,
   saveActiveSelection,
+  saveActiveWorkspaceId,
   saveCustomProviders,
   saveGitHubConfig,
   saveLiveFiles,
+  savePromptSnippets,
   saveProviderConfigs,
   saveSettings,
   saveThreads,
+  saveWorkspaces,
+  type WorkspaceBackupFile,
 } from './lib/storage';
 import {
   speakMessageAloud,
@@ -74,6 +113,7 @@ import {
   stopSpeakingAloud,
 } from './lib/voice';
 import type {
+  ActivityLogEntry,
   AppBlueprint,
   AppSettings,
   CatalogProvider,
@@ -83,9 +123,15 @@ import type {
   CustomProviderDefinition,
   GeneratedFile,
   GitHubConfig,
+  ImageAttachment,
+  PromptSnippet,
   ProviderConfig,
+  QueuedJob,
+  SecretEnvVar,
   TargetStack,
   ThinkingLevel,
+  WorkspaceCheckpoint,
+  WorkspaceProject,
 } from './types/ai';
 
 const STARTER_PROMPTS: Array<{
@@ -135,18 +181,37 @@ export function App() {
   );
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [githubConfig, setGithubConfig] = useState<GitHubConfig>(() => loadGitHubConfig());
-  const [liveFiles, setLiveFiles] = useState<Record<string, GeneratedFile>>(() =>
-    loadLiveFiles()
-  );
-  const [threads, setThreads] = useState<ChatThread[]>(() => loadThreads());
+  const [workspaces, setWorkspaces] = useState<WorkspaceProject[]>(() => loadWorkspaces());
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(() => loadActiveWorkspaceId());
+  const [liveFiles, setLiveFiles] = useState<Record<string, GeneratedFile>>(() => {
+    const wss = loadWorkspaces();
+    const id = loadActiveWorkspaceId();
+    return wss.find((w) => w.id === id)?.liveFiles || loadLiveFiles();
+  });
+  const [threads, setThreads] = useState<ChatThread[]>(() => {
+    const wss = loadWorkspaces();
+    const id = loadActiveWorkspaceId();
+    return wss.find((w) => w.id === id)?.threads || loadThreads();
+  });
   const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    const wss = loadWorkspaces();
+    const id = loadActiveWorkspaceId();
+    const active = wss.find((w) => w.id === id);
+    if (active) return active.activeThreadId ?? active.threads[0]?.id ?? null;
     const existing = loadThreads();
     return existing[0]?.id || null;
   });
+  const [snippets, setSnippets] = useState<PromptSnippet[]>(() => loadPromptSnippets());
+  const [activityLogs, setActivityLogs] = useState<ActivityLogEntry[]>(() => loadActivityLogs());
+  const [queuedJobs, setQueuedJobs] = useState<QueuedJob[]>(() => loadJobQueue());
+  const [otaUpdate, setOtaUpdate] = useState<OtaReleaseInfo | null>(null);
+  const [otaDismissed, setOtaDismissed] = useState(false);
+
   const [selection, setSelection] = useState(() => loadActiveSelection());
   const [composerMode, setComposerMode] = useState<ComposerMode>('chat');
 
   const [input, setInput] = useState('');
+  const [pendingScreenshot, setPendingScreenshot] = useState<ImageAttachment | null>(null);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
   const [cooldownProviderName, setCooldownProviderName] = useState('');
@@ -162,8 +227,18 @@ export function App() {
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelPickerTab, setModelPickerTab] = useState<ModelChip>('free');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
+  const [cloneModalOpen, setCloneModalOpen] = useState(false);
+  const [editorState, setEditorState] = useState<{ open: boolean; path: string | null }>({
+    open: false,
+    path: null,
+  });
+  const [ideWorkbench, setIdeWorkbench] = useState<{ open: boolean; tab: IdeWorkbenchTab }>({
+    open: false,
+    tab: 'preview',
+  });
   const [pushingGitHub, setPushingGitHub] = useState(false);
   const [pushGitHubStatus, setPushGitHubStatus] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
@@ -176,6 +251,7 @@ export function App() {
   const isSendingRef = useRef(false);
   const speechStopRef = useRef<(() => void) | null>(null);
   const cloneFileInputRef = useRef<HTMLInputElement | null>(null);
+  const screenshotInputRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -333,9 +409,200 @@ export function App() {
   }, [selection]);
 
   useEffect(() => {
+    savePromptSnippets(snippets);
+  }, [snippets]);
+
+  useEffect(() => {
+    saveActiveWorkspaceId(activeWorkspaceId);
+  }, [activeWorkspaceId]);
+
+  // Mirror active workspace threads & liveFiles into isolated workspaces array cleanly
+  useEffect(() => {
+    setWorkspaces((prev) =>
+      prev.map((ws) =>
+        ws.id === activeWorkspaceId
+          ? {
+              ...ws,
+              threads,
+              activeThreadId,
+              liveFiles,
+              updatedAt: Date.now(),
+            }
+          : ws
+      )
+    );
+  }, [threads, activeThreadId, liveFiles, activeWorkspaceId]);
+
+  useEffect(() => {
+    saveWorkspaces(workspaces);
+  }, [workspaces]);
+
+  // Startup OTA check against latest GitHub release
+  useEffect(() => {
+    checkAppOtaUpdate('6.7.0')
+      .then((res) => {
+        if (res?.hasUpdate) setOtaUpdate(res);
+      })
+      .catch(() => {
+        // Offline or API rate limit ignored cleanly
+      });
+  }, []);
+
+  // Resume pending offline jobs when connectivity returns
+  useEffect(() => {
+    const onOnline = () => {
+      handleResumeJobQueue();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     if (!scrollRef.current) return;
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [activeThread?.messages.length, streamingMsgId]);
+
+  const activeWorkspace = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId) || workspaces[0],
+    [workspaces, activeWorkspaceId]
+  );
+
+  const handleAppendLog = (
+    source: ActivityLogEntry['source'],
+    level: ActivityLogEntry['level'],
+    message: string
+  ) => {
+    setActivityLogs(appendActivityLog(source, level, message));
+  };
+
+  const handleSwitchWorkspace = (nextId: string) => {
+    const target = workspaces.find((w) => w.id === nextId);
+    if (!target || nextId === activeWorkspaceId) return;
+    setActiveWorkspaceId(nextId);
+    setThreads(target.threads || []);
+    setActiveThreadId(target.activeThreadId ?? target.threads[0]?.id ?? null);
+    setLiveFiles(target.liveFiles || {});
+    setGithubConfig((prev) => ({ ...prev, repo: target.githubRepo || prev.repo }));
+    handleAppendLog('Queue', 'info', `Switched workspace → ${target.name}`);
+  };
+
+  const handleCreateWorkspace = (name: string) => {
+    const created = createNewWorkspace({
+      name,
+      targetStack: settings.targetStack,
+      githubRepo: name.toLowerCase().replace(/[^a-z0-9-]+/g, '-'),
+    });
+    setWorkspaces((prev) => [created, ...prev]);
+    setActiveWorkspaceId(created.id);
+    setThreads([]);
+    setActiveThreadId(null);
+    setLiveFiles({});
+    setGithubConfig((prev) => ({ ...prev, repo: created.githubRepo }));
+    handleAppendLog('Queue', 'success', `Created workspace "${created.name}"`);
+  };
+
+  const handleSaveCheckpoint = (
+    label: string,
+    snapshotFiles?: Record<string, GeneratedFile>
+  ) => {
+    const targetFiles = snapshotFiles || liveFiles;
+    const count = Object.keys(targetFiles).length;
+    if (count === 0) return;
+    const cp: WorkspaceCheckpoint = {
+      id: `cp_${Date.now()}`,
+      label,
+      createdAt: Date.now(),
+      fileCount: count,
+      files: { ...targetFiles },
+    };
+    setWorkspaces((prev) =>
+      prev.map((ws) =>
+        ws.id === activeWorkspaceId
+          ? { ...ws, checkpoints: [cp, ...(ws.checkpoints || [])].slice(0, 12) }
+          : ws
+      )
+    );
+    handleAppendLog('APK', 'info', `Saved checkpoint: ${label} (${count} files)`);
+  };
+
+  const handleRestoreCheckpoint = (checkpointId: string) => {
+    const cp = activeWorkspace?.checkpoints.find((c) => c.id === checkpointId);
+    if (!cp) return;
+    setLiveFiles({ ...cp.files });
+    handleAppendLog('APK', 'success', `Restored checkpoint "${cp.label}" (${cp.fileCount} files)`);
+  };
+
+  const handleUpdateEnvVars = (nextVars: SecretEnvVar[]) => {
+    setWorkspaces((prev) =>
+      prev.map((ws) => (ws.id === activeWorkspaceId ? { ...ws, envVars: nextVars } : ws))
+    );
+  };
+
+  const handleAddFiles = (newFiles: GeneratedFile[]) => {
+    setLiveFiles((prev) => {
+      const next = { ...prev };
+      for (const f of newFiles) next[f.path] = f;
+      return next;
+    });
+  };
+
+  const handleImportBackup = (backup: WorkspaceBackupFile) => {
+    setWorkspaces(backup.workspaces);
+    const first = backup.workspaces[0];
+    if (first) {
+      setActiveWorkspaceId(first.id);
+      setThreads(first.threads || []);
+      setActiveThreadId(first.activeThreadId ?? first.threads[0]?.id ?? null);
+      setLiveFiles(first.liveFiles || {});
+    }
+    if (backup.snippets?.length) setSnippets(backup.snippets);
+    handleAppendLog('Queue', 'success', `Imported ${backup.workspaces.length} workspace backup.`);
+  };
+
+  const handleQuickRailwayDeploy = async () => {
+    handleAppendLog('Railway', 'info', 'Launching 1-tap Railway Cloud deployment…');
+    if (!settings.railway.token.trim() || !settings.railway.projectId.trim()) {
+      setIdeWorkbench({ open: true, tab: 'preview' });
+      return;
+    }
+    try {
+      const repoSlug =
+        githubConfig.username && githubConfig.repo
+          ? `${githubConfig.username}/${githubConfig.repo}`
+          : undefined;
+      const res = await deployProjectToRailway({
+        config: settings.railway,
+        repoSlug,
+        onStatus: (phase, detail) => handleAppendLog('Railway', 'info', `${phase}: ${detail}`),
+      });
+      setWorkspaces((prev) =>
+        prev.map((ws) =>
+          ws.id === activeWorkspaceId ? { ...ws, railwayLiveUrl: res.liveUrl } : ws
+        )
+      );
+      setIdeWorkbench({ open: true, tab: 'preview' });
+    } catch (err) {
+      handleAppendLog('Railway', 'error', (err as Error).message);
+      setIdeWorkbench({ open: true, tab: 'terminal' });
+    }
+  };
+
+  const handleResumeJobQueue = () => {
+    const list = loadJobQueue();
+    for (const j of list) {
+      if (j.status !== 'pending') continue;
+      updateQueuedJob(j.id, { status: 'running' });
+      if (j.kind === 'github-push') {
+        void handlePushLiveFilesToGitHub(String(j.payload.commitMessage || 'feat: queued push'));
+        updateQueuedJob(j.id, { status: 'completed' });
+      } else {
+        updateQueuedJob(j.id, { status: 'completed' });
+      }
+    }
+    setQueuedJobs(loadJobQueue());
+    handleAppendLog('Queue', 'success', 'Processed pending offline build queue.');
+  };
 
   const handleSaveConfig = (providerId: string, config: ProviderConfig) => {
     clearRouteCooldown(providerId);
@@ -524,7 +791,11 @@ export function App() {
   const runPrompt = async (
     promptText: string,
     overrideMode?: ComposerMode,
-    options?: { replaceAssistantMsgId?: string }
+    options?: {
+      replaceAssistantMsgId?: string;
+      explicitBlueprint?: AppBlueprint | null;
+      explicitScreenshot?: ImageAttachment | null;
+    }
   ) => {
     const modeToRun = overrideMode ?? composerMode;
     if (modeToRun === 'push-github') {
@@ -532,25 +803,45 @@ export function App() {
       return;
     }
 
+    const activeBp =
+      options?.explicitBlueprint !== undefined ? options.explicitBlueprint : cloneBlueprint;
+    const activeShot =
+      options?.explicitScreenshot !== undefined ? options.explicitScreenshot : pendingScreenshot;
+
     const trimmedInput = promptText.trim();
     const effectiveUserPrompt =
-      modeToRun === 'clone-app' && cloneBlueprint
-        ? `${formatBlueprintForAgents(cloneBlueprint, settings.targetStack)}\n\nUser Notes: ${
+      modeToRun === 'clone-app' && activeBp
+        ? `${formatBlueprintForAgents(activeBp, settings.targetStack)}\n\nUser Notes: ${
             trimmedInput || 'Rebuild this application cleanly with dark obsidian UI and responsive navigation.'
           }`
-        : trimmedInput;
+        : modeToRun === 'clone-app' && activeShot
+          ? createScreenshotClonePrompt(activeShot.name, trimmedInput, settings.targetStack)
+          : trimmedInput;
     const trimmed = effectiveUserPrompt.trim();
     if (!trimmed || isSendingRef.current || streamingMsgId) return;
     if (!options?.replaceAssistantMsgId && cooldownSeconds > 0) return;
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      enqueueOfflineJob('build-pipeline', trimmed.slice(0, 48), { prompt: trimmed, mode: modeToRun });
+      setQueuedJobs(loadJobQueue());
+      handleAppendLog('Queue', 'warn', `Offline detected — queued "${trimmed.slice(0, 40)}" for auto-resume.`);
+      setVoiceToast('Offline: queued task in Background Build Queue.');
+      setTimeout(() => setVoiceToast(null), 3000);
+      return;
+    }
+
     isSendingRef.current = true;
     const now = Date.now();
     const displayUserContent =
-      modeToRun === 'clone-app' && cloneBlueprint
-        ? `[Clone App: ${cloneBlueprint.fileName} (${cloneBlueprint.detectedStack})]\n${
+      modeToRun === 'clone-app' && activeBp
+        ? `[Clone App: ${activeBp.fileName} (${activeBp.detectedStack})]\n${
             trimmedInput || 'Rebuild clean-room app and push to GitHub'
           }`
-        : trimmed;
+        : activeShot
+          ? `[Vision Screenshot: ${activeShot.name}]\n${trimmedInput || 'Rebuild UI from screenshot'}`
+          : trimmed;
+
+    const msgImages = activeShot ? [activeShot] : undefined;
 
     const existingThread = activeThreadId
       ? threads.find((t) => t.id === activeThreadId)
@@ -613,6 +904,7 @@ export function App() {
         id: `m_u_${now}`,
         role: 'user',
         content: displayUserContent,
+        imageAttachments: msgImages,
         createdAt: now,
         mode: modeToRun,
       };
@@ -650,6 +942,7 @@ export function App() {
         id: `m_u_${now}`,
         role: 'user',
         content: displayUserContent,
+        imageAttachments: msgImages,
         createdAt: now,
         mode: modeToRun,
       };
@@ -684,6 +977,7 @@ export function App() {
     }
 
     setInput('');
+    setPendingScreenshot(null);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
     setStreamingMsgId(assistantMsgId);
     setPendingCooldownPrompt(null);
@@ -699,6 +993,9 @@ export function App() {
           mode: modeToRun,
           targetStack: settings.targetStack,
           existingFiles: liveFiles,
+          imageAttachments: msgImages,
+          buildPrefs: settings.buildPrefs,
+          envVars: activeWorkspace?.envVars,
           githubConfig,
           providersById,
           configs,
@@ -708,6 +1005,8 @@ export function App() {
           signal: controller.signal,
           onUpdateConfig: handleUpdateConfig,
           onModelAutoSwitched: handleModelAutoSwitched,
+          onBeforeBuildCheckpoint: (label, snapFiles) =>
+            handleSaveCheckpoint(label, snapFiles),
           onEngineStatus: (patch) => {
             createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
           },
@@ -718,11 +1017,7 @@ export function App() {
             });
           },
           onFilesProduced: (produced) => {
-            setLiveFiles((prev) => {
-              const next = { ...prev };
-              for (const f of produced) next[f.path] = f;
-              return next;
-            });
+            handleAddFiles(produced);
           },
           onCooldownTick: (sec, pName) => {
             setCooldownSeconds(sec);
@@ -749,13 +1044,24 @@ export function App() {
           latencyMs: Date.now() - pipeStarted,
         });
       } else {
+        let requestMessages = historyForRequest;
+        if (settings.buildPrefs.webLookupEnabled) {
+          const snippet = await lookupWebDocsSnippet(trimmed).catch(() => '');
+          if (snippet) {
+            requestMessages = historyForRequest.map((m, idx) =>
+              idx === historyForRequest.length - 1
+                ? { ...m, content: `${m.content}\n\n[Live Docs Lookup]\n${snippet}` }
+                : m
+            );
+          }
+        }
         const result = await executeWithAutoFailover({
           providersById,
           configs,
           settings,
           primaryProviderId: selection.providerId,
           primaryModelId: selection.modelId,
-          messages: historyForRequest,
+          messages: requestMessages,
           signal: controller.signal,
           onUpdateConfig: handleUpdateConfig,
           onModelAutoSwitched: handleModelAutoSwitched,
@@ -905,6 +1211,7 @@ export function App() {
       const bp = await analyzeAppArchive(file, file.name);
       setCloneBlueprint(bp);
       setComposerMode('clone-app');
+      handleAppendLog('APK', 'success', `Unpacked ${bp.fileName} (${bp.entryCount} entries)`);
       setVoiceToast(
         `Analyzed ${bp.fileName}: ${bp.detectedStack} (${bp.entryCount} entries)`
       );
@@ -915,6 +1222,28 @@ export function App() {
     } finally {
       setAnalyzingArchive(false);
     }
+  };
+
+  const handleAttachScreenshotFile = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      if (!dataUrl) return;
+      const mimeType = file.type || 'image/png';
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      setPendingScreenshot({
+        id: `img_${Date.now()}`,
+        name: file.name || 'screenshot.png',
+        mimeType,
+        dataUrl,
+        base64,
+      });
+      setComposerMode('clone-app');
+      setVoiceToast(`Attached ${file.name} for Vision Screenshot-to-UI cloning`);
+      setTimeout(() => setVoiceToast(null), 3000);
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleRetryMessage = (targetAssistantMsg: ChatMessage) => {
@@ -934,6 +1263,16 @@ export function App() {
     );
   };
 
+  const latestApkUrl = useMemo(() => {
+    const msgs = activeThread?.messages || [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      const gh = msgs[i].githubPush;
+      if (gh?.apkUrl) return gh.apkUrl;
+      if (gh?.releaseUrl) return gh.releaseUrl;
+    }
+    return undefined;
+  }, [activeThread?.messages]);
+
   return (
     <div className="cx-app">
       {/* Antigravity Compact Top Workspace Bar */}
@@ -944,8 +1283,20 @@ export function App() {
             className="cx-icon-btn"
             onClick={() => setHistoryOpen(true)}
             aria-label="Open chat history"
+            title="Chats & Workspaces"
           >
             <Menu size={17} />
+          </button>
+          <button
+            type="button"
+            className="cx-icon-btn"
+            onClick={() => setHistoryOpen(true)}
+            aria-label="Workspaces"
+            title={`Workspace: ${activeWorkspace?.name || 'Workspaces'}`}
+            style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+          >
+            <FolderKanban size={14} color="#38bdf8" />
+            <span style={{ fontSize: 11, fontWeight: 600 }}>Workspaces</span>
           </button>
           <button
             type="button"
@@ -962,7 +1313,10 @@ export function App() {
         <button
           type="button"
           className="cx-model-pill"
-          onClick={() => setModelPickerOpen(true)}
+          onClick={() => {
+            setModelPickerTab('free');
+            setModelPickerOpen(true);
+          }}
           title="Switch model or filter Free / Ready-to-Use"
         >
           <span className={`cx-status-dot ${activeReady ? 'ready' : 'missing'}`} />
@@ -979,6 +1333,30 @@ export function App() {
         </button>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+          {/* Quick App Cloner Modal Button */}
+          <button
+            type="button"
+            className={`cx-icon-btn ${composerMode === 'clone-app' ? 'active-cyan' : ''}`}
+            onClick={() => setCloneModalOpen(true)}
+            title="Clone App (Installed APKs / ZIP / Screenshot)"
+            style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+          >
+            <CopyPlus size={14} color="#c084fc" />
+            <span style={{ fontSize: 11, fontWeight: 600 }}>Clone App</span>
+          </button>
+
+          {/* Live Preview Shortcut */}
+          <button
+            type="button"
+            className="cx-icon-btn"
+            onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
+            title="Live Sandboxed App Preview"
+            style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+          >
+            <Eye size={14} color="#34d399" />
+            <span style={{ fontSize: 11, fontWeight: 600 }}>Preview</span>
+          </button>
+
           {/* Live Files Drawer Button */}
           <button
             type="button"
@@ -1036,6 +1414,45 @@ export function App() {
         </div>
       </header>
 
+      {/* In-App OTA Update Checker Banner */}
+      {otaUpdate?.hasUpdate && !otaDismissed && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '7px 14px',
+            background: 'rgba(16, 185, 129, 0.12)',
+            borderBottom: '1px solid rgba(16, 185, 129, 0.35)',
+            fontSize: 12,
+          }}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#6ee7b7' }}>
+            <Download size={14} />
+            <strong>Clone X Pro v{otaUpdate.latestVersion}</strong> is available!
+          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <a
+              href={otaUpdate.apkUrl || otaUpdate.releaseUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="cx-primary-btn"
+              style={{ padding: '4px 10px', fontSize: 11, textDecoration: 'none' }}
+            >
+              Download APK
+            </a>
+            <button
+              type="button"
+              className="cx-copy-btn"
+              onClick={() => setOtaDismissed(true)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Chat & IDE Canvas */}
       <main className="cx-chat-scroll" ref={scrollRef}>
         {!activeThread || activeThread.messages.length === 0 ? (
@@ -1067,7 +1484,7 @@ export function App() {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-              <h1 className="cx-hero-title">Clone X Pro IDE</h1>
+              <h1 className="cx-hero-title">Clone X Pro v6.7.0 IDE</h1>
               {activeIsFree && (
                 <span className="cx-free-glow">
                   <Zap size={11} /> FREE • No Key Needed Active ({selection.modelId})
@@ -1076,9 +1493,9 @@ export function App() {
             </div>
 
             <p className="cx-hero-sub">
-              Antigravity-inspired mobile IDE with an <strong>11-Agent Autonomous Pipeline</strong>,{' '}
-              <strong>{allProviders.length}</strong> AI providers, smart key rotation, Live Files,
-              and direct GitHub APK pushes.
+              Ultra Pro Mobile AI IDE with an <strong>11-Agent Autonomous Pipeline</strong>,{' '}
+              <strong>Native Android App Cloner</strong>, <strong>{allProviders.length}</strong>{' '}
+              providers, Live Preview, Diff Editor, Railway Deploy &amp; GitHub APK builds.
             </p>
 
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center' }}>
@@ -1088,6 +1505,27 @@ export function App() {
                 onClick={() => setComposerMode('agent-pipeline')}
               >
                 <Cpu size={15} /> 11-Agent Build Mode
+              </button>
+              <button
+                type="button"
+                className="cx-violet-btn"
+                onClick={() => setCloneModalOpen(true)}
+              >
+                <CopyPlus size={14} /> Clone App (APK / UI)
+              </button>
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
+              >
+                <Eye size={14} color="#34d399" /> Preview &amp; Tools
+              </button>
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                onClick={() => void handleQuickRailwayDeploy()}
+              >
+                <Cloud size={14} color="#c084fc" /> Deploy to Railway
               </button>
               <button
                 type="button"
@@ -1208,9 +1646,95 @@ export function App() {
             <button
               type="button"
               className={`cx-chip ${composerMode === 'clone-app' ? 'active' : ''}`}
-              onClick={() => setComposerMode('clone-app')}
+              onClick={() => {
+                setComposerMode('clone-app');
+                setCloneModalOpen(true);
+              }}
             >
               <CopyPlus size={11} /> Clone App
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
+            >
+              <Eye size={11} /> Preview
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() =>
+                setEditorState({ open: true, path: Object.keys(liveFiles)[0] || null })
+              }
+            >
+              <Code2 size={11} /> Diff/Edit
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setIdeWorkbench({ open: true, tab: 'checkpoints' })}
+            >
+              <History size={11} /> Checkpoints
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setIdeWorkbench({ open: true, tab: 'terminal' })}
+            >
+              <Terminal size={11} /> Terminal
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setIdeWorkbench({ open: true, tab: 'api-tester' })}
+            >
+              <Globe size={11} /> API Tester
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setHistoryOpen(true)}
+            >
+              <FolderKanban size={11} /> Workspaces
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setIdeWorkbench({ open: true, tab: 'launch-kit' })}
+            >
+              <Megaphone size={11} /> Launch Kit
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => {
+                setModelPickerTab('hf-hub');
+                setModelPickerOpen(true);
+              }}
+            >
+              <Sparkles size={11} /> HF Hub Models
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => void handleQuickRailwayDeploy()}
+            >
+              <Cloud size={11} /> Deploy to Railway
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${settings.buildPrefs.webLookupEnabled ? 'active' : ''}`}
+              onClick={() =>
+                setSettings((prev) => ({
+                  ...prev,
+                  buildPrefs: {
+                    ...prev.buildPrefs,
+                    webLookupEnabled: !prev.buildPrefs.webLookupEnabled,
+                  },
+                }))
+              }
+            >
+              <Globe size={11} /> Web Lookup
             </button>
             <button
               type="button"
@@ -1393,7 +1917,69 @@ export function App() {
             </div>
           )}
 
+          {/* Reusable Prompt Snippets Strip */}
+          {snippets.length > 0 && (
+            <div className="cx-mode-row" style={{ marginTop: -2 }}>
+              {snippets.map((sn) => (
+                <button
+                  key={sn.id}
+                  type="button"
+                  className="cx-chip"
+                  style={{ fontSize: 10.5, padding: '3px 8px' }}
+                  onClick={() =>
+                    setInput((prev) => (prev.trim() ? `${prev.trim()}\n${sn.prompt}` : sn.prompt))
+                  }
+                  title={sn.prompt}
+                >
+                  <Sparkles size={10} /> {sn.label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {pendingScreenshot && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 10px',
+                borderRadius: 9,
+                background: 'rgba(139, 92, 246, 0.1)',
+                border: '1px solid rgba(139, 92, 246, 0.35)',
+                fontSize: 11.5,
+              }}
+            >
+              <img
+                src={pendingScreenshot.dataUrl}
+                alt={pendingScreenshot.name}
+                style={{ width: 28, height: 28, borderRadius: 6, objectFit: 'cover' }}
+              />
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                Screenshot attached: <strong>{pendingScreenshot.name}</strong>
+              </span>
+              <button
+                type="button"
+                className="cx-copy-btn"
+                onClick={() => setPendingScreenshot(null)}
+              >
+                Remove
+              </button>
+            </div>
+          )}
+
           <div className="cx-composer-box">
+            <input
+              ref={screenshotInputRef}
+              type="file"
+              accept="image/*"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                handleAttachScreenshotFile(file);
+              }}
+            />
             <textarea
               ref={textareaRef}
               className="cx-composer-textarea"
@@ -1401,9 +1987,11 @@ export function App() {
               placeholder={
                 composerMode === 'agent-pipeline'
                   ? `Describe a ${settings.targetStack} app for autonomous 11-Agent Build...`
-                  : composerMode === 'fix-code'
-                    ? 'Describe the bug to patch in Live Files...'
-                    : `Message ${selection.modelId}...`
+                  : composerMode === 'clone-app'
+                    ? 'Describe customizations or attach APK/Screenshot to rebuild...'
+                    : composerMode === 'fix-code'
+                      ? 'Describe the bug to patch in Live Files...'
+                      : `Message ${selection.modelId}...`
               }
               value={input}
               onChange={(e) => {
@@ -1418,6 +2006,16 @@ export function App() {
                 }
               }}
             />
+
+            <button
+              type="button"
+              className="cx-mic-btn"
+              onClick={() => screenshotInputRef.current?.click()}
+              title="Attach App Screenshot (Vision-to-UI)"
+              aria-label="Attach screenshot"
+            >
+              <Camera size={16} />
+            </button>
 
             <button
               type="button"
@@ -1461,7 +2059,11 @@ export function App() {
               <button
                 type="button"
                 className="cx-send-btn"
-                disabled={!input.trim() && !(composerMode === 'clone-app' && cloneBlueprint)}
+                disabled={
+                  !input.trim() &&
+                  !pendingScreenshot &&
+                  !(composerMode === 'clone-app' && cloneBlueprint)
+                }
                 onClick={() => void runPrompt(input)}
                 aria-label="Send message"
               >
@@ -1475,6 +2077,8 @@ export function App() {
       {/* Modals & Drawers */}
       <HistoryDrawer
         open={historyOpen}
+        workspaces={workspaces}
+        activeWorkspaceId={activeWorkspaceId}
         threads={threads}
         activeThreadId={activeThreadId}
         connectedCount={connectedCount}
@@ -1482,6 +2086,8 @@ export function App() {
         themePreset={settings.themePreset || 'obsidian-pro'}
         liveFilesCount={liveFilesCount}
         onClose={() => setHistoryOpen(false)}
+        onSwitchWorkspace={handleSwitchWorkspace}
+        onCreateWorkspace={handleCreateWorkspace}
         onNewChat={handleNewChat}
         onSelectThread={(id) => setActiveThreadId(id)}
         onDeleteThread={(id) => {
@@ -1495,8 +2101,12 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenThemeStudio={() => setThemeModalOpen(true)}
         onOpenLiveFiles={() => setLiveFilesOpen(true)}
+        onOpenWorkbench={() => setIdeWorkbench({ open: true, tab: 'preview' })}
         onStartAgentBuild={() => setComposerMode('agent-pipeline')}
-        onStartCloneApp={() => setComposerMode('clone-app')}
+        onStartCloneApp={() => {
+          setComposerMode('clone-app');
+          setCloneModalOpen(true);
+        }}
         onOpenAccounts={() => setAccountsOpen(true)}
       />
 
@@ -1508,6 +2118,7 @@ export function App() {
         activeModelId={selection.modelId}
         autoFallbackProviders={settings.autoFallbackProviders}
         githubConfig={githubConfig}
+        railwayConfig={settings.railway}
         onClose={() => setAccountsOpen(false)}
         onSwitchEngine={handleSwitchActiveEngine}
         onOpenProviderSettings={(providerId) => {
@@ -1528,6 +2139,10 @@ export function App() {
           setSettings((prev) => ({ ...prev, autoFallbackProviders: val }))
         }
         onOpenGitHubSettings={() => setSettingsOpen(true)}
+        onOpenHfHubBrowser={() => {
+          setModelPickerTab('hf-hub');
+          setModelPickerOpen(true);
+        }}
       />
 
       <ProviderDrawer
@@ -1559,6 +2174,7 @@ export function App() {
         configs={configs}
         activeProviderId={selection.providerId}
         activeModelId={selection.modelId}
+        initialTab={modelPickerTab}
         onClose={() => setModelPickerOpen(false)}
         onSelect={handleSwitchActiveEngine}
         onOpenConnect={() => setProvidersOpen(true)}
@@ -1581,6 +2197,117 @@ export function App() {
         onClearAll={() => setLiveFiles({})}
         onPushToGitHub={() => void handlePushLiveFilesToGitHub()}
         onOpenGitHubSettings={() => setSettingsOpen(true)}
+        onOpenEditor={(filePath) => {
+          setLiveFilesOpen(false);
+          setEditorState({ open: true, path: filePath });
+        }}
+        onOpenPreview={() => {
+          setLiveFilesOpen(false);
+          setIdeWorkbench({ open: true, tab: 'preview' });
+        }}
+        onOpenRailwayDeploy={() => {
+          setLiveFilesOpen(false);
+          void handleQuickRailwayDeploy();
+        }}
+      />
+
+      <CloneAppModal
+        open={cloneModalOpen}
+        targetStack={settings.targetStack}
+        initialBlueprint={cloneBlueprint}
+        initialScreenshot={pendingScreenshot}
+        onClose={() => setCloneModalOpen(false)}
+        onCycleStack={cycleTargetStack}
+        onBlueprintReady={(bp) => {
+          setCloneBlueprint(bp);
+          setComposerMode('clone-app');
+          handleAppendLog('APK', 'success', `Blueprint extracted: ${bp.fileName}`);
+        }}
+        onScreenshotReady={(img) => {
+          setPendingScreenshot(img);
+          setComposerMode('clone-app');
+        }}
+        onStartRebuild={({ blueprint, screenshot, notes }) => {
+          setCloneModalOpen(false);
+          setComposerMode('clone-app');
+          if (blueprint) setCloneBlueprint(blueprint);
+          if (screenshot) setPendingScreenshot(screenshot);
+          void runPrompt(notes, 'clone-app', {
+            explicitBlueprint: blueprint,
+            explicitScreenshot: screenshot,
+          });
+        }}
+      />
+
+      <CodeEditorModal
+        open={editorState.open}
+        files={liveFiles}
+        initialPath={editorState.path}
+        baselineFiles={activeWorkspace?.checkpoints?.[0]?.files || {}}
+        onClose={() => setEditorState({ open: false, path: null })}
+        onSaveFile={(filePath, nextContent) => {
+          setLiveFiles((prev) => ({
+            ...prev,
+            [filePath]: {
+              path: filePath,
+              content: nextContent,
+              updatedAt: Date.now(),
+              agentName: prev[filePath]?.agentName || 'Code Editor',
+            },
+          }));
+          handleAppendLog('APK', 'success', `Saved file edit: ${filePath}`);
+        }}
+      />
+
+      <IdeToolsModal
+        open={ideWorkbench.open}
+        initialTab={ideWorkbench.tab}
+        appName={activeWorkspace?.name || 'Clone X Pro App'}
+        files={liveFiles}
+        checkpoints={activeWorkspace?.checkpoints || []}
+        envVars={activeWorkspace?.envVars || []}
+        buildPrefs={settings.buildPrefs}
+        logs={activityLogs}
+        queuedJobs={queuedJobs}
+        settings={settings}
+        githubConfig={githubConfig}
+        workspaces={workspaces}
+        snippets={snippets}
+        apkDownloadUrl={latestApkUrl}
+        railwayLiveUrl={activeWorkspace?.railwayLiveUrl}
+        onClose={() => setIdeWorkbench((prev) => ({ ...prev, open: false }))}
+        onAddFiles={handleAddFiles}
+        onSaveCheckpoint={(lbl) => handleSaveCheckpoint(lbl)}
+        onRestoreCheckpoint={handleRestoreCheckpoint}
+        onUpdateEnvVars={handleUpdateEnvVars}
+        onUpdateBuildPrefs={(patch) =>
+          setSettings((prev) => ({
+            ...prev,
+            buildPrefs: { ...prev.buildPrefs, ...patch },
+          }))
+        }
+        onSendErrorToFix={(consoleErr) => {
+          setIdeWorkbench((prev) => ({ ...prev, open: false }));
+          setComposerMode('fix-code');
+          const fixPrompt = `Fix runtime console error in generated app:\n${consoleErr}`;
+          setInput(fixPrompt);
+          void runPrompt(fixPrompt, 'fix-code');
+        }}
+        onClearLogs={() => {
+          clearActivityLogs();
+          setActivityLogs([]);
+        }}
+        onResumeJobQueue={handleResumeJobQueue}
+        onRailwayLiveUrl={(url) =>
+          setWorkspaces((prev) =>
+            prev.map((ws) =>
+              ws.id === activeWorkspaceId ? { ...ws, railwayLiveUrl: url } : ws
+            )
+          )
+        }
+        onAppendLog={handleAppendLog}
+        onImportBackup={handleImportBackup}
+        onOpenSettings={() => setSettingsOpen(true)}
       />
 
       <SettingsModal

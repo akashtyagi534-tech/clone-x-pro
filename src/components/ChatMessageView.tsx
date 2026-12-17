@@ -67,6 +67,24 @@ export function ChatMessageView({
   if (message.role === 'user') {
     return (
       <div className="cx-msg-row user">
+        {message.imageAttachments && message.imageAttachments.length > 0 && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+            {message.imageAttachments.map((img) => (
+              <img
+                key={img.id}
+                src={img.dataUrl}
+                alt={img.name}
+                style={{
+                  width: 96,
+                  height: 96,
+                  objectFit: 'cover',
+                  borderRadius: 10,
+                  border: '1px solid var(--border-strong)',
+                }}
+              />
+            ))}
+          </div>
+        )}
         <div className="cx-user-bubble">{message.content}</div>
       </div>
     );

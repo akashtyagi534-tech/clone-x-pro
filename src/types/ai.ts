@@ -177,11 +177,20 @@ export interface GitHubPushSummary {
   fileCount: number;
 }
 
+export interface ImageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  base64: string;
+  dataUrl: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   reasoning?: string;
+  imageAttachments?: ImageAttachment[];
   createdAt: number;
   mode?: ComposerMode;
   providerId?: string;
@@ -222,6 +231,101 @@ export interface GitHubConfig {
   token: string;
 }
 
+export interface RailwayConfig {
+  token: string;
+  projectId: string;
+  environmentId: string;
+  serviceId: string;
+  liveUrl?: string;
+}
+
+export interface KeystoreConfig {
+  keystoreBase64: string;
+  keystorePassword: string;
+  keyAlias: string;
+  keyPassword: string;
+}
+
+export interface BuildPreferences {
+  injectFirebase: boolean;
+  injectAdMob: boolean;
+  injectI18n: boolean;
+  injectCrashLogger: boolean;
+  enableProguardOptimization: boolean;
+  webLookupEnabled: boolean;
+}
+
+export interface SecretEnvVar {
+  id: string;
+  key: string;
+  value: string;
+}
+
+export interface WorkspaceCheckpoint {
+  id: string;
+  label: string;
+  createdAt: number;
+  fileCount: number;
+  files: Record<string, GeneratedFile>;
+}
+
+export interface WorkspaceProject {
+  id: string;
+  name: string;
+  targetStack: TargetStack;
+  githubRepo: string;
+  createdAt: number;
+  updatedAt: number;
+  threads: ChatThread[];
+  activeThreadId: string | null;
+  liveFiles: Record<string, GeneratedFile>;
+  checkpoints: WorkspaceCheckpoint[];
+  envVars: SecretEnvVar[];
+  buildPrefs: BuildPreferences;
+  railwayLiveUrl?: string;
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: number;
+  level: 'info' | 'success' | 'warn' | 'error';
+  source: 'AI' | 'APK' | 'GitHub' | 'Railway' | 'Queue' | 'Preview';
+  message: string;
+}
+
+export interface QueuedJob {
+  id: string;
+  kind: 'build-pipeline' | 'github-push' | 'railway-deploy';
+  title: string;
+  payload: Record<string, unknown>;
+  status: 'pending' | 'running' | 'completed' | 'failed';
+  createdAt: number;
+  error?: string;
+}
+
+export interface ProviderDailyUsage {
+  date: string;
+  requests: number;
+  tokens: number;
+}
+
+export interface PromptSnippet {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface InstalledAppInfo {
+  appName: string;
+  packageName: string;
+  versionName: string;
+  versionCode: number;
+  sourceDir: string;
+  sizeBytes: number;
+  isSystem: boolean;
+  iconBase64?: string;
+}
+
 export interface AppSettings {
   systemPrompt: string;
   temperature: number;
@@ -234,6 +338,9 @@ export interface AppSettings {
   targetStack: TargetStack;
   themePreset: ThemePreset;
   customTheme?: CustomThemeConfig;
+  railway: RailwayConfig;
+  keystore: KeystoreConfig;
+  buildPrefs: BuildPreferences;
   freeEndpointPresets: Array<{
     id: string;
     name: string;

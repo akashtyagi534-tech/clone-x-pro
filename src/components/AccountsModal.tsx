@@ -16,11 +16,13 @@ import {
 import { testProviderConnection } from '../lib/aiClient';
 import { isProviderConnected } from '../lib/catalog';
 import { testGitHubConnection } from '../lib/githubClient';
-import { DEFAULT_POLLINATIONS_MODEL } from '../lib/storage';
+import { testRailwayConnection } from '../lib/railwayClient';
+import { DEFAULT_POLLINATIONS_MODEL, loadAllProviderUsage } from '../lib/storage';
 import type {
   CatalogProvider,
   GitHubConfig,
   ProviderConfig,
+  RailwayConfig,
 } from '../types/ai';
 
 interface AccountsModalProps {
@@ -31,12 +33,14 @@ interface AccountsModalProps {
   activeModelId: string;
   autoFallbackProviders: boolean;
   githubConfig: GitHubConfig;
+  railwayConfig?: RailwayConfig;
   onClose: () => void;
   onSwitchEngine: (providerId: string, modelId: string) => void;
   onOpenProviderSettings: (providerId: string) => void;
   onSignOutProvider: (providerId: string) => void;
   onToggleAutoFallback: (val: boolean) => void;
   onOpenGitHubSettings: () => void;
+  onOpenHfHubBrowser?: () => void;
 }
 
 interface EngineCardDef {
@@ -59,19 +63,25 @@ export function AccountsModal({
   activeProviderId,
   autoFallbackProviders,
   githubConfig,
+  railwayConfig,
   onClose,
   onSwitchEngine,
   onOpenProviderSettings,
   onSignOutProvider,
   onToggleAutoFallback,
   onOpenGitHubSettings,
+  onOpenHfHubBrowser,
 }: AccountsModalProps) {
   const [pings, setPings] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [pingingId, setPingingId] = useState<string | null>(null);
-  const [routerTab, setRouterTab] = useState<'openrouter' | 'groq' | 'opencode'>('openrouter');
+  const [routerTab, setRouterTab] = useState<
+    'openrouter' | 'groq' | 'huggingface' | 'mistral' | 'nvidia' | 'opencode'
+  >('openrouter');
   const [codexTab, setCodexTab] = useState<'openai' | 'github-copilot'>('openai');
 
   if (!open) return null;
+
+  const dailyUsage = loadAllProviderUsage();
 
   const cards: EngineCardDef[] = [
     {
@@ -105,24 +115,47 @@ export function AccountsModal({
           ? 'OpenRouter (:free & Pro)'
           : routerTab === 'groq'
             ? 'Groq Cloud LPU'
-            : 'OpenCode Zen',
-      subtitle: configs[routerTab]?.selectedModelId || (
-        routerTab === 'openrouter'
+            : routerTab === 'huggingface'
+              ? 'Hugging Face Router (:fastest)'
+              : routerTab === 'mistral'
+                ? 'Mistral Studio API'
+                : routerTab === 'nvidia'
+                  ? 'NVIDIA NIM Serverless'
+                  : 'OpenCode Zen',
+      subtitle:
+        configs[routerTab]?.selectedModelId ||
+        (routerTab === 'openrouter'
           ? 'deepseek/deepseek-r1-0528:free'
           : routerTab === 'groq'
             ? 'llama-3.3-70b-versatile'
-            : 'big-pickle'
-      ),
+            : routerTab === 'huggingface'
+              ? 'Qwen/Qwen2.5-Coder-32B-Instruct:fastest'
+              : routerTab === 'mistral'
+                ? 'codestral-latest'
+                : routerTab === 'nvidia'
+                  ? 'meta/llama-3.3-70b-instruct'
+                  : 'big-pickle'),
       defaultModel:
         configs[routerTab]?.selectedModelId ||
         (routerTab === 'openrouter'
           ? 'deepseek/deepseek-r1-0528:free'
           : routerTab === 'groq'
             ? 'llama-3.3-70b-versatile'
-            : 'big-pickle'),
-      tierLabel: routerTab === 'openrouter' ? ':free + Pro' : 'Fast Free Tier',
+            : routerTab === 'huggingface'
+              ? 'Qwen/Qwen2.5-Coder-32B-Instruct:fastest'
+              : routerTab === 'mistral'
+                ? 'codestral-latest'
+                : routerTab === 'nvidia'
+                  ? 'meta/llama-3.3-70b-instruct'
+                  : 'big-pickle'),
+      tierLabel:
+        routerTab === 'openrouter'
+          ? ':free + Pro'
+          : routerTab === 'huggingface'
+            ? 'HF Router v1'
+            : 'Free Tier Ready',
       accent: '#818cf8',
-      avatarText: routerTab === 'openrouter' ? 'OR' : routerTab === 'groq' ? 'GQ' : 'OC',
+      avatarText: routerTab === 'huggingface' ? 'HF' : routerTab === 'mistral' ? 'MS' : 'OR',
       icon: 'cpu',
       canSignOut: true,
     },
@@ -172,6 +205,22 @@ export function AccountsModal({
         ok: res.ok,
         text: res.ok ? `${Date.now() - started}ms` : 'Not ready',
       },
+    }));
+  };
+
+  const railwayConnected = Boolean(
+    railwayConfig?.token?.trim() && railwayConfig?.projectId?.trim()
+  );
+
+  const handlePingRailway = async () => {
+    if (!railwayConfig) return;
+    setPingingId('railway');
+    const t0 = Date.now();
+    const res = await testRailwayConnection(railwayConfig);
+    setPingingId(null);
+    setPings((prev) => ({
+      ...prev,
+      railway: { ok: res.ok, text: res.ok ? `${Date.now() - t0}ms` : 'Offline' },
     }));
   };
 
@@ -309,6 +358,11 @@ export function AccountsModal({
                         • {ready ? 'Ready' : 'Not connected'}
                       </span>
                       <span className="cx-badge">{card.tierLabel}</span>
+                      {dailyUsage[card.id] && (
+                        <span className="cx-badge cx-mono" title="Requests & estimated tokens used today">
+                          Today: {dailyUsage[card.id].requests} req · {(dailyUsage[card.id].tokens / 1000).toFixed(1)}k tok
+                        </span>
+                      )}
                       {isActive && (
                         <span className="cx-badge connected">
                           <CheckCircle2 size={10} /> Active
@@ -336,7 +390,7 @@ export function AccountsModal({
                 {(card.id === routerTab || card.id === codexTab) && (
                   <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                     {card.id === routerTab &&
-                      (['openrouter', 'groq', 'opencode'] as const).map((id) => (
+                      (['openrouter', 'groq', 'huggingface', 'mistral', 'nvidia', 'opencode'] as const).map((id) => (
                         <button
                           key={id}
                           type="button"
@@ -344,7 +398,17 @@ export function AccountsModal({
                           style={{ padding: '3px 8px', fontSize: 10.5 }}
                           onClick={() => setRouterTab(id)}
                         >
-                          {id === 'openrouter' ? 'OpenRouter' : id === 'groq' ? 'Groq' : 'OpenCode'}
+                          {id === 'openrouter'
+                            ? 'OpenRouter'
+                            : id === 'groq'
+                              ? 'Groq'
+                              : id === 'huggingface'
+                                ? 'HF Router'
+                                : id === 'mistral'
+                                  ? 'Mistral'
+                                  : id === 'nvidia'
+                                    ? 'NVIDIA NIM'
+                                    : 'OpenCode'}
                         </button>
                       ))}
                     {card.id === codexTab &&
@@ -500,6 +564,19 @@ export function AccountsModal({
               >
                 <Settings size={12} /> {githubConnected ? 'Configure' : 'Connect PAT'}
               </button>
+              {onOpenHfHubBrowser && (
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ padding: '5px 10px', fontSize: 11.5 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenHfHubBrowser();
+                  }}
+                >
+                  Browse HF Hub / :free
+                </button>
+              )}
               <button
                 type="button"
                 className="cx-copy-btn cx-mono"
@@ -514,6 +591,51 @@ export function AccountsModal({
                     ? pings.github.text
                     : 'Ping'}
               </button>
+            </div>
+          </div>
+
+          {/* Railway Auto-Deploy Card */}
+          <div className="cx-account-card">
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 700 }}>Railway Cloud Deploy</span>
+                  <span
+                    className="cx-mono"
+                    style={{
+                      fontSize: 11,
+                      color: railwayConnected ? '#34d399' : '#f87171',
+                      fontWeight: 600,
+                    }}
+                  >
+                    • {railwayConnected ? 'Ready' : 'Not connected'}
+                  </span>
+                </div>
+                <div className="cx-mono" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+                  {railwayConfig?.projectId ? `Project: ${railwayConfig.projectId}` : 'Configure Token & Project ID in Settings'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  type="button"
+                  className={railwayConnected ? 'cx-secondary-btn' : 'cx-violet-btn'}
+                  style={{ padding: '5px 10px', fontSize: 11.5 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenGitHubSettings();
+                  }}
+                >
+                  <Settings size={12} /> {railwayConnected ? 'Configure' : 'Connect'}
+                </button>
+                <button
+                  type="button"
+                  className="cx-copy-btn cx-mono"
+                  onClick={() => void handlePingRailway()}
+                  disabled={pingingId === 'railway' || !railwayConnected}
+                >
+                  {pingingId === 'railway' ? 'Ping…' : pings.railway ? pings.railway.text : 'Ping'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

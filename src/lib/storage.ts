@@ -1,11 +1,17 @@
 import { DEFAULT_CUSTOM_THEME, normalizeThemeId } from './themes';
 import type {
   AppSettings,
+  BuildPreferences,
   ChatThread,
   CustomProviderDefinition,
   GeneratedFile,
   GitHubConfig,
+  KeystoreConfig,
+  PromptSnippet,
   ProviderConfig,
+  ProviderDailyUsage,
+  RailwayConfig,
+  WorkspaceProject,
 } from '../types/ai';
 
 const KEYS = {
@@ -16,6 +22,10 @@ const KEYS = {
   ACTIVE: 'clonex_pro_active_v1',
   LIVE_FILES: 'clonex_pro_live_files_v1',
   GITHUB: 'clonex_pro_github_v1',
+  WORKSPACES: 'clonex_pro_workspaces_v1',
+  ACTIVE_WORKSPACE: 'clonex_pro_active_ws_v1',
+  SNIPPETS: 'clonex_pro_snippets_v1',
+  QUOTA_USAGE: 'clonex_pro_quota_v1',
 } as const;
 
 export const SYSTEM_PROMPT_PRESETS: Array<{ id: string; label: string; prompt: string }> = [
@@ -52,6 +62,30 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<string, ProviderConfig> = {
   },
 };
 
+export const DEFAULT_RAILWAY_CONFIG: RailwayConfig = {
+  token: '',
+  projectId: '',
+  environmentId: '',
+  serviceId: '',
+  liveUrl: '',
+};
+
+export const DEFAULT_KEYSTORE_CONFIG: KeystoreConfig = {
+  keystoreBase64: '',
+  keystorePassword: '',
+  keyAlias: 'clonexpro',
+  keyPassword: '',
+};
+
+export const DEFAULT_BUILD_PREFS: BuildPreferences = {
+  injectFirebase: false,
+  injectAdMob: false,
+  injectI18n: false,
+  injectCrashLogger: false,
+  enableProguardOptimization: true,
+  webLookupEnabled: false,
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   systemPrompt: SYSTEM_PROMPT_PRESETS[0].prompt,
   temperature: 0.4,
@@ -64,6 +98,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   targetStack: 'flutter',
   themePreset: 'obsidian-pro',
   customTheme: { ...DEFAULT_CUSTOM_THEME },
+  railway: { ...DEFAULT_RAILWAY_CONFIG },
+  keystore: { ...DEFAULT_KEYSTORE_CONFIG },
+  buildPrefs: { ...DEFAULT_BUILD_PREFS },
   freeEndpointPresets: [
     {
       id: 'pollinations-free',
@@ -161,6 +198,9 @@ export function loadSettings(): AppSettings {
     customTheme: stored.customTheme
       ? { ...DEFAULT_CUSTOM_THEME, ...stored.customTheme }
       : { ...DEFAULT_CUSTOM_THEME },
+    railway: { ...DEFAULT_RAILWAY_CONFIG, ...(stored.railway || {}) },
+    keystore: { ...DEFAULT_KEYSTORE_CONFIG, ...(stored.keystore || {}) },
+    buildPrefs: { ...DEFAULT_BUILD_PREFS, ...(stored.buildPrefs || {}) },
     freeEndpointPresets: presets,
   };
 }
@@ -215,4 +255,169 @@ export function loadGitHubConfig(): GitHubConfig {
 
 export function saveGitHubConfig(cfg: GitHubConfig): void {
   writeJson(KEYS.GITHUB, cfg);
+}
+
+export const DEFAULT_PROMPT_SNIPPETS: PromptSnippet[] = [
+  { id: 'auth', label: 'Add Auth', prompt: 'Add Firebase / Google Sign-In authentication screen and local session guard.' },
+  { id: 'ui', label: 'Optimize UI', prompt: 'Polish spacing, responsive mobile typography, glass borders, and loading skeletons across all screens.' },
+  { id: 'dark', label: 'Add Dark Mode', prompt: 'Add an interactive Dark / Light / AMOLED theme toggle saved in local preferences.' },
+  { id: 'fix', label: 'Fix Build', prompt: 'Audit pubspec.yaml / package.json imports, fix compile issues, and update GitHub Actions APK workflow.' },
+  { id: 'pay', label: 'Add Payment', prompt: 'Add clean UPI / Razorpay / Stripe checkout flow screen with receipt validation and order status state.' },
+];
+
+export function loadPromptSnippets(): PromptSnippet[] {
+  const list = readJson<PromptSnippet[]>(KEYS.SNIPPETS, DEFAULT_PROMPT_SNIPPETS);
+  return list.length > 0 ? list : DEFAULT_PROMPT_SNIPPETS;
+}
+
+export function savePromptSnippets(snippets: PromptSnippet[]): void {
+  writeJson(KEYS.SNIPPETS, snippets);
+}
+
+export function createNewWorkspace(params: {
+  id?: string;
+  name: string;
+  targetStack?: AppSettings['targetStack'];
+  githubRepo?: string;
+  threads?: ChatThread[];
+  activeThreadId?: string | null;
+  liveFiles?: Record<string, GeneratedFile>;
+}): WorkspaceProject {
+  const now = Date.now();
+  return {
+    id: params.id || `ws_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    name: params.name.trim() || 'Default IDE Workspace',
+    targetStack: params.targetStack || 'flutter',
+    githubRepo: params.githubRepo || DEFAULT_GITHUB_CONFIG.repo,
+    createdAt: now,
+    updatedAt: now,
+    threads: params.threads || [],
+    activeThreadId: params.activeThreadId ?? null,
+    liveFiles: params.liveFiles || {},
+    checkpoints: [],
+    envVars: [],
+    buildPrefs: { ...DEFAULT_BUILD_PREFS },
+  };
+}
+
+export function loadWorkspaces(): WorkspaceProject[] {
+  const stored = readJson<WorkspaceProject[]>(KEYS.WORKSPACES, []);
+  if (stored.length > 0) return stored;
+
+  // Migrate existing threads, liveFiles & repo seamlessly into primary workspace
+  const legacyThreads = loadThreads();
+  const legacyFiles = loadLiveFiles();
+  const legacyGh = loadGitHubConfig();
+  const legacySettings = loadSettings();
+  const initialWs = createNewWorkspace({
+    id: 'ws_default',
+    name: legacyGh.repo || 'Clone X Workspace',
+    targetStack: legacySettings.targetStack,
+    githubRepo: legacyGh.repo,
+    threads: legacyThreads,
+    activeThreadId: legacyThreads[0]?.id || null,
+    liveFiles: legacyFiles,
+  });
+  return [initialWs];
+}
+
+export function saveWorkspaces(workspaces: WorkspaceProject[]): void {
+  writeJson(KEYS.WORKSPACES, workspaces.slice(0, 20));
+}
+
+export function loadActiveWorkspaceId(): string {
+  try {
+    return localStorage.getItem(KEYS.ACTIVE_WORKSPACE) || 'ws_default';
+  } catch {
+    return 'ws_default';
+  }
+}
+
+export function saveActiveWorkspaceId(id: string): void {
+  try {
+    localStorage.setItem(KEYS.ACTIVE_WORKSPACE, id);
+  } catch {
+    // Ignore storage quota
+  }
+}
+
+function todayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function loadAllProviderUsage(): Record<string, ProviderDailyUsage> {
+  const raw = readJson<Record<string, ProviderDailyUsage>>(KEYS.QUOTA_USAGE, {});
+  const today = todayIsoDate();
+  const fresh: Record<string, ProviderDailyUsage> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v?.date === today) fresh[k] = v;
+  }
+  return fresh;
+}
+
+export function recordProviderQuotaUsage(providerId: string, tokensUsed: number): void {
+  const today = todayIsoDate();
+  const all = loadAllProviderUsage();
+  const prev = all[providerId] || { date: today, requests: 0, tokens: 0 };
+  all[providerId] = {
+    date: today,
+    requests: prev.requests + 1,
+    tokens: prev.tokens + Math.max(1, tokensUsed),
+  };
+  writeJson(KEYS.QUOTA_USAGE, all);
+}
+
+export interface WorkspaceBackupFile {
+  version: string;
+  exportedAt: string;
+  includesSecrets: boolean;
+  workspaces: WorkspaceProject[];
+  snippets: PromptSnippet[];
+  settings?: Partial<AppSettings>;
+}
+
+export function buildWorkspaceBackupPayload(params: {
+  workspaces: WorkspaceProject[];
+  snippets: PromptSnippet[];
+  settings: AppSettings;
+  includeSecrets: boolean;
+}): string {
+  const sanitizedWorkspaces = params.workspaces.map((ws) => ({
+    ...ws,
+    envVars: params.includeSecrets
+      ? ws.envVars
+      : ws.envVars.map((v) => ({ ...v, value: v.value ? '[REDACTED]' : '' })),
+  }));
+  const payload: WorkspaceBackupFile = {
+    version: '6.7.0',
+    exportedAt: new Date().toISOString(),
+    includesSecrets: params.includeSecrets,
+    workspaces: sanitizedWorkspaces,
+    snippets: params.snippets,
+    settings: params.includeSecrets
+      ? params.settings
+      : {
+          systemPrompt: params.settings.systemPrompt,
+          targetStack: params.settings.targetStack,
+          themePreset: params.settings.themePreset,
+          customTheme: params.settings.customTheme,
+          buildPrefs: params.settings.buildPrefs,
+        },
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function parseWorkspaceBackupPayload(jsonText: string): WorkspaceBackupFile {
+  const parsed = JSON.parse(jsonText) as Partial<WorkspaceBackupFile>;
+  if (!parsed || !Array.isArray(parsed.workspaces) || parsed.workspaces.length === 0) {
+    throw new Error('Invalid backup JSON: missing workspaces array.');
+  }
+  return {
+    version: parsed.version || '6.7.0',
+    exportedAt: parsed.exportedAt || new Date().toISOString(),
+    includesSecrets: Boolean(parsed.includesSecrets),
+    workspaces: parsed.workspaces,
+    snippets: Array.isArray(parsed.snippets) ? parsed.snippets : DEFAULT_PROMPT_SNIPPETS,
+    settings: parsed.settings,
+  };
 }

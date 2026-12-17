@@ -259,6 +259,7 @@ export async function pollGitHubActionsAndRelease(params: {
   signal?: AbortSignal;
   onStatus?: (msg: string) => void;
 }): Promise<{
+  runId?: number;
   actionsUrl: string;
   conclusion: string;
   releaseUrl?: string;
@@ -274,6 +275,7 @@ export async function pollGitHubActionsAndRelease(params: {
     return { actionsUrl: fallbackUrl, conclusion: 'skipped' };
   }
 
+  let runId: number | undefined;
   let runUrl = fallbackUrl;
   let conclusion = 'pending';
 
@@ -304,6 +306,7 @@ export async function pollGitHubActionsAndRelease(params: {
       continue;
     }
 
+    runId = matched.id;
     runUrl = matched.html_url;
     if (matched.status === 'completed') {
       conclusion = matched.conclusion || 'completed';
@@ -332,9 +335,108 @@ export async function pollGitHubActionsAndRelease(params: {
   }
 
   return {
+    runId,
     actionsUrl: runUrl,
     conclusion,
     releaseUrl,
     apkUrl,
   };
+}
+
+export async function fetchFailedActionsJobLogs(
+  config: GitHubConfig,
+  runId: number
+): Promise<string> {
+  const owner = config.username.trim();
+  const repo = config.repo.trim();
+  const token = config.token.trim();
+  if (!owner || !repo || !token || !runId) return '';
+
+  const jobsRes = await ghRequest<{
+    jobs?: Array<{
+      id: number;
+      name: string;
+      conclusion: string | null;
+      steps?: Array<{ name: string; conclusion: string | null }>;
+    }>;
+  }>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs/${runId}/jobs`,
+    token
+  );
+
+  const failedJob =
+    jobsRes.data.jobs?.find((j) => j.conclusion === 'failure') || jobsRes.data.jobs?.[0];
+  if (!failedJob) return '';
+
+  try {
+    const logRes = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/jobs/${failedJob.id}/logs`,
+      {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${token}`,
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      }
+    );
+    if (!logRes.ok) {
+      const failedSteps = (failedJob.steps || [])
+        .filter((s) => s.conclusion === 'failure')
+        .map((s) => s.name)
+        .join(', ');
+      return `Job "${failedJob.name}" failed at steps: ${failedSteps || 'build step'}`;
+    }
+    const fullLog = await logRes.text();
+    const tail = fullLog.split('\n').slice(-90).join('\n');
+    return `Job "${failedJob.name}" failure tail:\n${tail}`;
+  } catch {
+    return `Job "${failedJob.name}" failed (unable to fetch raw log stream)`;
+  }
+}
+
+export function compareSemverVersions(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
+export interface OtaReleaseInfo {
+  hasUpdate: boolean;
+  latestVersion: string;
+  releaseUrl: string;
+  apkUrl?: string;
+}
+
+export async function checkAppOtaUpdate(
+  currentVersion: string,
+  repoSlug = 'akashtyagi534-tech/clone-x-pro'
+): Promise<OtaReleaseInfo | null> {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repoSlug}/releases/latest`, {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      tag_name?: string;
+      html_url?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    };
+    const tag = data.tag_name || '';
+    if (!tag) return null;
+    const apk = data.assets?.find((a) => a.name?.endsWith('.apk'))?.browser_download_url;
+    return {
+      hasUpdate: compareSemverVersions(tag, currentVersion) > 0,
+      latestVersion: tag,
+      releaseUrl: data.html_url || `https://github.com/${repoSlug}/releases/latest`,
+      apkUrl: apk,
+    };
+  } catch {
+    return null;
+  }
 }

@@ -332,3 +332,26 @@ export function formatBlueprintForAgents(
     .filter(Boolean)
     .join('\n');
 }
+
+export function createScreenshotClonePrompt(
+  screenshotName: string,
+  userNotes: string,
+  targetStack: TargetStack
+): string {
+  const stackName =
+    targetStack === 'flutter'
+      ? 'Flutter (Material 3)'
+      : targetStack === 'html5'
+        ? 'HTML5 Mobile App'
+        : 'Capacitor + React + TypeScript';
+  return [
+    `## Screenshot-to-UI Visual Clone (${screenshotName})`,
+    `Inspect the attached UI screenshot carefully:`,
+    `1. Extract exact background/surface/accent hex palette, card hierarchy, typography, and spacing.`,
+    `2. Reconstruct all visible controls, header actions, bottom tabs, charts/cards, and lists.`,
+    `3. Output complete, clean-room ${stackName} files matching the visual layout cleanly.`,
+    userNotes.trim() ? `\nExtra user instructions: ${userNotes.trim()}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}

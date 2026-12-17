@@ -24,9 +24,23 @@ import {
   clearAllRouteCooldowns,
   executeWithAutoFailover,
   parseSsePayloadLine,
+  pruneConversationHistory,
 } from '../src/lib/aiClient';
 import { ChatMessageView } from '../src/components/ChatMessageView';
 import { ThemeModal } from '../src/components/ThemeModal';
+import {
+  analyzeApkOptimization,
+  computeLineDiff,
+  exportFilesAsZipBlob,
+  generateGrowthLaunchKit,
+  validateProjectDependencies,
+} from '../src/lib/devopsTools';
+import {
+  compareSemverVersions,
+  fetchFailedActionsJobLogs,
+} from '../src/lib/githubClient';
+import { generateQrMatrix, renderQrSvg } from '../src/lib/qrCode';
+import { deployProjectToRailway } from '../src/lib/railwayClient';
 import {
   THEME_CATEGORIES,
   THEME_GALLERY,
@@ -56,6 +70,8 @@ import { formatElapsedDuration, stripMarkdownForSpeech } from '../src/lib/voice'
 import {
   DEFAULT_PROVIDER_CONFIGS,
   DEFAULT_SETTINGS,
+  buildWorkspaceBackupPayload,
+  createNewWorkspace,
   migrateDeadPollinationsAlias,
 } from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
@@ -307,6 +323,16 @@ describe('Initial App Render Smoke Test', () => {
     expect(html).toContain('Start voice input');
     expect(html).toContain('Clone App');
     expect(html).toContain('Accounts');
+    expect(html).toContain('Preview');
+    expect(html).toContain('Diff/Edit');
+    expect(html).toContain('Checkpoints');
+    expect(html).toContain('Terminal');
+    expect(html).toContain('API Tester');
+    expect(html).toContain('Workspaces');
+    expect(html).toContain('Launch Kit');
+    expect(html).toContain('HF Hub Models');
+    expect(html).toContain('Deploy to Railway');
+    expect(html).toContain('Web Lookup');
   });
 });
 
@@ -874,5 +900,193 @@ describe('Theme Studio & 18-Theme Gallery', () => {
     expect(html).toContain('Background');
     expect(html).toContain('Accent');
     expect(html).toContain('Bubble');
+  });
+});
+
+describe('v6.7.0 Ultra Pro IDE Modules (QR, Diff/ZIP, Deps, Railway, HF, Backup)', () => {
+  it('generates a valid QR matrix and SVG markup natively', () => {
+    const matrix = generateQrMatrix('https://github.com/akashtyagi534-tech/clone-x-pro/releases');
+    expect(matrix.length).toBeGreaterThanOrEqual(21);
+    expect(matrix[0].length).toBe(matrix.length);
+
+    const svg = renderQrSvg('https://example.com/CloneXPro-v6.7.0.apk', 180);
+    expect(svg).toContain('<svg');
+    expect(svg).toContain('</svg>');
+    expect(svg).toContain('<path');
+  });
+
+  it('computes line diffs, validates project manifests, analyzes APK size, and exports readable ZIP', async () => {
+    const diff = computeLineDiff('a\nb\nc', 'a\nb2\nc\nd');
+    expect(diff.some((l) => l.type === 'remove' && l.text === 'b')).toBe(true);
+    expect(diff.some((l) => l.type === 'add' && l.text === 'b2')).toBe(true);
+    expect(diff.some((l) => l.type === 'add' && l.text === 'd')).toBe(true);
+
+    const badCheck = validateProjectDependencies({
+      'package.json': {
+        path: 'package.json',
+        content: '{"dependencies":{"react":"19.0.0","react-dom":"18.2.0"}}',
+        updatedAt: 1,
+        agentName: 'QA',
+      },
+      'pubspec.yaml': {
+        path: 'pubspec.yaml',
+        content: 'name: broken_app\n\tdependencies:\n',
+        updatedAt: 1,
+        agentName: 'QA',
+      },
+    });
+    expect(badCheck.ok).toBe(false);
+    expect(badCheck.issues.some((i) => i.file === 'pubspec.yaml' && i.severity === 'error')).toBe(
+      true
+    );
+
+    const validFiles = {
+      'pubspec.yaml': {
+        path: 'pubspec.yaml',
+        content: 'name: good_app\ndependencies:\n  flutter:\n    sdk: flutter\n',
+        updatedAt: 1,
+        agentName: 'Architect',
+      },
+      'lib/main.dart': {
+        path: 'lib/main.dart',
+        content: 'void main() {}',
+        updatedAt: 1,
+        agentName: 'Engineer',
+      },
+    };
+    expect(validateProjectDependencies(validFiles).ok).toBe(true);
+
+    const opt = analyzeApkOptimization(validFiles, true);
+    expect(opt.proguardEnabled).toBe(true);
+    expect(opt.estimatedSplitApkMB).toBeLessThan(opt.estimatedUniversalApkMB);
+
+    const kit = generateGrowthLaunchKit({
+      appName: 'CloneX Demo',
+      stackLabel: 'Flutter',
+      apkUrl: 'https://github.com/akashtyagi534-tech/clone-x-pro/releases',
+    });
+    expect(kit.reelsScriptHiEn).toContain('CloneX Demo');
+    expect(kit.youtubeTitle).toContain('CloneX Demo');
+    expect(kit.whatsappShareUrl).toContain('https://wa.me/?text=');
+
+    const blob = await exportFilesAsZipBlob(validFiles);
+    const ab = await blob.arrayBuffer();
+    const loaded = await JSZip.loadAsync(ab);
+    expect(Object.keys(loaded.files)).toContain('pubspec.yaml');
+    expect(Object.keys(loaded.files)).toContain('lib/main.dart');
+  });
+
+  it('routes Hugging Face Inference Providers with X-HF-Session-Id and prunes long histories', () => {
+    const hf = catalogData.providers.find((p) => p.id === 'huggingface')!;
+    const spec = buildRequestSpec({
+      provider: hf,
+      modelId: 'Qwen/Qwen2.5-Coder-32B-Instruct:fastest',
+      messages: [{ role: 'user', content: 'Write Dart hello world' }],
+      systemPrompt: 'Be concise.',
+      temperature: 0.2,
+      maxTokens: 1024,
+      authToken: 'hf_test_token',
+      stream: true,
+    });
+    expect(spec.url).toBe('https://router.huggingface.co/v1/chat/completions');
+    expect(spec.headers.Authorization).toBe('Bearer hf_test_token');
+    expect(spec.headers['X-HF-Session-Id']).toBeTruthy();
+
+    const longTurns = Array.from({ length: 10 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: 'x'.repeat(2500),
+    }));
+    const pruned = pruneConversationHistory(longTurns, 12_000);
+    expect(pruned.length).toBe(5);
+    expect(pruned[0].content).toContain('[Context Summary of 6 earlier turns]');
+  });
+
+  it('supports Railway GraphQL deployment, GitHub CI log healing, semver OTA check & secret redaction', async () => {
+    expect(compareSemverVersions('v6.7.0', '1.6.0')).toBeGreaterThan(0);
+    expect(compareSemverVersions('v6.7.0', '6.7.0')).toBe(0);
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('backboard.railway.com/graphql/v2')) {
+        const body = String(init?.body || '');
+        if (body.includes('project(')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                project: {
+                  id: 'proj_1',
+                  name: 'demo-api',
+                  environments: { edges: [{ node: { id: 'env_1', name: 'production' } }] },
+                  services: { edges: [{ node: { id: 'srv_1', name: 'api' } }] },
+                },
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        if (body.includes('serviceInstanceRedeploy')) {
+          return new Response(
+            JSON.stringify({ data: { serviceInstanceRedeploy: true } }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              domains: {
+                serviceDomains: [{ domain: 'demo-api.up.railway.app' }],
+              },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+
+      if (url.includes('/actions/runs/777/jobs')) {
+        return new Response(
+          JSON.stringify({
+            jobs: [{ id: 888, name: 'build-apk', conclusion: 'failure', steps: [] }],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/actions/jobs/888/logs')) {
+        return new Response('line 1\nFAILURE: Build failed with an exception.\n', { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const rw = await deployProjectToRailway({
+        config: {
+          token: 'rw_mock',
+          projectId: 'proj_1',
+          environmentId: '',
+          serviceId: '',
+        },
+      });
+      expect(rw.status).toBe('Online');
+      expect(rw.liveUrl).toBe('https://demo-api.up.railway.app');
+
+      const logTail = await fetchFailedActionsJobLogs(
+        { username: 'u', repo: 'r', branch: 'main', token: 'ghp_test' },
+        777
+      );
+      expect(logTail).toContain('Build failed with an exception');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    const ws = createNewWorkspace({ name: 'VaultApp' });
+    ws.envVars = [{ id: 'e1', key: 'STRIPE_SECRET', value: 'sk_live_secret_123' }];
+    const redactedJson = buildWorkspaceBackupPayload({
+      workspaces: [ws],
+      snippets: [],
+      settings: DEFAULT_SETTINGS,
+      includeSecrets: false,
+    });
+    expect(redactedJson).toContain('[REDACTED]');
+    expect(redactedJson).not.toContain('sk_live_secret_123');
   });
 });

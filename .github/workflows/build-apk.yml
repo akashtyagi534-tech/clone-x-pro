@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  APK_NAME: CloneXPro-v1.6.0.apk
+  APK_NAME: CloneXPro-v6.7.0.apk
 
 jobs:
   build-apk:
@@ -120,10 +120,10 @@ jobs:
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CloneXPro-v1.6.0-apk
+          name: CloneXPro-v6.7.0-apk
           path: |
-            artifacts/CloneXPro-v1.6.0.apk
-            artifacts/CloneXPro-v1.6.0.apk.sha256
+            artifacts/CloneXPro-v6.7.0.apk
+            artifacts/CloneXPro-v6.7.0.apk.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -131,25 +131,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v1.6.0"
+          TAG="v6.7.0"
           NOTES=$(cat <<'EOF'
-          ## Clone X Pro IDE (`com.clonex.pro`) — v1.6.0
+          ## Clone X Pro IDE (`com.clonex.pro`) — v6.7.0 Ultra Pro Mobile AI IDE
 
-          Adds the **Pro Theme Studio & 18-Theme Gallery** with live 2-column preview cards, 5 curated categories, **"My Custom Theme"** 3-color live studio, and full Light/Dark contrast-adaptive CSS variables saved persistently in `localStorage`.
+          Upgrades Clone X Pro to the flagship **v6.7.0 Ultra Pro Mobile AI IDE**, preserving the autonomous **11-Agent Pipeline**, **18-Theme Studio**, and **Instant Auto-Failover** while adding native Android app inspection and cloud devops tooling.
 
           ### Highlights
-          - **Theme Studio (`Palette` Dock / Settings / Composer):** Instant 1-tap theme switching across **18 curated themes** (`Pro Dark`, `Neon / Gamer`, `Cute / Pastel`, `Royal`, `Light / Minimal`) + `All` filter tab.
-          - **My Custom Theme Customizer:** Pick custom `Background`, `Accent`, and `Bubble` colors with automatic luminance text contrast.
-          - **Zero-Regression Platform Core:** Preserves `v1.5.0` Instant Multi-Provider Auto-Failover (`executeWithAutoFailover`), 11-Agent Flutter/Capacitor pipeline, Stats Footer, Accounts Modal, Clean-Room JSZip App Cloner, and Mic/TTS controls.
+          - **Native Installed Apps Cloner (`InstalledAppsPlugin` + `QUERY_ALL_PACKAGES`):** Pick installed Android apps directly on-device, inspect APK/ZIP bundles locally with JSZip, or clone UIs via Vision **Screenshot-to-UI**.
+          - **2026 Multi-AI Router & Context Pruning:** Hugging Face Inference Providers (`router.huggingface.co/v1` with `:fastest`/`:cheapest` & `X-HF-Session-Id`), Gemini (Text + Vision), Groq, OpenRouter `:free` pool, Mistral Studio, NVIDIA NIM, and live Pollinations discovery.
+          - **Full On-Device IDE Workbench:** Sandboxed Live Preview (`Mobile`/`Tablet`/`Desktop` + Console Error Catcher + `Send Error to Fix`), Code Editor & Red/Green Diff View, Auto-Checkpoints & Rollback, Secret Vault (`.env`), Railway 1-Tap Cloud Deploy, GitHub Actions CI Log Auto-Heal, Asset Studio, API Tester, Launch Kit (YouTube Shorts/Reels/Play Store ASO), Multi-Project Workspaces, QR Code Share + ZIP export, Offline Build Queue, and OTA Release Checker.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" --clobber
-            gh release edit "$TAG" --title "Clone X Pro IDE v1.6.0" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "Clone X Pro IDE v6.7.0" --notes "$NOTES" --latest
           else
             gh release create "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" \
               --target "$GITHUB_SHA" \
-              --title "Clone X Pro IDE v1.6.0" \
+              --title "Clone X Pro IDE v6.7.0" \
               --notes "$NOTES" \
               --latest
           fi

@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
   Check,
+  Cloud,
+  Code2,
   Copy,
   Download,
+  Eye,
   FileCode2,
   GitBranch,
   Trash2,
@@ -10,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import hljs from 'highlight.js/lib/common';
+import { exportFilesAsZipBlob } from '../lib/devopsTools';
 import type { GeneratedFile, GitHubConfig } from '../types/ai';
 
 interface LiveFilesDrawerProps {
@@ -23,6 +27,9 @@ interface LiveFilesDrawerProps {
   onClearAll: () => void;
   onPushToGitHub: () => void;
   onOpenGitHubSettings: () => void;
+  onOpenEditor: (path: string) => void;
+  onOpenPreview: () => void;
+  onOpenRailwayDeploy: () => void;
 }
 
 function detectLanguage(filePath: string): string {
@@ -59,6 +66,9 @@ export function LiveFilesDrawer({
   onClearAll,
   onPushToGitHub,
   onOpenGitHubSettings,
+  onOpenEditor,
+  onOpenPreview,
+  onOpenRailwayDeploy,
 }: LiveFilesDrawerProps) {
   const fileList = useMemo(
     () => Object.values(files).sort((a, b) => a.path.localeCompare(b.path)),
@@ -110,13 +120,12 @@ export function LiveFilesDrawer({
     URL.revokeObjectURL(url);
   };
 
-  const handleDownloadBundle = () => {
-    const payload = JSON.stringify(fileList, null, 2);
-    const blob = new Blob([payload], { type: 'application/json' });
+  const handleDownloadZip = async () => {
+    const blob = await exportFilesAsZipBlob(files);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'clonex-live-files.json';
+    a.download = `${githubConfig.repo || 'clone-x-pro'}.zip`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -273,6 +282,17 @@ export function LiveFilesDrawer({
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="cx-copy-btn"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                      onClick={() => {
+                        onClose();
+                        onOpenEditor(activeFile.path);
+                      }}
+                    >
+                      <Code2 size={12} /> Edit / Diff
+                    </button>
                     <button type="button" className="cx-copy-btn" onClick={handleCopy}>
                       {copied ? <Check size={12} /> : <Copy size={12} />}
                     </button>
@@ -318,26 +338,52 @@ export function LiveFilesDrawer({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
+                gap: 6,
+                flexWrap: 'wrap',
                 padding: '8px 12px',
                 borderTop: '1px solid var(--border-subtle)',
                 background: 'var(--bg-surface)',
               }}
             >
-              <button
-                type="button"
-                className="cx-secondary-btn"
-                style={{ padding: '6px 10px', fontSize: 11.5 }}
-                onClick={handleDownloadBundle}
-              >
-                <Download size={13} /> Export JSON Bundle
-              </button>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ padding: '6px 10px', fontSize: 11.5 }}
+                  onClick={() => void handleDownloadZip()}
+                >
+                  <Download size={13} /> Download ZIP
+                </button>
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ padding: '6px 10px', fontSize: 11.5 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenPreview();
+                  }}
+                >
+                  <Eye size={13} /> Live Preview
+                </button>
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ padding: '6px 10px', fontSize: 11.5 }}
+                  onClick={() => {
+                    onClose();
+                    onOpenRailwayDeploy();
+                  }}
+                >
+                  <Cloud size={13} /> Railway
+                </button>
+              </div>
               <button
                 type="button"
                 className="cx-secondary-btn"
                 style={{ padding: '6px 10px', fontSize: 11.5, color: '#f87171' }}
                 onClick={onClearAll}
               >
-                <Trash2 size={13} /> Clear Files
+                <Trash2 size={13} /> Clear
               </button>
             </div>
           </div>

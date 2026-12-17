@@ -20,12 +20,18 @@ import {
   markPollinationsModelInvalid,
   pickHealthyPollinationsModel,
 } from './pollinationsDiscovery';
-import { DEFAULT_POLLINATIONS_MODEL, migrateDeadPollinationsAlias } from './storage';
+import { appendActivityLog } from './jobQueue';
+import {
+  DEFAULT_POLLINATIONS_MODEL,
+  migrateDeadPollinationsAlias,
+  recordProviderQuotaUsage,
+} from './storage';
 import type {
   AppSettings,
   CatalogModel,
   CatalogProvider,
   ChatMessage,
+  ImageAttachment,
   ProviderConfig,
   TokenUsageStats,
 } from '../types/ai';
@@ -181,11 +187,132 @@ export function buildSwitchBadge(params: {
   return `Switched: ${fromShort} → ${toShort}${freeSuffix}`;
 }
 
+export const HF_SESSION_ID = `cx_${Date.now().toString(36)}`;
+
+export const HF_HUB_CURATED_MODELS: Array<{
+  id: string;
+  name: string;
+  role: 'coding' | 'vision' | 'reasoning';
+}> = [
+  { id: 'Qwen/Qwen2.5-Coder-32B-Instruct:fastest', name: 'Qwen 2.5 Coder 32B (:fastest)', role: 'coding' },
+  { id: 'deepseek-ai/DeepSeek-R1:cheapest', name: 'DeepSeek R1 (:cheapest)', role: 'reasoning' },
+  { id: 'meta-llama/Llama-3.3-70B-Instruct:fastest', name: 'Llama 3.3 70B (:fastest)', role: 'coding' },
+  { id: 'Qwen/Qwen2.5-VL-7B-Instruct:fastest', name: 'Qwen 2.5 VL 7B Vision (:fastest)', role: 'vision' },
+  { id: 'mistralai/Mistral-Small-24B-Instruct-2501:cheapest', name: 'Mistral Small 24B (:cheapest)', role: 'coding' },
+];
+
+export const OPENROUTER_FREE_POOL: string[] = [
+  'deepseek/deepseek-r1-0528:free',
+  'deepseek/deepseek-chat-v3-0324:free',
+  'google/gemini-2.0-flash-exp:free',
+  'qwen/qwen3-coder:free',
+  'qwen/qwen-2.5-72b-instruct:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'mistralai/mistral-small-3.1-24b-instruct:free',
+  'nvidia/llama-3.1-nemotron-ultra-253b-v1:free',
+];
+
+export interface MultimodalChatEntry {
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  imageAttachments?: ImageAttachment[];
+}
+
+export function pruneConversationHistory(
+  messages: MultimodalChatEntry[],
+  maxTotalChars = 18_000
+): MultimodalChatEntry[] {
+  const totalChars = messages.reduce((sum, m) => sum + m.content.length, 0);
+  if (totalChars <= maxTotalChars || messages.length <= 6) return messages;
+
+  const keepRecentCount = 4;
+  const older = messages.slice(0, messages.length - keepRecentCount);
+  const recent = messages.slice(-keepRecentCount);
+
+  const summaryLines = older
+    .slice(-8)
+    .map((m) => `- ${m.role}: ${m.content.replace(/\s+/g, ' ').slice(0, 160)}`)
+    .join('\n');
+
+  const summaryMsg: MultimodalChatEntry = {
+    role: 'user',
+    content: `[Context Summary of ${older.length} earlier turns]\n${summaryLines}`,
+  };
+
+  return [summaryMsg, ...recent];
+}
+
+export async function lookupWebDocsSnippet(query: string): Promise<string> {
+  const q = query.trim();
+  if (!q) return '';
+  const pkgCandidate = q
+    .toLowerCase()
+    .replace(/[^a-z0-9@/_-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .find((tok) => tok.length >= 3 && !['the', 'and', 'for', 'how', 'fix', 'use'].includes(tok));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    if (pkgCandidate) {
+      const [npmRes, pubRes] = await Promise.allSettled([
+        fetch(`https://registry.npmjs.org/${encodeURIComponent(pkgCandidate)}/latest`, {
+          signal: controller.signal,
+        }),
+        fetch(`https://pub.dev/api/packages/${encodeURIComponent(pkgCandidate)}`, {
+          signal: controller.signal,
+        }),
+      ]);
+
+      const snippets: string[] = [];
+      if (npmRes.status === 'fulfilled' && npmRes.value.ok) {
+        const d = (await npmRes.value.json()) as {
+          name?: string;
+          version?: string;
+          description?: string;
+        };
+        if (d.name) {
+          snippets.push(`[npm] ${d.name}@${d.version || 'latest'}: ${d.description || ''}`);
+        }
+      }
+      if (pubRes.status === 'fulfilled' && pubRes.value.ok) {
+        const d = (await pubRes.value.json()) as {
+          name?: string;
+          latest?: { version?: string; pubspec?: { description?: string } };
+        };
+        if (d.name) {
+          snippets.push(
+            `[pub.dev] ${d.name} ${d.latest?.version || ''}: ${d.latest?.pubspec?.description || ''}`
+          );
+        }
+      }
+      if (snippets.length > 0) return snippets.join('\n');
+    }
+
+    const ddg = await fetch(
+      `https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`,
+      { signal: controller.signal }
+    );
+    if (ddg.ok) {
+      const data = (await ddg.json()) as { AbstractText?: string; Heading?: string };
+      if (data.AbstractText) {
+        return `[Web Docs · ${data.Heading || q}]: ${data.AbstractText.slice(0, 500)}`;
+      }
+    }
+  } catch {
+    // Web lookup optional if offline
+  } finally {
+    clearTimeout(timer);
+  }
+  return '';
+}
+
 export function buildRequestSpec(params: {
   provider: CatalogProvider;
   config?: ProviderConfig;
   modelId: string;
-  messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
+  messages: MultimodalChatEntry[];
   systemPrompt: string;
   temperature: number;
   maxTokens: number;
@@ -229,7 +356,21 @@ export function buildRequestSpec(params: {
     }
     const cleanMessages = messages
       .filter((m) => m.role !== 'system')
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => {
+        if (m.imageAttachments?.length) {
+          return {
+            role: m.role,
+            content: [
+              { type: 'text', text: m.content },
+              ...m.imageAttachments.map((img) => ({
+                type: 'image',
+                source: { type: 'base64', media_type: img.mimeType, data: img.base64 },
+              })),
+            ],
+          };
+        }
+        return { role: m.role, content: m.content };
+      });
     return {
       url,
       method: 'POST',
@@ -260,7 +401,12 @@ export function buildRequestSpec(params: {
       .filter((m) => m.role !== 'system')
       .map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }],
+        parts: [
+          { text: m.content },
+          ...(m.imageAttachments || []).map((img) => ({
+            inlineData: { mimeType: img.mimeType, data: img.base64 },
+          })),
+        ],
       }));
     return {
       url,
@@ -336,14 +482,33 @@ export function buildRequestSpec(params: {
     headers['HTTP-Referer'] = 'https://github.com/akashtyagi534-tech/clone-x-pro';
     headers['X-Title'] = 'Clone X Pro';
   }
+  if (provider.id === 'huggingface' || baseUrl.includes('router.huggingface.co')) {
+    headers['X-HF-Session-Id'] = HF_SESSION_ID;
+  }
 
-  const chatMessages: Array<{ role: string; content: string }> = [];
+  const chatMessages: Array<{
+    role: string;
+    content: string | Array<Record<string, unknown>>;
+  }> = [];
   if (systemPrompt.trim()) {
     chatMessages.push({ role: 'system', content: systemPrompt.trim() });
   }
   for (const m of messages) {
     if (m.role !== 'system') {
-      chatMessages.push({ role: m.role, content: m.content });
+      if (m.imageAttachments?.length) {
+        chatMessages.push({
+          role: m.role,
+          content: [
+            { type: 'text', text: m.content },
+            ...m.imageAttachments.map((img) => ({
+              type: 'image_url',
+              image_url: { url: img.dataUrl },
+            })),
+          ],
+        });
+      } else {
+        chatMessages.push({ role: m.role, content: m.content });
+      }
     }
   }
 
@@ -994,6 +1159,16 @@ export function buildAutoFailoverCandidates(params: {
 
   // 2. All other configured & Ready API-key / OAuth / custom providers
   if (settings.autoFallbackProviders !== false) {
+    const ecosystemPriority: Record<string, number> = {
+      huggingface: 7,
+      google: 6,
+      groq: 5,
+      openrouter: 4,
+      mistral: 3,
+      nvidia: 2,
+      cerebras: 1,
+    };
+
     const configuredEntries = Object.values(configs)
       .filter((cfg) => cfg.providerId !== primaryProviderId)
       .map((cfg) => ({ cfg, provider: providersById[cfg.providerId] }))
@@ -1010,10 +1185,11 @@ export function buildAutoFailoverCandidates(params: {
           (cfg.allowKeyless || cfg.authMode === 'keyless') && !isUnkeyedPollinations;
         const readyScore =
           healthyKeyCount > 0 ? 3 : enabledKeys.length > 0 || hasOAuth ? 2 : hasCustomKeyless ? 1 : 0;
-        return { cfg, provider, readyScore };
+        const ecoScore = ecosystemPriority[provider.id] || 0;
+        return { cfg, provider, readyScore, ecoScore };
       })
       .filter((item) => item.readyScore > 0)
-      .sort((a, b) => b.readyScore - a.readyScore);
+      .sort((a, b) => b.readyScore - a.readyScore || b.ecoScore - a.ecoScore);
 
     for (const { cfg, provider } of configuredEntries) {
       const rawFallbackModel =
@@ -1167,9 +1343,14 @@ async function executeWithAutoFailoverInternal(
     rankedPollinations: discovery.rankedCandidates,
   });
 
-  const chatHistory = messages
+  const rawHistory: MultimodalChatEntry[] = messages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
-    .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }));
+    .map((m) => ({
+      role: m.role as 'user' | 'assistant',
+      content: m.content,
+      imageAttachments: m.imageAttachments,
+    }));
+  const chatHistory = pruneConversationHistory(rawHistory);
 
   let lastError: Error | null = null;
   let refreshedLivePollinations = false;
@@ -1255,6 +1436,9 @@ async function executeWithAutoFailoverInternal(
         } else if (provider.id === 'pollinations' && primaryProviderId === 'pollinations' && modelId !== primaryModelId) {
           onModelAutoSwitched?.('pollinations', modelId);
         }
+
+        recordProviderQuotaUsage(provider.id, result.usage.totalTokens);
+        if (switchBadge) appendActivityLog('AI', 'warn', switchBadge);
 
         return {
           ...result,
@@ -1428,6 +1612,9 @@ async function executeWithAutoFailoverInternal(
           keys: applyKeySuccess(prev.keys, keyEntry.id),
         }));
 
+        recordProviderQuotaUsage(provider.id, result.usage.totalTokens);
+        if (switchBadge) appendActivityLog('AI', 'warn', switchBadge);
+
         return {
           ...result,
           providerId: provider.id,
@@ -1533,7 +1720,7 @@ async function streamSingleAttempt(params: {
   provider: CatalogProvider;
   config?: ProviderConfig;
   modelId: string;
-  chatHistory: Array<{ role: 'user' | 'assistant'; content: string }>;
+  chatHistory: MultimodalChatEntry[];
   systemPrompt: string;
   settings: AppSettings;
   authToken?: string;
