@@ -93,6 +93,7 @@ import {
   extractVideoKeyFrames,
   fileToImageAttachment,
   isHowToQuestion,
+  isImageEditRequest,
   looksLikeAppBuildRequest,
   mapAgentStepToFriendlyStage,
   parseGuideStepsFromReply,
@@ -248,6 +249,7 @@ export function App({ initialUiMode }: AppProps) {
   const [pendingDocs, setPendingDocs] = useState<DocumentAttachment[]>([]);
   const [annotatingImage, setAnnotatingImage] = useState<ImageAttachment | null>(null);
   const [imageStudioOpen, setImageStudioOpen] = useState(false);
+  const [imageStudioInitialPrompt, setImageStudioInitialPrompt] = useState('');
   const [easyGuideIntent, setEasyGuideIntent] = useState(false);
   const [streamingMsgId, setStreamingMsgId] = useState<string | null>(null);
   const [cooldownSeconds, setCooldownSeconds] = useState(0);
@@ -859,6 +861,21 @@ export function App({ initialUiMode }: AppProps) {
       return;
     }
 
+    const imageEditDetected = attachedImgs.length > 0 && isImageEditRequest(trimmedInput, true);
+    if (
+      attachedImgs.length > 0 &&
+      overrideMode !== 'clone-app' &&
+      composerMode !== 'clone-app' &&
+      (imageEditDetected || (modeToRun === 'agent-pipeline' && !looksLikeAppBuildRequest(trimmedInput)))
+    ) {
+      modeToRun = 'chat';
+      handleAppendLog(
+        'AI',
+        'info',
+        'Image edit prompt detected — routing to Vision Analysis / Image Studio instead of 11-Agent Builder.'
+      );
+    }
+
     if (
       overrideMode === undefined &&
       isEasyMode &&
@@ -869,6 +886,11 @@ export function App({ initialUiMode }: AppProps) {
     ) {
       modeToRun = 'agent-pipeline';
     }
+
+    const imageStudioHint =
+      attachedImgs.length > 0
+        ? trimmedInput || 'Enhanced artistic illustration'
+        : undefined;
 
     const isEasyBuildRun = isEasyMode && modeToRun === 'agent-pipeline';
     const expandedEasy = isEasyBuildRun
@@ -1023,6 +1045,7 @@ export function App({ initialUiMode }: AppProps) {
         providerName: activeProvider?.name || selection.providerId,
         modelId: selection.modelId,
         isFree: activeIsFree,
+        imageStudioPromptHint: imageStudioHint,
         easyProgress: expandedEasy
           ? mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
           : undefined,
@@ -1066,6 +1089,7 @@ export function App({ initialUiMode }: AppProps) {
         providerName: activeProvider?.name || selection.providerId,
         modelId: selection.modelId,
         isFree: activeIsFree,
+        imageStudioPromptHint: imageStudioHint,
         easyProgress: expandedEasy
           ? mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
           : undefined,
@@ -1801,6 +1825,10 @@ export function App({ initialUiMode }: AppProps) {
                 setVoiceToast(`Added ${file.path} to assets/`);
                 setTimeout(() => setVoiceToast(null), 2500);
               }}
+              onOpenImageStudioWithPrompt={(p) => {
+                setImageStudioInitialPrompt(p);
+                setImageStudioOpen(true);
+              }}
             />
           ))
         )}
@@ -2209,6 +2237,39 @@ export function App({ initialUiMode }: AppProps) {
               ))}
             </div>
           )}
+
+          {(pendingImages.length > 0 || Boolean(pendingScreenshot)) &&
+            isImageEditRequest(input, true) && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '6px 10px',
+                  borderRadius: 9,
+                  background: 'rgba(244, 114, 182, 0.1)',
+                  border: '1px solid rgba(244, 114, 182, 0.35)',
+                  fontSize: 11.5,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ color: '#fbcfe8' }}>
+                  Smart Mode: using <strong>Vision Analysis / Image Studio</strong> instead of App Builder.
+                </span>
+                <button
+                  type="button"
+                  className="cx-primary-btn"
+                  style={{ padding: '4px 9px', fontSize: 11 }}
+                  onClick={() => {
+                    setImageStudioInitialPrompt(input.trim() || 'Enhanced vibrant artwork');
+                    setImageStudioOpen(true);
+                  }}
+                >
+                  <Palette size={11} /> Regenerate with Image Studio
+                </button>
+              </div>
+            )}
 
           <AttachmentPreviewStrip
             images={pendingScreenshot ? [pendingScreenshot, ...pendingImages] : pendingImages}
@@ -2642,6 +2703,7 @@ export function App({ initialUiMode }: AppProps) {
 
       <ImageStudioModal
         open={imageStudioOpen}
+        initialPrompt={imageStudioInitialPrompt}
         providersById={providersById}
         configs={configs}
         onClose={() => setImageStudioOpen(false)}

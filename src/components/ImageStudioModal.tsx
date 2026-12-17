@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Check, Download, FolderPlus, Loader2, Palette, Sparkles, X } from 'lucide-react';
 import { IMAGE_STUDIO_PRESETS, generateAiImageAsset } from '../lib/imageStudio';
 import type {
@@ -11,6 +11,7 @@ import type {
 
 interface ImageStudioModalProps {
   open: boolean;
+  initialPrompt?: string;
   providersById: Record<string, CatalogProvider>;
   configs: Record<string, ProviderConfig>;
   onClose: () => void;
@@ -20,17 +21,26 @@ interface ImageStudioModalProps {
 
 export function ImageStudioModal({
   open,
+  initialPrompt,
   providersById,
   configs,
   onClose,
   onInjectToAssets,
   onShareToChat,
 }: ImageStudioModalProps) {
-  const [prompt, setPrompt] = useState('Futuristic neon racing car game sprite top-down view');
+  const [prompt, setPrompt] = useState(
+    initialPrompt?.trim() || 'Futuristic neon racing car game sprite top-down view'
+  );
   const [preset, setPreset] = useState<ImagePresetKind>('sprite');
   const [generating, setGenerating] = useState(false);
   const [asset, setAsset] = useState<GeneratedImageAsset | null>(null);
   const [injected, setInjected] = useState(false);
+
+  useEffect(() => {
+    if (open && initialPrompt?.trim()) {
+      setPrompt(initialPrompt.trim());
+    }
+  }, [open, initialPrompt]);
 
   if (!open) return null;
 

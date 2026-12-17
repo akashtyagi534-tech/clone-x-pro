@@ -14,6 +14,7 @@ import {
   Film,
   FolderPlus,
   GitCommit,
+  Palette,
   RefreshCw,
   Square,
   Terminal,
@@ -40,6 +41,7 @@ interface ChatMessageViewProps {
   onOpenPreviewApp?: () => void;
   onPushApk?: () => void;
   onInjectGeneratedImage?: (file: GeneratedFile) => void;
+  onOpenImageStudioWithPrompt?: (prompt: string) => void;
 }
 
 function StepStatusPill({ step }: { step: AgentStepRecord }) {
@@ -72,6 +74,7 @@ export function ChatMessageView({
   onOpenPreviewApp,
   onPushApk,
   onInjectGeneratedImage,
+  onOpenImageStudioWithPrompt,
 }: ChatMessageViewProps) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
@@ -497,16 +500,33 @@ export function ChatMessageView({
               <span>Notice</span>
             </div>
             <div>{message.error}</div>
-            {onRetry && (
-              <button
-                type="button"
-                className="cx-secondary-btn"
-                onClick={onRetry}
-                style={{ width: 'fit-content' }}
-              >
-                <RefreshCw size={13} /> Retry
-              </button>
-            )}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {onRetry && (
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  onClick={onRetry}
+                  style={{ width: 'fit-content' }}
+                >
+                  <RefreshCw size={13} /> Retry
+                </button>
+              )}
+              {onOpenImageStudioWithPrompt &&
+                (message.imageStudioPromptHint || /vision|image|generate image/i.test(message.error)) && (
+                  <button
+                    type="button"
+                    className="cx-primary-btn"
+                    onClick={() =>
+                      onOpenImageStudioWithPrompt(
+                        message.imageStudioPromptHint || 'Enhanced artwork illustration'
+                      )
+                    }
+                    style={{ width: 'fit-content' }}
+                  >
+                    <Palette size={13} /> Regenerate with Image Studio
+                  </button>
+                )}
+            </div>
           </div>
         ) : (
           <>
@@ -626,6 +646,16 @@ export function ChatMessageView({
                 <button type="button" className="cx-action-pill" onClick={onRetry}>
                   <RefreshCw size={12} />
                   <span>Regenerate</span>
+                </button>
+              )}
+              {onOpenImageStudioWithPrompt && message.imageStudioPromptHint && (
+                <button
+                  type="button"
+                  className="cx-action-pill active"
+                  onClick={() => onOpenImageStudioWithPrompt(message.imageStudioPromptHint!)}
+                >
+                  <Palette size={12} />
+                  <span>Regenerate with Image Studio</span>
                 </button>
               )}
             </div>

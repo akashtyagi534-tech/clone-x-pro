@@ -272,6 +272,7 @@ export interface ChatMessage {
   easyProgress?: EasyStageStatus;
   guideSteps?: GuideStep[];
   generatedImages?: GeneratedImageAsset[];
+  imageStudioPromptHint?: string;
   createdAt: number;
   mode?: ComposerMode;
   providerId?: string;

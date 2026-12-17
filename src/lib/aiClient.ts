@@ -308,6 +308,94 @@ export async function lookupWebDocsSnippet(query: string): Promise<string> {
   return '';
 }
 
+export function isPollinationsClassicEndpoint(
+  provider: CatalogProvider,
+  config?: ProviderConfig
+): boolean {
+  const baseUrl = (config?.customBaseUrl || provider.api || '').toLowerCase();
+  return (
+    provider.id === 'pollinations' ||
+    provider.id === 'free-preset:pollinations-free' ||
+    baseUrl.includes('text.pollinations.ai')
+  );
+}
+
+export function isVisionCapableProviderModel(
+  provider: CatalogProvider,
+  modelId: string,
+  config?: ProviderConfig
+): boolean {
+  // Never route image/video vision prompts through Pollinations Classic 16k text endpoints
+  if (isPollinationsClassicEndpoint(provider, config)) return false;
+
+  const modelMeta = provider.models.find((m) => m.id === modelId);
+  if (modelMeta?.vision) return true;
+  if (provider.id === 'google' || provider.id === 'anthropic' || provider.id === 'openai') {
+    return true;
+  }
+  if (
+    provider.id === 'openrouter' &&
+    (/gemini|vl|vision|gpt-4o|claude|llama-4|pixtral/i.test(modelId) ||
+      Boolean(modelMeta?.vision))
+  ) {
+    return true;
+  }
+  if (
+    provider.id === 'huggingface' &&
+    (/vl|vision/i.test(modelId) || Boolean(modelMeta?.vision))
+  ) {
+    return true;
+  }
+  return /gemini|vl|vision|gpt-4o|claude-3|claude-4|llama-4/i.test(modelId);
+}
+
+export function trimMessagesForPollinationsClassic(params: {
+  messages: MultimodalChatEntry[];
+  systemPrompt: string;
+  maxPayloadChars?: number;
+}): {
+  systemPrompt: string;
+  messages: Array<{ role: string; content: string }>;
+} {
+  const maxBudget = Math.min(13_800, params.maxPayloadChars ?? 13_200);
+  const sysTrimmed = params.systemPrompt.trim().slice(0, 750);
+  let remaining = Math.max(1_000, maxBudget - sysTrimmed.length - 400);
+
+  // Keep only non-system turns with text content only (strip inline image base64 completely)
+  const textTurns = params.messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({
+      role: m.role,
+      content: m.content.trim() || (m.imageAttachments?.length ? '[Image attached]' : ''),
+    }))
+    .filter((m) => m.content.length > 0);
+
+  const keptReverse: Array<{ role: string; content: string }> = [];
+  for (let i = textTurns.length - 1; i >= 0; i--) {
+    const turn = textTurns[i];
+    const isLatest = i === textTurns.length - 1;
+    if (isLatest) {
+      const cap = Math.max(400, remaining);
+      const sliced =
+        turn.content.length > cap
+          ? `${turn.content.slice(0, Math.floor(cap * 0.6))}\n...\n${turn.content.slice(-Math.floor(cap * 0.35))}`
+          : turn.content;
+      keptReverse.push({ role: turn.role, content: sliced });
+      remaining = Math.max(0, remaining - sliced.length - 40);
+    } else if (turn.content.length + 40 <= remaining && keptReverse.length < 4) {
+      keptReverse.push(turn);
+      remaining -= turn.content.length + 40;
+    } else {
+      break;
+    }
+  }
+
+  return {
+    systemPrompt: sysTrimmed,
+    messages: keptReverse.reverse(),
+  };
+}
+
 export function buildRequestSpec(params: {
   provider: CatalogProvider;
   config?: ProviderConfig;
@@ -486,34 +574,53 @@ export function buildRequestSpec(params: {
     headers['X-HF-Session-Id'] = HF_SESSION_ID;
   }
 
+  const isPollinations =
+    provider.id === 'pollinations' ||
+    url.includes('text.pollinations.ai') ||
+    baseUrl.includes('text.pollinations.ai');
+
   const chatMessages: Array<{
     role: string;
     content: string | Array<Record<string, unknown>>;
   }> = [];
-  if (systemPrompt.trim()) {
-    chatMessages.push({ role: 'system', content: systemPrompt.trim() });
-  }
-  for (const m of messages) {
-    if (m.role !== 'system') {
-      if (m.imageAttachments?.length) {
-        chatMessages.push({
-          role: m.role,
-          content: [
-            { type: 'text', text: m.content },
-            ...m.imageAttachments.map((img) => ({
-              type: 'image_url',
-              image_url: { url: img.dataUrl },
-            })),
-          ],
-        });
-      } else {
-        chatMessages.push({ role: m.role, content: m.content });
+
+  if (isPollinations) {
+    // Pollinations Classic API enforces ~16,000 chars total: strip images & old turns, keep < 14,000 chars
+    const safePol = trimMessagesForPollinationsClassic({
+      messages,
+      systemPrompt,
+      maxPayloadChars: 13_000,
+    });
+    if (safePol.systemPrompt) {
+      chatMessages.push({ role: 'system', content: safePol.systemPrompt });
+    }
+    for (const m of safePol.messages) {
+      chatMessages.push({ role: m.role, content: m.content });
+    }
+  } else {
+    if (systemPrompt.trim()) {
+      chatMessages.push({ role: 'system', content: systemPrompt.trim() });
+    }
+    for (const m of messages) {
+      if (m.role !== 'system') {
+        if (m.imageAttachments?.length) {
+          chatMessages.push({
+            role: m.role,
+            content: [
+              { type: 'text', text: m.content },
+              ...m.imageAttachments.map((img) => ({
+                type: 'image_url',
+                image_url: { url: img.dataUrl },
+              })),
+            ],
+          });
+        } else {
+          chatMessages.push({ role: m.role, content: m.content });
+        }
       }
     }
   }
 
-  const isPollinations =
-    provider.id === 'pollinations' || url.includes('text.pollinations.ai');
   const payload: Record<string, unknown> = {
     model: modelId,
     messages: chatMessages,
@@ -1141,7 +1248,7 @@ export function buildAutoFailoverCandidates(params: {
     candidates.push(cand);
   };
 
-  // 1. Primary active user-selected provider
+  // 1. Primary active user-selected provider (skip non-vision / Pollinations Classic when prompt carries images)
   const primaryProvider = providersById[primaryProviderId];
   if (primaryProvider) {
     const primaryCfg = configs[primaryProvider.id];
@@ -1149,14 +1256,16 @@ export function buildAutoFailoverCandidates(params: {
       primaryProvider.id === 'pollinations'
         ? pickHealthyPollinationsModel(primaryModelId, rankedPollinations)
         : primaryModelId;
-    pushUnique(
-      createFailoverCandidate({
-        provider: primaryProvider,
-        config: primaryCfg,
-        modelId: resolvedPrimaryModel,
-        tier: 'primary',
-      })
-    );
+    if (!preferVision || isVisionCapableProviderModel(primaryProvider, resolvedPrimaryModel, primaryCfg)) {
+      pushUnique(
+        createFailoverCandidate({
+          provider: primaryProvider,
+          config: primaryCfg,
+          modelId: resolvedPrimaryModel,
+          tier: 'primary',
+        })
+      );
+    }
   }
 
   // 2. All other configured & Ready API-key / OAuth / custom providers
@@ -1166,10 +1275,8 @@ export function buildAutoFailoverCandidates(params: {
           google: 10,
           openrouter: 9,
           huggingface: 8,
-          mistral: 4,
-          groq: 3,
-          nvidia: 2,
-          cerebras: 1,
+          openai: 6,
+          anthropic: 5,
         }
       : {
           huggingface: 7,
@@ -1182,7 +1289,7 @@ export function buildAutoFailoverCandidates(params: {
         };
 
     const configuredEntries = Object.values(configs)
-      .filter((cfg) => cfg.providerId !== primaryProviderId)
+      .filter((cfg) => preferVision || cfg.providerId !== primaryProviderId)
       .map((cfg) => ({ cfg, provider: providersById[cfg.providerId] }))
       .filter((item): item is { cfg: ProviderConfig; provider: CatalogProvider } =>
         Boolean(item.provider)
@@ -1205,10 +1312,11 @@ export function buildAutoFailoverCandidates(params: {
 
     for (const { cfg, provider } of configuredEntries) {
       const visionFallback = preferVision
-        ? provider.models.find((m) => m.vision && m.free)?.id ||
-          provider.models.find((m) => m.vision)?.id ||
-          (provider.id === 'huggingface' ? 'Qwen/Qwen2.5-VL-7B-Instruct:fastest' : undefined) ||
-          (provider.id === 'openrouter' ? 'google/gemini-2.0-flash-exp:free' : undefined)
+        ? (provider.id === 'huggingface' ? 'Qwen/Qwen2.5-VL-7B-Instruct:fastest' : undefined) ||
+          (provider.id === 'openrouter' ? 'google/gemini-2.0-flash-exp:free' : undefined) ||
+          (provider.id === 'google' ? 'gemini-2.5-flash' : undefined) ||
+          provider.models.find((m) => m.vision && m.free)?.id ||
+          provider.models.find((m) => m.vision)?.id
         : undefined;
       const rawFallbackModel =
         visionFallback ||
@@ -1216,6 +1324,9 @@ export function buildAutoFailoverCandidates(params: {
         provider.models.find((m) => m.free)?.id ||
         provider.models[0]?.id;
       if (!rawFallbackModel) continue;
+      if (preferVision && !isVisionCapableProviderModel(provider, rawFallbackModel, cfg)) {
+        continue;
+      }
       const fallbackModel =
         provider.id === 'pollinations'
           ? pickHealthyPollinationsModel(rawFallbackModel, rankedPollinations)
@@ -1231,8 +1342,8 @@ export function buildAutoFailoverCandidates(params: {
     }
   }
 
-  // 3. Other live keyless / free presets & discovered /models candidates
-  if (settings.useFreeBuiltInMode || primaryProviderId === 'pollinations') {
+  // 3. Other live keyless / free presets & discovered /models candidates (never route images to Pollinations Classic)
+  if (!preferVision && (settings.useFreeBuiltInMode || primaryProviderId === 'pollinations')) {
     if (settings.useFreeBuiltInMode) {
       for (const preset of settings.freeEndpointPresets) {
         if (!preset.enabled || !preset.baseUrl.trim()) continue;
@@ -1304,6 +1415,41 @@ export function buildAutoFailoverCandidates(params: {
         );
       }
     }
+  } else if (preferVision && settings.autoFallbackProviders !== false && settings.useFreeBuiltInMode) {
+    // Only allow non-Pollinations presets that explicitly run vision models
+    for (const preset of settings.freeEndpointPresets) {
+      if (!preset.enabled || !preset.baseUrl.trim()) continue;
+      if (preset.baseUrl.includes('text.pollinations.ai') || preset.id === 'pollinations-free') continue;
+      if (!/gemini|vl|vision|gpt-4o|claude|llama-4/i.test(preset.modelId)) continue;
+      pushUnique(
+        createFailoverCandidate({
+          provider: {
+            id: `free-preset:${preset.id}`,
+            name: preset.name,
+            api: preset.baseUrl.trim(),
+            protocol: 'openai',
+            authBadges: ['server login'],
+            authModes: ['keyless', 'server_login'],
+            env: [],
+            doc: '',
+            freeTier: true,
+            models: [{ id: preset.modelId, name: preset.modelId, free: true, vision: true }],
+          },
+          config: {
+            providerId: `free-preset:${preset.id}`,
+            customBaseUrl: preset.baseUrl.trim(),
+            authMode: preset.apiKey ? 'key' : 'keyless',
+            keys: [],
+            rotationMode: 'failover',
+            roundRobinIndex: 0,
+            allowKeyless: !preset.apiKey,
+          },
+          modelId: preset.modelId,
+          directKey: preset.apiKey?.trim(),
+          tier: 'keyless_preset',
+        })
+      );
+    }
   }
 
   return candidates;
@@ -1341,18 +1487,6 @@ async function executeWithAutoFailoverInternal(
   const primaryProvider = providersById[primaryProviderId];
   const primaryDisplayName = primaryProvider?.name || primaryProviderId;
 
-  const needsDiscovery =
-    primaryProviderId === 'pollinations' ||
-    settings.useFreeBuiltInMode ||
-    Boolean(configs.pollinations);
-  const discovery = needsDiscovery
-    ? await discoverLivePollinationsModels(false).catch(() => ({
-        fetchedAt: Date.now(),
-        models: [],
-        rankedCandidates: [DEFAULT_POLLINATIONS_MODEL],
-      }))
-    : { fetchedAt: Date.now(), models: [], rankedCandidates: [DEFAULT_POLLINATIONS_MODEL] };
-
   const rawHistory: MultimodalChatEntry[] = messages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({
@@ -1363,6 +1497,19 @@ async function executeWithAutoFailoverInternal(
   const chatHistory = pruneConversationHistory(rawHistory);
   const preferVision = rawHistory.some((m) => (m.imageAttachments?.length || 0) > 0);
 
+  const needsDiscovery =
+    !preferVision &&
+    (primaryProviderId === 'pollinations' ||
+      settings.useFreeBuiltInMode ||
+      Boolean(configs.pollinations));
+  const discovery = needsDiscovery
+    ? await discoverLivePollinationsModels(false).catch(() => ({
+        fetchedAt: Date.now(),
+        models: [],
+        rankedCandidates: [DEFAULT_POLLINATIONS_MODEL],
+      }))
+    : { fetchedAt: Date.now(), models: [], rankedCandidates: [DEFAULT_POLLINATIONS_MODEL] };
+
   const candidates = buildAutoFailoverCandidates({
     providersById,
     configs,
@@ -1372,6 +1519,12 @@ async function executeWithAutoFailoverInternal(
     rankedPollinations: discovery.rankedCandidates,
     preferVision,
   });
+
+  if (preferVision && candidates.length === 0) {
+    throw new Error(
+      'No Vision API key connected for photo/video analysis. Connect a free Gemini AI Studio, OpenRouter (:free), or Hugging Face token in Accounts — or tap "Generate Image" to recreate or enhance artwork.'
+    );
+  }
 
   let lastError: Error | null = null;
   let refreshedLivePollinations = false;

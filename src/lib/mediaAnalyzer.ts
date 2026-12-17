@@ -53,23 +53,85 @@ export function computeFrameTimestamps(
   return out;
 }
 
+export function compressDataUrlWithCanvas(
+  rawDataUrl: string,
+  maxEdge = 768,
+  quality = 0.7
+): Promise<{ dataUrl: string; base64: string; mimeType: string }> {
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    const base64 = rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : '';
+    const mimeMatch = rawDataUrl.match(/^data:([^;]+);/);
+    return Promise.resolve({
+      dataUrl: rawDataUrl,
+      base64,
+      mimeType: mimeMatch?.[1] || 'image/jpeg',
+    });
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || maxEdge;
+        const h = img.naturalHeight || img.height || maxEdge;
+        const scale = Math.min(1, maxEdge / Math.max(w, h));
+        const targetW = Math.max(32, Math.round(w * scale));
+        const targetH = Math.max(32, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('Canvas unavailable');
+        ctx.fillStyle = '#0b0d12';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressedUrl = canvas.toDataURL('image/jpeg', quality);
+        const base64 = compressedUrl.includes(',') ? compressedUrl.split(',')[1] : '';
+        resolve({
+          dataUrl: compressedUrl,
+          base64,
+          mimeType: 'image/jpeg',
+        });
+      } catch {
+        const base64 = rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : '';
+        const mimeMatch = rawDataUrl.match(/^data:([^;]+);/);
+        resolve({
+          dataUrl: rawDataUrl,
+          base64,
+          mimeType: mimeMatch?.[1] || 'image/jpeg',
+        });
+      }
+    };
+    img.onerror = () => {
+      const base64 = rawDataUrl.includes(',') ? rawDataUrl.split(',')[1] : '';
+      const mimeMatch = rawDataUrl.match(/^data:([^;]+);/);
+      resolve({
+        dataUrl: rawDataUrl,
+        base64,
+        mimeType: mimeMatch?.[1] || 'image/jpeg',
+      });
+    };
+    img.src = rawDataUrl;
+  });
+}
+
 export function fileToImageAttachment(file: File, annotated = false): Promise<ImageAttachment> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      if (!dataUrl) {
+    reader.onload = async () => {
+      const rawDataUrl = String(reader.result || '');
+      if (!rawDataUrl) {
         reject(new Error(`Unable to read ${file.name}`));
         return;
       }
-      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      const compressed = await compressDataUrlWithCanvas(rawDataUrl, 768, 0.7);
       resolve({
         id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name: file.name || 'image.png',
-        mimeType: file.type || 'image/png',
-        base64,
-        dataUrl,
-        sizeBytes: file.size,
+        name: file.name || 'image.jpg',
+        mimeType: compressed.mimeType,
+        base64: compressed.base64,
+        dataUrl: compressed.dataUrl,
+        sizeBytes: Math.round(compressed.base64.length * 0.75) || file.size,
         annotated,
       });
     };
@@ -98,7 +160,7 @@ function captureCanvasFrameFromVideo(
   if (ctx) {
     ctx.drawImage(video, 0, 0, width, height);
   }
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+  const dataUrl = canvas.toDataURL('image/jpeg', 0.7);
   const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
   const timestampLabel = formatTimestampLabel(second);
 
@@ -379,13 +441,28 @@ export function isHowToQuestion(text: string): boolean {
   );
 }
 
+export function isImageEditRequest(promptText: string, hasAttachedImages: boolean): boolean {
+  if (!hasAttachedImages) return false;
+  const clean = promptText.trim().toLowerCase();
+  if (!clean) return false;
+  if (/\b(apk|flutter|capacitor|html5|react app|build an app|create an app|app bana[oo]?|code)\b/.test(clean)) {
+    return false;
+  }
+  return /(isko|ise|is photo|is image|this image|this photo|pic|picture).*(ach|achh|ache|better|sundar|fix|edit|clean|clear|bnao|banao|improve|enhance|polish|restyle)|(\b(fix this image|edit this image|enhance image|upscale|restyle|remove background|make it better|colorize)\b)/i.test(
+    clean
+  );
+}
+
 export function looksLikeAppBuildRequest(text: string): boolean {
   const clean = text.trim().toLowerCase();
   if (!clean) return false;
   if (isHowToQuestion(clean) && !/\b(app|game|website|apk|tool)\s+(banao|build|create|make)\b/.test(clean)) {
     return false;
   }
-  return /\b(app|game|apk|tracker|calculator|dukan|bill|store|quiz|dashboard|chat app|banao|bana do|create an app|build an app|make a game|chahiye)\b/.test(
+  if (/\b(photo|image|pic|picture|tasveer|selfie)\b/.test(clean) && !/\b(app|game|apk)\b/.test(clean)) {
+    return false;
+  }
+  return /\b(app|game|apk|tracker|calculator|dukan|bill|store|quiz|dashboard|chat app|create an app|build an app|make a game|app chahiye|game chahiye)\b/.test(
     clean
   );
 }

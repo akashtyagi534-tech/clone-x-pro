@@ -25,6 +25,7 @@ import {
   executeWithAutoFailover,
   parseSsePayloadLine,
   pruneConversationHistory,
+  trimMessagesForPollinationsClassic,
 } from '../src/lib/aiClient';
 import { ChatMessageView } from '../src/components/ChatMessageView';
 import { EasyProgressCard } from '../src/components/EasyModeToggle';
@@ -46,6 +47,8 @@ import {
   computeFrameTimestamps,
   expandBeginnerIdeaToBuildPrompt,
   isHowToQuestion,
+  isImageEditRequest,
+  looksLikeAppBuildRequest,
   mapAgentStepToFriendlyStage,
   parseGuideStepsFromReply,
   pickBestVisionProvider,
@@ -1229,18 +1232,110 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
     });
     expect(best.providerId).toBe('google');
 
+    const textOnlyProvider: CatalogProvider = {
+      id: 'text-only-api',
+      name: 'Text Only API',
+      api: 'https://text-only.example.com/v1',
+      protocol: 'openai',
+      authBadges: ['key'],
+      authModes: ['key'],
+      env: [],
+      doc: '',
+      freeTier: true,
+      models: [{ id: 'classic-text-8b', name: 'Classic Text 8B', free: true, vision: false }],
+    };
+
+    const providersByIdWithVision: Record<string, CatalogProvider> = {
+      ...providersById,
+      openrouter: catalogData.providers.find((p) => p.id === 'openrouter')!,
+      huggingface: catalogData.providers.find((p) => p.id === 'huggingface')!,
+      'text-only-api': textOnlyProvider,
+    };
+    const configsWithVision: Record<string, ProviderConfig> = {
+      ...configs,
+      openrouter: {
+        providerId: 'openrouter',
+        authMode: 'key',
+        keys: [{ id: 'or1', label: 'OR', key: 'sk-or-mock', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'qwen/qwen3-coder:free',
+      },
+      huggingface: {
+        providerId: 'huggingface',
+        authMode: 'key',
+        keys: [{ id: 'hf1', label: 'HF', key: 'hf_mock', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'Qwen/Qwen2.5-Coder-32B-Instruct:fastest',
+      },
+      'text-only-api': {
+        providerId: 'text-only-api',
+        authMode: 'key',
+        keys: [{ id: 't1', label: 'T1', key: 'sk-text-mock', enabled: true, requestsCount: 0 }],
+        rotationMode: 'failover',
+        roundRobinIndex: 0,
+        selectedModelId: 'classic-text-8b',
+      },
+    };
+
     const visionCands = buildAutoFailoverCandidates({
-      providersById,
-      configs,
+      providersById: providersByIdWithVision,
+      configs: configsWithVision,
       settings: DEFAULT_SETTINGS,
       primaryProviderId: 'pollinations',
-      primaryModelId: 'openai',
+      primaryModelId: 'ovh-reasoning',
       preferVision: true,
     });
     const gemIdx = visionCands.findIndex((c) => c.provider.id === 'google');
-    const groqIdx = visionCands.findIndex((c) => c.provider.id === 'groq');
-    expect(gemIdx).toBeGreaterThan(-1);
-    expect(gemIdx).toBeLessThan(groqIdx);
+    const orIdx = visionCands.findIndex((c) => c.provider.id === 'openrouter');
+    const hfIdx = visionCands.findIndex((c) => c.provider.id === 'huggingface');
+    const textOnlyIdx = visionCands.findIndex((c) => c.provider.id === 'text-only-api');
+    const polIdx = visionCands.findIndex(
+      (c) => c.provider.id === 'pollinations' || c.provider.api.includes('text.pollinations.ai')
+    );
+
+    expect(gemIdx).toBe(0);
+    expect(orIdx).toBe(1);
+    expect(hfIdx).toBe(2);
+    expect(textOnlyIdx).toBe(-1); // non-vision text-only provider excluded on image prompts
+    expect(polIdx).toBe(-1); // Pollinations Classic excluded on image prompts
+    expect(visionCands[hfIdx].modelId).toContain('VL');
+    const groqCand = visionCands.find((c) => c.provider.id === 'groq');
+    if (groqCand) {
+      expect(groqCand.modelId).not.toBe('llama-3.3-70b-versatile');
+    }
+
+    // When zero vision keys are connected, image prompts give an actionable guide instead of 16k error
+    await expect(
+      executeWithAutoFailover({
+        providersById,
+        configs: DEFAULT_PROVIDER_CONFIGS,
+        settings: DEFAULT_SETTINGS,
+        primaryProviderId: 'pollinations',
+        primaryModelId: 'ovh-reasoning',
+        messages: [
+          {
+            id: 'u_img',
+            role: 'user',
+            content: 'isko ache se bano',
+            imageAttachments: [
+              {
+                id: 'img1',
+                name: 'photo.jpg',
+                mimeType: 'image/jpeg',
+                base64: 'A'.repeat(25_000),
+                dataUrl: `data:image/jpeg;base64,${'A'.repeat(25_000)}`,
+              },
+            ],
+            createdAt: 1,
+          },
+        ],
+        signal: new AbortController().signal,
+        onUpdateConfig: () => {},
+        onProgress: () => {},
+      })
+    ).rejects.toThrow(/No Vision API key connected/i);
 
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async () =>
@@ -1282,5 +1377,63 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
     } finally {
       globalThis.fetch = offlineFetch;
     }
+  });
+
+  it('auto-trims Pollinations Classic payloads under 14k chars & detects image-edit intent safely', () => {
+    const hugeMessages = Array.from({ length: 12 }, (_, idx) => ({
+      role: (idx % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: `${idx}:${'M'.repeat(4000)}`,
+      imageAttachments: [
+        {
+          id: `i_${idx}`,
+          name: 'big.jpg',
+          mimeType: 'image/jpeg',
+          base64: 'B'.repeat(40_000),
+          dataUrl: `data:image/jpeg;base64,${'B'.repeat(40_000)}`,
+        },
+      ],
+    }));
+
+    const trimmed = trimMessagesForPollinationsClassic({
+      messages: hugeMessages,
+      systemPrompt: 'S'.repeat(5000),
+    });
+    expect(trimmed.systemPrompt.length).toBeLessThanOrEqual(750);
+    expect(trimmed.messages.length).toBeLessThanOrEqual(4);
+
+    const polProvider = catalogData.providers.find((p) => p.id === 'pollinations')!;
+    const spec = buildRequestSpec({
+      provider: polProvider,
+      modelId: 'ovh-reasoning',
+      messages: hugeMessages,
+      systemPrompt: 'S'.repeat(5000),
+      temperature: 0.4,
+      maxTokens: 4096,
+      stream: false,
+    });
+    expect(spec.body.length).toBeLessThan(14_000);
+    expect(spec.body).not.toContain('data:image/jpeg;base64');
+
+    // "isko ache se bano" on an attached photo must NOT trigger 11-agent App Builder
+    expect(isImageEditRequest('isko ache se bano', true)).toBe(true);
+    expect(isImageEditRequest('fix this image', true)).toBe(true);
+    expect(isImageEditRequest('isko ache se bano', false)).toBe(false);
+    expect(looksLikeAppBuildRequest('isko ache se bano')).toBe(false);
+
+    const msgHtml = renderToString(
+      createElement(ChatMessageView, {
+        message: {
+          id: 'err_vis',
+          role: 'assistant',
+          content: '',
+          error:
+            'No Vision API key connected for photo/video analysis. Tap Generate Image to enhance artwork.',
+          imageStudioPromptHint: 'isko ache se bano',
+          createdAt: 1,
+        },
+        onOpenImageStudioWithPrompt: () => {},
+      })
+    );
+    expect(msgHtml).toContain('Regenerate with Image Studio');
   });
 });
