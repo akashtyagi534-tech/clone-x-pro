@@ -9,7 +9,14 @@ import { IdeToolsModal } from '../src/components/IdeToolsModal';
 import { ModelPickerModal } from '../src/components/ModelPickerModal';
 import { SettingsModal } from '../src/components/SettingsModal';
 import { ThemeModal } from '../src/components/ThemeModal';
-import { buildAutoFailoverCandidates, executeWithAutoFailover } from '../src/lib/aiClient';
+import {
+  buildAutoFailoverCandidates,
+  buildDirectChatQaSystemPrompt,
+  buildRequestSpec,
+  clearAllRouteCooldowns,
+  executeWithAutoFailover,
+  isDirectChatQaPrompt,
+} from '../src/lib/aiClient';
 import {
   runElevenAgentPipeline,
   validateGeneratedProjectSyntax,
@@ -56,9 +63,12 @@ import {
   createNewWorkspace,
   formatProviderQuotaBadge,
   loadAllProviderUsage,
+  loadSettings,
   parseWorkspaceBackupPayload,
   recordProviderQuotaUsage,
+  saveSettings,
 } from '../src/lib/storage';
+import { deployToActiveTarget } from '../src/lib/railwayClient';
 import type { CatalogProvider, PrivateSpaceEntry } from '../src/types/ai';
 
 const catalogPath = path.resolve(process.cwd(), 'public/catalog.json');
@@ -764,5 +774,269 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
     expect(msgSubmittedHtml).toContain('Play / Preview App');
     expect(msgSubmittedHtml).toContain('Download / Export');
     expect(msgSubmittedHtml).toContain('Checkpoint Undo');
+  });
+
+  it('handles normal Chat Q&A directly, follows strict cloud failover order (Gemini -> DeepSeek -> OpenRouter -> Groq -> HF -> Pollinations), avoids Gemma 400 systemInstruction, and surfaces Open API Keys on total failure', async () => {
+    expect(isDirectChatQaPrompt('kal mausam kaisa rahega?', 'chat', false)).toBe(true);
+    expect(isDirectChatQaPrompt('Explain closures in Hinglish', 'chat', false)).toBe(true);
+    expect(isDirectChatQaPrompt('ek calculator app banao', 'agent-pipeline', false)).toBe(false);
+
+    const qaPrompt = buildDirectChatQaSystemPrompt('hinglish', true);
+    expect(qaPrompt).toContain('Hinglish');
+    expect(qaPrompt).not.toContain('<<<FILE');
+
+    const providersById = Object.fromEntries(catalogData.providers.map((p) => [p.id, p]));
+    const googleProvider = providersById.google;
+    const gemmaSpec = buildRequestSpec({
+      provider: googleProvider,
+      modelId: 'gemma-4-26b-a4b-it',
+      messages: [{ role: 'user', content: 'Namaste' }],
+      systemPrompt: 'Answer politely.',
+      temperature: 0.4,
+      maxTokens: 1024,
+      authToken: 'AIzaTestKey',
+      stream: true,
+    });
+    expect(JSON.parse(gemmaSpec.body).systemInstruction).toBeUndefined();
+    expect(JSON.stringify(JSON.parse(gemmaSpec.body).contents)).toContain('Answer politely.');
+
+    const geminiSpec = buildRequestSpec({
+      provider: googleProvider,
+      modelId: 'gemini-2.5-flash',
+      messages: [{ role: 'user', content: 'Namaste' }],
+      systemPrompt: 'Answer politely.',
+      temperature: 0.4,
+      maxTokens: 1024,
+      authToken: 'AIzaTestKey',
+      stream: true,
+    });
+    expect(JSON.parse(geminiSpec.body).systemInstruction).toBeDefined();
+
+    const makeCfg = (providerId: string, key: string) => ({
+      providerId,
+      authMode: 'key' as const,
+      keys: [{ id: `k_${providerId}`, label: 'Primary', key, enabled: true, requestsCount: 0 }],
+      rotationMode: 'failover' as const,
+      roundRobinIndex: 0,
+    });
+
+    const configsAll = {
+      google: makeCfg('google', 'AIzaTest'),
+      deepseek: makeCfg('deepseek', 'sk-deepseek-test'),
+      openrouter: makeCfg('openrouter', 'sk-or-test'),
+      groq: makeCfg('groq', 'gsk_test'),
+      huggingface: makeCfg('huggingface', 'hf_test'),
+      'ollama-local': {
+        providerId: 'ollama-local',
+        customBaseUrl: 'http://127.0.0.1:11434/v1',
+        authMode: 'keyless' as const,
+        allowKeyless: true,
+        keys: [],
+        rotationMode: 'failover' as const,
+        roundRobinIndex: 0,
+      },
+    };
+
+    const strictOrder = buildAutoFailoverCandidates({
+      providersById: {
+        ...providersById,
+        'ollama-local': {
+          id: 'ollama-local',
+          name: 'Local Ollama',
+          api: 'http://127.0.0.1:11434/v1',
+          protocol: 'openai',
+          authBadges: ['keyless'],
+          authModes: ['keyless'],
+          env: [],
+          doc: '',
+          freeTier: true,
+          models: [{ id: 'deepseek-r1:8b', name: 'DeepSeek Local', free: true }],
+        },
+      },
+      configs: configsAll,
+      settings: { ...DEFAULT_SETTINGS, allowLocalhostFailover: false },
+      primaryProviderId: 'google',
+      primaryModelId: 'gemini-2.5-flash',
+      isMobileBuild: true,
+    });
+    expect(strictOrder.map((c) => c.provider.id).slice(0, 5)).toEqual([
+      'google',
+      'deepseek',
+      'openrouter',
+      'groq',
+      'huggingface',
+    ]);
+    expect(strictOrder.some((c) => c.provider.api.includes('127.0.0.1'))).toBe(false);
+
+    clearAllRouteCooldowns();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response(JSON.stringify({ error: { message: 'Permission denied on the service' } }), {
+          status: 403,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('api.deepseek.com')) {
+        return new Response(JSON.stringify({ error: { message: 'Unauthorized key' } }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('openrouter.ai') || url.includes('groq.com') || url.includes('router.huggingface.co')) {
+        return new Response(JSON.stringify({ error: { message: 'Server overloaded' } }), {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: { message: 'Too many requests' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json', 'Retry-After': '15' },
+      });
+    }) as typeof fetch;
+
+    try {
+      await expect(
+        executeWithAutoFailover({
+          providersById,
+          configs: configsAll,
+          settings: DEFAULT_SETTINGS,
+          primaryProviderId: 'google',
+          primaryModelId: 'gemini-2.5-flash',
+          messages: [{ id: 'q1', role: 'user', content: 'Hi', createdAt: 1 }],
+          directChatQa: true,
+          signal: new AbortController().signal,
+          onUpdateConfig: () => {},
+          onProgress: () => {},
+        })
+      ).rejects.toThrow(/Invalid\/Restricted Key \(403\)/);
+    } finally {
+      globalThis.fetch = origFetch;
+      clearAllRouteCooldowns();
+    }
+
+    const errCardHtml = renderToString(
+      createElement(ChatMessageView, {
+        message: {
+          id: 'm_err',
+          role: 'assistant',
+          content: '',
+          createdAt: 1,
+          error: 'Gemini: Invalid/Restricted Key (403) · Pollinations: Busy (429)',
+        },
+        onOpenApiKeys: () => {},
+        onRetry: () => {},
+      })
+    );
+    expect(errCardHtml).toContain('Open API Keys');
+    expect(errCardHtml).toContain('Invalid/Restricted Key (403)');
+  });
+
+  it('persists multi-platform deploy tokens independently and renders Unified AI API Keys & Deploy Target in SettingsModal', async () => {
+    const mock = installMockLocalStorage();
+    const origFetch = globalThis.fetch;
+    try {
+      const updatedSettings = {
+        ...DEFAULT_SETTINGS,
+        railway: { ...DEFAULT_SETTINGS.railway, token: 'rw_secret_tok', projectId: 'rw_proj_1' },
+        deployTargets: {
+          ...DEFAULT_SETTINGS.deployTargets!,
+          activeTarget: 'vercel' as const,
+          renderApiKey: 'rnd_key_123',
+          renderServiceId: 'srv_abc',
+          vercelToken: 'vcl_tok_999',
+          vercelProjectId: 'clone-x-web',
+          netlifyToken: 'ntl_tok_555',
+          netlifySiteId: 'site_xyz',
+          customHookUrl: 'https://hooks.example.com/deploy',
+        },
+      };
+      saveSettings(updatedSettings);
+      // Switch active target to render and verify vercel & netlify tokens remain saved independently
+      saveSettings({
+        ...updatedSettings,
+        deployTargets: {
+          ...updatedSettings.deployTargets,
+          activeTarget: 'render',
+        },
+      });
+      const reloaded = loadSettings();
+      expect(reloaded.deployTargets?.activeTarget).toBe('render');
+      expect(reloaded.deployTargets?.vercelToken).toBe('vcl_tok_999');
+      expect(reloaded.deployTargets?.netlifyToken).toBe('ntl_tok_555');
+      expect(reloaded.deployTargets?.renderApiKey).toBe('rnd_key_123');
+      expect(reloaded.railway.token).toBe('rw_secret_tok');
+
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('api.vercel.com')) {
+          return new Response(JSON.stringify({ id: 'dep_vcl', url: 'clone-x-web.vercel.app' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ html_url: 'https://demo.github.io/app/' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const vclRes = await deployToActiveTarget({
+        settings: updatedSettings,
+        githubConfig: DEFAULT_GITHUB_CONFIG,
+        files: {
+          'www/index.html': {
+            path: 'www/index.html',
+            content: '<html><body>OK</body></html>',
+            updatedAt: 1,
+            agentName: 'Core',
+          },
+        },
+      });
+      expect(vclRes.liveUrl).toBe('https://clone-x-web.vercel.app');
+
+      const modalHtml = renderToString(
+        createElement(SettingsModal, {
+          open: true,
+          settings: updatedSettings,
+          githubConfig: DEFAULT_GITHUB_CONFIG,
+          configs: {
+            google: {
+              providerId: 'google',
+              authMode: 'key',
+              keys: [{ id: 'k1', label: 'Primary', key: 'AIzaTestSaved123', enabled: true, requestsCount: 0 }],
+              rotationMode: 'failover',
+              roundRobinIndex: 0,
+            },
+          },
+          activeProviderId: 'google',
+          activeModelId: 'gemini-2.5-flash',
+          onUpdateProviderKey: () => {},
+          onSelectActiveProvider: () => {},
+          onClose: () => {},
+          onSave: () => {},
+          onSaveGitHub: () => {},
+          onOpenThemeStudio: () => {},
+          onClearAllThreads: () => {},
+        })
+      );
+      expect(modalHtml).toContain('Deploy Target');
+      expect(modalHtml).toContain('GitHub Pages');
+      expect(modalHtml).toContain('Render');
+      expect(modalHtml).toContain('Vercel');
+      expect(modalHtml).toContain('Netlify');
+      expect(modalHtml).toContain('AI API Keys &amp; Active Model');
+      expect(modalHtml).toContain('Google Gemini');
+      expect(modalHtml).toContain('DeepSeek');
+      expect(modalHtml).toContain('OpenRouter');
+      expect(modalHtml).toContain('Groq');
+      expect(modalHtml).toContain('Hugging Face Router');
+      expect(modalHtml).toContain('Saved ✓');
+      expect(modalHtml).toContain('Active');
+    } finally {
+      globalThis.fetch = origFetch;
+      mock.restore();
+    }
   });
 });

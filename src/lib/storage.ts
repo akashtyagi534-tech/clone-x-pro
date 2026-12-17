@@ -6,6 +6,7 @@ import type {
   ChatThread,
   CustomProviderDefinition,
   CustomToolPlugin,
+  DeployTargetsConfig,
   GeneratedFile,
   GitHubConfig,
   KeystoreConfig,
@@ -65,12 +66,45 @@ export const DEFAULT_PROVIDER_CONFIGS: Record<string, ProviderConfig> = {
   },
 };
 
+export const UNIFIED_CLOUD_PROVIDER_IDS = [
+  'google',
+  'deepseek',
+  'openrouter',
+  'groq',
+  'huggingface',
+] as const;
+
+export const RECOMMENDED_DEFAULT_MODELS: Record<string, string> = {
+  google: 'gemini-2.5-flash',
+  deepseek: 'deepseek-chat',
+  openrouter: 'openrouter/free',
+  groq: 'llama-3.3-70b-versatile',
+  huggingface: 'Qwen/Qwen2.5-72B-Instruct:fastest',
+  pollinations: DEFAULT_POLLINATIONS_MODEL,
+};
+
 export const DEFAULT_RAILWAY_CONFIG: RailwayConfig = {
   token: '',
   projectId: '',
   environmentId: '',
   serviceId: '',
   liveUrl: '',
+};
+
+export const DEFAULT_DEPLOY_TARGETS_CONFIG: DeployTargetsConfig = {
+  activeTarget: 'railway',
+  githubPagesBranch: 'gh-pages',
+  renderApiKey: '',
+  renderServiceId: '',
+  renderDeployHookUrl: '',
+  vercelToken: '',
+  vercelProjectId: '',
+  vercelDeployHookUrl: '',
+  netlifyToken: '',
+  netlifySiteId: '',
+  netlifyBuildHookUrl: '',
+  customHookUrl: '',
+  customAuthToken: '',
 };
 
 export const DEFAULT_KEYSTORE_CONFIG: KeystoreConfig = {
@@ -108,6 +142,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   themePreset: 'obsidian-pro',
   customTheme: { ...DEFAULT_CUSTOM_THEME },
   railway: { ...DEFAULT_RAILWAY_CONFIG },
+  deployTargets: { ...DEFAULT_DEPLOY_TARGETS_CONFIG },
   keystore: { ...DEFAULT_KEYSTORE_CONFIG },
   buildPrefs: { ...DEFAULT_BUILD_PREFS },
   freeEndpointPresets: [
@@ -211,6 +246,10 @@ export function loadSettings(): AppSettings {
       ? { ...DEFAULT_CUSTOM_THEME, ...stored.customTheme }
       : { ...DEFAULT_CUSTOM_THEME },
     railway: { ...DEFAULT_RAILWAY_CONFIG, ...(stored.railway || {}) },
+    deployTargets: {
+      ...DEFAULT_DEPLOY_TARGETS_CONFIG,
+      ...(stored.deployTargets || {}),
+    },
     keystore: { ...DEFAULT_KEYSTORE_CONFIG, ...(stored.keystore || {}) },
     buildPrefs: { ...DEFAULT_BUILD_PREFS, ...(stored.buildPrefs || {}) },
     freeEndpointPresets: presets,

@@ -55,9 +55,12 @@ import { ThemeModal } from './components/ThemeModal';
 import { extractGeneratedFiles, runElevenAgentPipeline } from './lib/agentPipeline';
 import { exportFilesAsZipBlob } from './lib/devopsTools';
 import {
+  buildDirectChatQaSystemPrompt,
   clearRouteCooldown,
   executeWithAutoFailover,
+  getRecommendedDefaultModelId,
   getRouteCooldownRemainingMs,
+  isDirectChatQaPrompt,
   lookupWebDocsSnippet,
 } from './lib/aiClient';
 import {
@@ -140,7 +143,11 @@ import {
   setAppBackgroundFromImage,
   validateThemeCssVars,
 } from './lib/selfUpgrade';
-import { deployProjectToRailway } from './lib/railwayClient';
+import {
+  deployToActiveTarget,
+  getDeployTargetMeta,
+  isDeployTargetConfigured,
+} from './lib/railwayClient';
 import {
   createNewWorkspace,
   loadActiveSelection,
@@ -318,6 +325,7 @@ export function App({ initialUiMode }: AppProps) {
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelPickerTab, setModelPickerTab] = useState<ModelChip>('free');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsFocusSection, setSettingsFocusSection] = useState<'api-keys' | null>(null);
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [editorState, setEditorState] = useState<{ open: boolean; path: string | null }>({
@@ -812,9 +820,13 @@ export function App({ initialUiMode }: AppProps) {
   };
 
   const handleQuickRailwayDeploy = async () => {
-    handleAppendLog('Railway', 'info', 'Launching 1-tap Railway Cloud deployment…');
-    if (!settings.railway.token.trim() || !settings.railway.projectId.trim()) {
-      setIdeWorkbench({ open: true, tab: 'preview' });
+    const deployMeta = getDeployTargetMeta(settings.deployTargets?.activeTarget);
+    handleAppendLog('Railway', 'info', `Launching 1-tap ${deployMeta.label} deployment…`);
+    if (!isDeployTargetConfigured(settings, githubConfig)) {
+      setSettingsFocusSection(null);
+      setSettingsOpen(true);
+      setVoiceToast(`Configure ${deployMeta.label} token / hook in Settings first.`);
+      setTimeout(() => setVoiceToast(null), 2600);
       return;
     }
     try {
@@ -822,8 +834,10 @@ export function App({ initialUiMode }: AppProps) {
         githubConfig.username && githubConfig.repo
           ? `${githubConfig.username}/${githubConfig.repo}`
           : undefined;
-      const res = await deployProjectToRailway({
-        config: settings.railway,
+      const res = await deployToActiveTarget({
+        settings,
+        githubConfig,
+        files: liveFiles,
         repoSlug,
         onStatus: (phase, detail) => handleAppendLog('Railway', 'info', `${phase}: ${detail}`),
       });
@@ -868,6 +882,49 @@ export function App({ initialUiMode }: AppProps) {
       setCooldownSeconds(0);
       setPendingCooldownPrompt(null);
     }
+  };
+
+  const handleUpdateUnifiedApiKey = (providerId: string, rawKey: string) => {
+    const clean = rawKey.trim();
+    clearRouteCooldown(`provider:${providerId}`);
+    setCooldownSeconds(0);
+    setConfigs((prev) => {
+      const existing = prev[providerId];
+      const defaultModel =
+        existing?.selectedModelId ||
+        getRecommendedDefaultModelId(providerId, providersById[providerId]);
+      return {
+        ...prev,
+        [providerId]: {
+          ...(existing || {
+            providerId,
+            authMode: 'key' as const,
+            rotationMode: 'failover' as const,
+            roundRobinIndex: 0,
+          }),
+          providerId,
+          authMode: 'key' as const,
+          selectedModelId: defaultModel,
+          keys: clean
+            ? [
+                {
+                  id: existing?.keys?.[0]?.id || 'primary',
+                  label: existing?.keys?.[0]?.label || 'Primary Key',
+                  key: clean,
+                  enabled: true,
+                  requestsCount: existing?.keys?.[0]?.requestsCount || 0,
+                },
+                ...(existing?.keys?.slice(1) || []),
+              ]
+            : existing?.keys?.slice(1) || [],
+        },
+      };
+    });
+  };
+
+  const handleOpenSettingsApiKeys = () => {
+    setSettingsFocusSection('api-keys');
+    setSettingsOpen(true);
   };
 
   const handleUpdateConfig = (
@@ -1596,34 +1653,44 @@ export function App({ initialUiMode }: AppProps) {
           ...m,
           content: sanitizePromptAgainstPrivateSpace(m.content, privateEntries),
         }));
-        const mcpContext = buildMcpActiveSystemContext(
-          enabledMcpTools,
-          customPlugins,
-          activeWorkspace?.notes?.length || 0
-        );
-        const composedSystem = sanitizePromptAgainstPrivateSpace(
-          composeUnifiedAgentSystemPrompt({
-            baseSystemPrompt: `${isGuideRequest ? buildTutorSystemPrompt() : settings.systemPrompt}${
-              askFirstMode
-                ? '\n\nMode: Ask first — if the request has key ambiguities or layout choices, ask 2-4 crisp clarifying questions first before generating full code.'
-                : ''
-            }`,
-            agentProfile: settings.agentProfile,
-            effortLevel: settings.effortLevel,
-            thinkingLevel: settings.thinkingLevel,
-            appLanguage: settings.appLanguage,
-            translateRepliesWithAi: settings.translateRepliesWithAi,
-            activeTeammate,
-            mcpContext,
-          }),
-          privateEntries
-        );
+        const useDirectQa =
+          !isGuideRequest &&
+          !askFirstMode &&
+          isDirectChatQaPrompt(trimmedInput, modeToRun, hasAttachedMedia || pendingDocs.length > 0);
+        const composedSystem = useDirectQa
+          ? buildDirectChatQaSystemPrompt(settings.appLanguage, settings.translateRepliesWithAi)
+          : sanitizePromptAgainstPrivateSpace(
+              composeUnifiedAgentSystemPrompt({
+                baseSystemPrompt: `${isGuideRequest ? buildTutorSystemPrompt() : settings.systemPrompt}${
+                  askFirstMode
+                    ? '\n\nMode: Ask first — if the request has key ambiguities or layout choices, ask 2-4 crisp clarifying questions first before generating full code.'
+                    : ''
+                }`,
+                agentProfile: settings.agentProfile,
+                effortLevel: settings.effortLevel,
+                thinkingLevel: settings.thinkingLevel,
+                appLanguage: settings.appLanguage,
+                translateRepliesWithAi: settings.translateRepliesWithAi,
+                activeTeammate,
+                mcpContext: buildMcpActiveSystemContext(
+                  enabledMcpTools,
+                  customPlugins,
+                  activeWorkspace?.notes?.length || 0
+                ),
+              }),
+              privateEntries
+            );
         const effortCfg = EFFORT_LEVEL_CONFIGS[settings.effortLevel || 'balanced'];
-        const effectiveSettings: AppSettings = {
-          ...settings,
-          temperature: Number((settings.temperature * effortCfg.temperatureScale).toFixed(2)),
-          maxTokens: Math.max(settings.maxTokens, effortCfg.maxTokensFloor),
-        };
+        const effectiveSettings: AppSettings = useDirectQa
+          ? {
+              ...settings,
+              thinkingLevel: 'off',
+            }
+          : {
+              ...settings,
+              temperature: Number((settings.temperature * effortCfg.temperatureScale).toFixed(2)),
+              maxTokens: Math.max(settings.maxTokens, effortCfg.maxTokensFloor),
+            };
         const routeTarget =
           attachedImgs.length > 0
             ? pickBestVisionProvider({
@@ -1642,6 +1709,7 @@ export function App({ initialUiMode }: AppProps) {
           primaryModelId: routeTarget.modelId,
           messages: safeMessages,
           systemPromptOverride: composedSystem,
+          directChatQa: useDirectQa,
           signal: controller.signal,
           onUpdateConfig: handleUpdateConfig,
           onModelAutoSwitched: handleModelAutoSwitched,
@@ -1697,6 +1765,7 @@ export function App({ initialUiMode }: AppProps) {
             seconds: err.cooldownSeconds,
             providerName: err.providerName,
             pendingPrompt: trimmed,
+            providerSummary: err.providerSummary,
           },
         });
       } else {
@@ -2196,7 +2265,7 @@ export function App({ initialUiMode }: AppProps) {
                 className="cx-secondary-btn"
                 onClick={() => void handleQuickRailwayDeploy()}
               >
-                <Cloud size={14} color="#c084fc" /> Deploy to Railway
+                <Cloud size={14} color="#c084fc" /> {getDeployTargetMeta(settings.deployTargets?.activeTarget).buttonLabel}
               </button>
               <button
                 type="button"
@@ -2262,6 +2331,7 @@ export function App({ initialUiMode }: AppProps) {
               onPushApk={() => void handlePushLiveFilesToGitHub()}
               onExportZip={() => void handleDownloadLiveFilesZip()}
               onUndoCheckpoint={handleUndoLastCheckpoint}
+              onOpenApiKeys={handleOpenSettingsApiKeys}
               onSelectClarification={(messageId, option) => {
                 let nextBuildPrompt = '';
                 setThreads((prev) =>
@@ -2548,7 +2618,7 @@ export function App({ initialUiMode }: AppProps) {
               className="cx-chip"
               onClick={() => void handleQuickRailwayDeploy()}
             >
-              <Cloud size={11} /> Deploy to Railway
+              <Cloud size={11} /> {getDeployTargetMeta(settings.deployTargets?.activeTarget).buttonLabel}
             </button>
             <button
               type="button"
@@ -3299,11 +3369,20 @@ export function App({ initialUiMode }: AppProps) {
         open={settingsOpen}
         settings={settings}
         githubConfig={githubConfig}
+        configs={configs}
+        activeProviderId={selection.providerId}
+        activeModelId={selection.modelId}
+        focusSection={settingsFocusSection}
         privateEntries={privateEntries}
         onUpdatePrivateEntries={setPrivateEntries}
         onInjectPrivateToEnv={handleInjectPrivateToEnv}
         onOpenMcpTools={() => setIdeWorkbench({ open: true, tab: 'mcp-tools' })}
-        onClose={() => setSettingsOpen(false)}
+        onUpdateProviderKey={handleUpdateUnifiedApiKey}
+        onSelectActiveProvider={handleSwitchActiveEngine}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsFocusSection(null);
+        }}
         onSave={setSettings}
         onSaveGitHub={setGithubConfig}
         onOpenThemeStudio={() => setThemeModalOpen(true)}

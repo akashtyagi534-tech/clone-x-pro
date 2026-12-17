@@ -447,6 +447,7 @@ export interface ChatMessage {
     seconds: number;
     providerName: string;
     pendingPrompt?: string;
+    providerSummary?: string;
   };
   error?: string;
 }
@@ -467,6 +468,30 @@ export interface GitHubConfig {
   repo: string;
   branch: string;
   token: string;
+}
+
+export type DeployTargetId =
+  | 'railway'
+  | 'github-pages'
+  | 'render'
+  | 'vercel'
+  | 'netlify'
+  | 'custom';
+
+export interface DeployTargetsConfig {
+  activeTarget: DeployTargetId;
+  githubPagesBranch?: string;
+  renderApiKey: string;
+  renderServiceId: string;
+  renderDeployHookUrl: string;
+  vercelToken: string;
+  vercelProjectId: string;
+  vercelDeployHookUrl: string;
+  netlifyToken: string;
+  netlifySiteId: string;
+  netlifyBuildHookUrl: string;
+  customHookUrl: string;
+  customAuthToken: string;
 }
 
 export interface RailwayConfig {
@@ -589,6 +614,7 @@ export interface AppSettings {
   themePreset: ThemePreset;
   customTheme?: CustomThemeConfig;
   railway: RailwayConfig;
+  deployTargets?: DeployTargetsConfig;
   keystore: KeystoreConfig;
   buildPrefs: BuildPreferences;
   freeEndpointPresets: Array<{

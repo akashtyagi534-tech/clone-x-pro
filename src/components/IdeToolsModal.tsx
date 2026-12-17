@@ -56,7 +56,11 @@ import {
   parseAndRegisterCustomPlugin,
 } from '../lib/mcpTools';
 import { renderQrSvg } from '../lib/qrCode';
-import { deployProjectToRailway } from '../lib/railwayClient';
+import {
+  deployToActiveTarget,
+  getDeployTargetMeta,
+  isDeployTargetConfigured,
+} from '../lib/railwayClient';
 import {
   buildWorkspaceBackupPayload,
   parseWorkspaceBackupPayload,
@@ -361,16 +365,21 @@ export function IdeToolsModal({
     onAppendLog('APK', 'success', `Exported ${Object.keys(files).length} files as ZIP archive.`);
   };
 
+  const deployMeta = getDeployTargetMeta(settings.deployTargets?.activeTarget);
+  const deployConfigured = isDeployTargetConfigured(settings, githubConfig);
+
   const handleDeployRailway = async () => {
     setDeployingRailway(true);
-    setRailwayStatus('Starting Railway deployment…');
+    setRailwayStatus(`Starting ${deployMeta.label} deployment…`);
     try {
       const repoSlug =
         githubConfig.username.trim() && githubConfig.repo.trim()
           ? `${githubConfig.username.trim()}/${githubConfig.repo.trim()}`
           : undefined;
-      const res = await deployProjectToRailway({
-        config: settings.railway,
+      const res = await deployToActiveTarget({
+        settings,
+        githubConfig,
+        files,
         repoSlug,
         onStatus: (phase, detail) => {
           const msg = `${phase}: ${detail}`;
@@ -382,7 +391,7 @@ export function IdeToolsModal({
       setRailwayStatus(`Online: ${res.liveUrl}`);
       onAppendLog('Railway', 'success', `Deployed live to ${res.liveUrl}`);
     } catch (err) {
-      const msg = (err as Error).message || 'Railway deploy failed';
+      const msg = (err as Error).message || `${deployMeta.label} deploy failed`;
       setRailwayStatus(msg);
       onAppendLog('Railway', 'error', msg);
     } finally {
@@ -560,7 +569,7 @@ export function IdeToolsModal({
                     disabled={deployingRailway}
                     onClick={() => void handleDeployRailway()}
                   >
-                    <Cloud size={12} /> {deployingRailway ? 'Deploying…' : 'Deploy to Railway'}
+                    <Cloud size={12} /> {deployingRailway ? 'Deploying…' : deployMeta.buttonLabel}
                   </button>
                 </div>
               </div>
@@ -571,9 +580,9 @@ export function IdeToolsModal({
                   style={{ whiteSpace: 'normal', padding: '6px 10px', justifyContent: 'space-between' }}
                 >
                   <span>{railwayStatus}</span>
-                  {!settings.railway.token && (
+                  {!deployConfigured && (
                     <button type="button" className="cx-copy-btn" onClick={onOpenSettings}>
-                      Railway Token
+                      Configure Deploy Token
                     </button>
                   )}
                 </div>

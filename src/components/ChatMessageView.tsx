@@ -17,6 +17,7 @@ import {
   FolderPlus,
   GitCommit,
   HelpCircle,
+  KeyRound,
   Palette,
   RefreshCw,
   RotateCcw,
@@ -52,6 +53,7 @@ interface ChatMessageViewProps {
   onExportZip?: () => void;
   onUndoCheckpoint?: () => void;
   onSelectClarification?: (messageId: string, option: ClarificationOption) => void;
+  onOpenApiKeys?: () => void;
   onInjectGeneratedImage?: (file: GeneratedFile) => void;
   onOpenImageStudioWithPrompt?: (prompt: string) => void;
 }
@@ -88,6 +90,7 @@ export function ChatMessageView({
   onExportZip,
   onUndoCheckpoint,
   onSelectClarification,
+  onOpenApiKeys,
   onInjectGeneratedImage,
   onOpenImageStudioWithPrompt,
 }: ChatMessageViewProps) {
@@ -832,6 +835,11 @@ export function ChatMessageView({
                 ? `कृपया ${liveSeconds} सेकंड रुकें — ${message.cooldownInfo.providerName} का फ्री स्लॉट तैयार हो रहा है।`
                 : `${message.cooldownInfo.providerName} is unlocked and ready for your message.`}
             </div>
+            {message.cooldownInfo.providerSummary && (
+              <div className="cx-mono" style={{ fontSize: 11, color: '#fbbf24' }}>
+                {message.cooldownInfo.providerSummary}
+              </div>
+            )}
 
             <div
               style={{
@@ -861,16 +869,28 @@ export function ChatMessageView({
                   <span>Auto-send when countdown hits 0s</span>
                 </label>
               )}
-              {onRetry && liveSeconds === 0 && (
-                <button
-                  type="button"
-                  className="cx-primary-btn"
-                  style={{ padding: '6px 12px', fontSize: 12 }}
-                  onClick={onRetry}
-                >
-                  <RefreshCw size={12} /> Send Now
-                </button>
-              )}
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {onOpenApiKeys && (
+                  <button
+                    type="button"
+                    className="cx-secondary-btn"
+                    style={{ padding: '6px 10px', fontSize: 12 }}
+                    onClick={onOpenApiKeys}
+                  >
+                    <KeyRound size={12} color="var(--accent-primary)" /> Open API Keys
+                  </button>
+                )}
+                {onRetry && liveSeconds === 0 && (
+                  <button
+                    type="button"
+                    className="cx-primary-btn"
+                    style={{ padding: '6px 12px', fontSize: 12 }}
+                    onClick={onRetry}
+                  >
+                    <RefreshCw size={12} /> Send Now
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         ) : message.error ? (
@@ -893,6 +913,16 @@ export function ChatMessageView({
             </div>
             <div>{message.error}</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              {onOpenApiKeys && (
+                <button
+                  type="button"
+                  className="cx-primary-btn"
+                  onClick={onOpenApiKeys}
+                  style={{ width: 'fit-content' }}
+                >
+                  <KeyRound size={13} /> Open API Keys
+                </button>
+              )}
               {onRetry && (
                 <button
                   type="button"

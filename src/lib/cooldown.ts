@@ -6,14 +6,19 @@ export class RateLimitCooldownError extends Error {
   cooldownMs: number;
   cooldownSeconds: number;
   providerName: string;
+  providerSummary?: string;
 
-  constructor(providerName: string, cooldownMs: number) {
+  constructor(providerName: string, cooldownMs: number, providerSummary?: string) {
     const seconds = Math.max(1, Math.ceil(cooldownMs / 1000));
-    super(`Free lane is busy on ${providerName} — next message ready in ${seconds}s`);
+    super(
+      providerSummary ||
+        `Free lane is busy on ${providerName} — next message ready in ${seconds}s`
+    );
     this.name = 'RateLimitCooldownError';
     this.providerName = providerName;
     this.cooldownMs = cooldownMs;
     this.cooldownSeconds = seconds;
+    this.providerSummary = providerSummary;
   }
 }
 
@@ -55,6 +60,11 @@ export function resolveFreeCooldownMs(
 export function sanitizeUserFacingError(rawMessage: string): string {
   const trimmed = (rawMessage || '').trim();
   if (!trimmed) return 'Unable to complete request right now. Please try again.';
+
+  // Preserve structured multi-provider failure breakdowns (e.g. "Gemini: Invalid/Restricted Key (403) · Pollinations: Busy")
+  if (trimmed.includes('·') || /Invalid\/Restricted Key/i.test(trimmed)) {
+    return trimmed;
+  }
 
   if (isRateLimitLikeMessage(trimmed)) {
     return 'Free lane is temporarily busy. Please wait for the countdown timer to unlock.';

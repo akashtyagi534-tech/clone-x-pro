@@ -1,5 +1,23 @@
-import { useState } from 'react';
-import { Cloud, GitBranch, Globe, KeyRound, Lock, Palette, Plus, Shield, Trash2, Unlock, Wifi, Wrench, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  Eye,
+  EyeOff,
+  GitBranch,
+  Globe,
+  KeyRound,
+  Lock,
+  Palette,
+  Plus,
+  Rocket,
+  Shield,
+  Trash2,
+  Unlock,
+  Wifi,
+  Wrench,
+  X,
+} from 'lucide-react';
 import { testGitHubConnection } from '../lib/githubClient';
 import {
   clearPrivateSpaceVault,
@@ -7,19 +25,40 @@ import {
   savePrivateSpaceEntries,
   unlockPrivateSpaceEntries,
 } from '../lib/privateSpace';
-import { testRailwayConnection } from '../lib/railwayClient';
-import { SYSTEM_PROMPT_PRESETS } from '../lib/storage';
+import {
+  DEPLOY_PLATFORM_META,
+  resolveDeployTargetsConfig,
+  testActiveDeployTarget,
+} from '../lib/railwayClient';
+import {
+  RECOMMENDED_DEFAULT_MODELS,
+  SYSTEM_PROMPT_PRESETS,
+} from '../lib/storage';
 import { resolveThemeDisplayName } from '../lib/themes';
-import type { AppLanguage, AppSettings, GitHubConfig, PrivateSpaceEntry } from '../types/ai';
+import type {
+  AppLanguage,
+  AppSettings,
+  DeployTargetId,
+  DeployTargetsConfig,
+  GitHubConfig,
+  PrivateSpaceEntry,
+  ProviderConfig,
+} from '../types/ai';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
   githubConfig: GitHubConfig;
+  configs?: Record<string, ProviderConfig>;
+  activeProviderId?: string;
+  activeModelId?: string;
+  focusSection?: 'api-keys' | null;
   privateEntries?: PrivateSpaceEntry[];
   onUpdatePrivateEntries?: (next: PrivateSpaceEntry[]) => void;
   onInjectPrivateToEnv?: (entry: PrivateSpaceEntry) => void;
   onOpenMcpTools?: () => void;
+  onUpdateProviderKey?: (providerId: string, apiKey: string) => void;
+  onSelectActiveProvider?: (providerId: string, modelId: string) => void;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
   onSaveGitHub: (next: GitHubConfig) => void;
@@ -27,14 +66,58 @@ interface SettingsModalProps {
   onClearAllThreads: () => void;
 }
 
+const UNIFIED_API_KEY_ROWS: Array<{
+  providerId: string;
+  label: string;
+  placeholder: string;
+  defaultModel: string;
+}> = [
+  {
+    providerId: 'google',
+    label: 'Google Gemini',
+    placeholder: 'AIza...',
+    defaultModel: RECOMMENDED_DEFAULT_MODELS.google,
+  },
+  {
+    providerId: 'deepseek',
+    label: 'DeepSeek',
+    placeholder: 'sk-...',
+    defaultModel: RECOMMENDED_DEFAULT_MODELS.deepseek,
+  },
+  {
+    providerId: 'openrouter',
+    label: 'OpenRouter',
+    placeholder: 'sk-or-...',
+    defaultModel: RECOMMENDED_DEFAULT_MODELS.openrouter,
+  },
+  {
+    providerId: 'groq',
+    label: 'Groq',
+    placeholder: 'gsk_...',
+    defaultModel: RECOMMENDED_DEFAULT_MODELS.groq,
+  },
+  {
+    providerId: 'huggingface',
+    label: 'Hugging Face Router',
+    placeholder: 'hf_...',
+    defaultModel: RECOMMENDED_DEFAULT_MODELS.huggingface,
+  },
+];
+
 export function SettingsModal({
   open,
   settings,
   githubConfig,
+  configs = {},
+  activeProviderId = 'pollinations',
+  activeModelId,
+  focusSection = null,
   privateEntries = [],
   onUpdatePrivateEntries,
   onInjectPrivateToEnv,
   onOpenMcpTools,
+  onUpdateProviderKey,
+  onSelectActiveProvider,
   onClose,
   onSave,
   onSaveGitHub,
@@ -48,6 +131,8 @@ export function SettingsModal({
   const [ghTestMsg, setGhTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [rwTesting, setRwTesting] = useState(false);
   const [rwTestMsg, setRwTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
+  const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
 
   // Private Space (Encrypted Vault) UI state
   const [vaultPass, setVaultPass] = useState('');
@@ -57,11 +142,26 @@ export function SettingsModal({
   const [psVal, setPsVal] = useState('');
   const [psCat, setPsCat] = useState<PrivateSpaceEntry['category']>('api_key');
 
+  useEffect(() => {
+    if (open && focusSection === 'api-keys' && typeof document !== 'undefined') {
+      const el = document.getElementById('settings-ai-api-keys');
+      el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    }
+  }, [open, focusSection]);
+
   if (!open) return null;
 
   const update = (patch: Partial<AppSettings>) => onSave({ ...settings, ...patch });
   const updateGh = (patch: Partial<GitHubConfig>) =>
     onSaveGitHub({ ...githubConfig, ...patch });
+  const deployTargets = resolveDeployTargetsConfig(settings);
+  const updateDeployTargets = (patch: Partial<DeployTargetsConfig>) =>
+    update({
+      deployTargets: {
+        ...deployTargets,
+        ...patch,
+      },
+    });
 
   const addPreset = () => {
     if (!newName.trim() || !newUrl.trim() || !newModel.trim()) return;
@@ -90,13 +190,16 @@ export function SettingsModal({
     setGhTestMsg({ ok: res.ok, text: res.message });
   };
 
-  const handleTestRailway = async () => {
+  const handleTestDeployTarget = async () => {
     setRwTesting(true);
     setRwTestMsg(null);
-    const res = await testRailwayConnection(settings.railway);
+    const res = await testActiveDeployTarget({ settings, githubConfig });
     setRwTesting(false);
     setRwTestMsg({ ok: res.ok, text: res.message });
   };
+
+  const activeDeployMeta =
+    DEPLOY_PLATFORM_META.find((p) => p.id === deployTargets.activeTarget) || DEPLOY_PLATFORM_META[1];
 
   return (
     <div className="cx-backdrop" onClick={onClose}>
@@ -124,44 +227,7 @@ export function SettingsModal({
             gap: 16,
           }}
         >
-          {/* Appearance & Theme Studio Launcher */}
-          <div
-            style={{
-              background: 'var(--bg-primary)',
-              border: '1px solid var(--border-subtle)',
-              borderRadius: 12,
-              padding: 12,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-              <Palette size={17} color="var(--accent-primary)" />
-              <div>
-                <div style={{ fontSize: 13, fontWeight: 700 }}>
-                  Appearance: {resolveThemeDisplayName(settings.themePreset)}
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                  18 curated themes + My Custom Theme color studio
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="cx-primary-btn"
-              style={{ padding: '7px 12px', fontSize: 12 }}
-              onClick={() => {
-                onClose();
-                onOpenThemeStudio();
-              }}
-            >
-              <Palette size={13} /> Customize
-            </button>
-          </div>
-
-          {/* GitHub Push & CI/CD Credentials */}
+          {/* 1. GitHub Push & CI/CD Credentials */}
           <div
             style={{
               background: 'var(--bg-primary)',
@@ -175,11 +241,10 @@ export function SettingsModal({
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
               <GitBranch size={15} color="#38bdf8" />
-              <span>GitHub Push & CI/CD Integration</span>
+              <span>GitHub Push &amp; CI/CD Integration</span>
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              Stored locally on your device only. Used by the <strong>Push to GitHub</strong> action
-              for files created in 11-Agent Build mode.
+              Stored locally on your device only. Used for <strong>Push to GitHub</strong>, APK CI builds, and zero-key GitHub Pages deploy.
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <input
@@ -228,7 +293,7 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* One-Tap Railway Auto-Deploy Config */}
+          {/* 2. Multi-Platform Deploy Target Selector */}
           <div
             style={{
               background: 'var(--bg-primary)',
@@ -240,45 +305,182 @@ export function SettingsModal({
               gap: 9,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
-              <Cloud size={15} color="#a78bfa" />
-              <span>Railway Auto-Deploy</span>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+                <Rocket size={15} color="#a78bfa" />
+                <span>Deploy Target</span>
+              </div>
+              <span className="cx-badge connected cx-mono">{activeDeployMeta.label}</span>
             </div>
-            <input
-              className="cx-input"
-              type="password"
-              placeholder="Railway API Token"
-              value={settings.railway.token}
-              onChange={(e) =>
-                update({ railway: { ...settings.railway, token: e.target.value } })
-              }
-            />
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <input
-                className="cx-input"
-                placeholder="Project ID"
-                value={settings.railway.projectId}
-                onChange={(e) =>
-                  update({ railway: { ...settings.railway, projectId: e.target.value } })
-                }
-              />
-              <input
-                className="cx-input"
-                placeholder="Service ID (optional)"
-                value={settings.railway.serviceId}
-                onChange={(e) =>
-                  update({ railway: { ...settings.railway, serviceId: e.target.value } })
-                }
-              />
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {DEPLOY_PLATFORM_META.map((plat) => {
+                const active = deployTargets.activeTarget === plat.id;
+                return (
+                  <button
+                    key={plat.id}
+                    type="button"
+                    aria-pressed={active}
+                    className={`cx-chip ${active ? 'active' : ''}`}
+                    onClick={() => {
+                      updateDeployTargets({ activeTarget: plat.id as DeployTargetId });
+                      setRwTestMsg(null);
+                    }}
+                  >
+                    {plat.label}
+                  </button>
+                );
+              })}
             </div>
+
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              {activeDeployMeta.shortNote} (all platform keys are saved separately).
+            </div>
+
+            {deployTargets.activeTarget === 'github-pages' && (
+              <div className="cx-badge free" style={{ justifyContent: 'flex-start', padding: '7px 10px' }}>
+                {githubConfig.token.trim() && githubConfig.username.trim() && githubConfig.repo.trim()
+                  ? `Ready to deploy to https://${githubConfig.username.trim()}.github.io/${githubConfig.repo.trim()}/`
+                  : 'Uses your GitHub PAT & Repo above — no extra token needed.'}
+              </div>
+            )}
+
+            {deployTargets.activeTarget === 'railway' && (
+              <>
+                <input
+                  className="cx-input"
+                  type="password"
+                  placeholder="Railway API Token"
+                  value={settings.railway.token}
+                  onChange={(e) =>
+                    update({ railway: { ...settings.railway, token: e.target.value } })
+                  }
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <input
+                    className="cx-input"
+                    placeholder="Railway Project ID"
+                    value={settings.railway.projectId}
+                    onChange={(e) =>
+                      update({ railway: { ...settings.railway, projectId: e.target.value } })
+                    }
+                  />
+                  <input
+                    className="cx-input"
+                    placeholder="Service ID (optional)"
+                    value={settings.railway.serviceId}
+                    onChange={(e) =>
+                      update({ railway: { ...settings.railway, serviceId: e.target.value } })
+                    }
+                  />
+                </div>
+              </>
+            )}
+
+            {deployTargets.activeTarget === 'render' && (
+              <>
+                <input
+                  className="cx-input"
+                  type="password"
+                  placeholder="Render API Key (rnd_...)"
+                  value={deployTargets.renderApiKey}
+                  onChange={(e) => updateDeployTargets({ renderApiKey: e.target.value })}
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <input
+                    className="cx-input"
+                    placeholder="Render Service ID (srv-...)"
+                    value={deployTargets.renderServiceId}
+                    onChange={(e) => updateDeployTargets({ renderServiceId: e.target.value })}
+                  />
+                  <input
+                    className="cx-input"
+                    placeholder="Or Render Deploy Hook URL"
+                    value={deployTargets.renderDeployHookUrl}
+                    onChange={(e) => updateDeployTargets({ renderDeployHookUrl: e.target.value })}
+                  />
+                </div>
+              </>
+            )}
+
+            {deployTargets.activeTarget === 'vercel' && (
+              <>
+                <input
+                  className="cx-input"
+                  type="password"
+                  placeholder="Vercel Access Token"
+                  value={deployTargets.vercelToken}
+                  onChange={(e) => updateDeployTargets({ vercelToken: e.target.value })}
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <input
+                    className="cx-input"
+                    placeholder="Vercel Project Name / ID"
+                    value={deployTargets.vercelProjectId}
+                    onChange={(e) => updateDeployTargets({ vercelProjectId: e.target.value })}
+                  />
+                  <input
+                    className="cx-input"
+                    placeholder="Or Vercel Deploy Hook URL"
+                    value={deployTargets.vercelDeployHookUrl}
+                    onChange={(e) => updateDeployTargets({ vercelDeployHookUrl: e.target.value })}
+                  />
+                </div>
+              </>
+            )}
+
+            {deployTargets.activeTarget === 'netlify' && (
+              <>
+                <input
+                  className="cx-input"
+                  type="password"
+                  placeholder="Netlify Personal Access Token"
+                  value={deployTargets.netlifyToken}
+                  onChange={(e) => updateDeployTargets({ netlifyToken: e.target.value })}
+                />
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <input
+                    className="cx-input"
+                    placeholder="Netlify Site ID"
+                    value={deployTargets.netlifySiteId}
+                    onChange={(e) => updateDeployTargets({ netlifySiteId: e.target.value })}
+                  />
+                  <input
+                    className="cx-input"
+                    placeholder="Or Netlify Build Hook URL"
+                    value={deployTargets.netlifyBuildHookUrl}
+                    onChange={(e) => updateDeployTargets({ netlifyBuildHookUrl: e.target.value })}
+                  />
+                </div>
+              </>
+            )}
+
+            {deployTargets.activeTarget === 'custom' && (
+              <>
+                <input
+                  className="cx-input"
+                  placeholder="Custom Deploy Hook URL (https://...)"
+                  value={deployTargets.customHookUrl}
+                  onChange={(e) => updateDeployTargets({ customHookUrl: e.target.value })}
+                />
+                <input
+                  className="cx-input"
+                  type="password"
+                  placeholder="Optional Bearer / Webhook Token"
+                  value={deployTargets.customAuthToken}
+                  onChange={(e) => updateDeployTargets({ customAuthToken: e.target.value })}
+                />
+              </>
+            )}
+
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className="cx-secondary-btn"
-                onClick={handleTestRailway}
+                onClick={handleTestDeployTarget}
                 disabled={rwTesting}
               >
-                <Wifi size={13} /> {rwTesting ? 'Checking…' : 'Test Railway'}
+                <Wifi size={13} /> {rwTesting ? 'Checking…' : `Test ${activeDeployMeta.label}`}
               </button>
               {rwTestMsg && (
                 <span className={`cx-badge ${rwTestMsg.ok ? 'free' : 'danger'}`}>
@@ -286,6 +488,160 @@ export function SettingsModal({
                 </span>
               )}
             </div>
+          </div>
+
+          {/* 3. Unified AI API Keys & Active Model Selector */}
+          <div
+            id="settings-ai-api-keys"
+            style={{
+              background: 'var(--bg-primary)',
+              border:
+                focusSection === 'api-keys'
+                  ? '1px solid var(--accent-primary)'
+                  : '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+                <KeyRound size={15} color="#10b981" />
+                <span>AI API Keys &amp; Active Model</span>
+              </div>
+              <button
+                type="button"
+                className={`cx-chip ${activeProviderId === 'pollinations' ? 'active' : ''}`}
+                style={{ fontSize: 11 }}
+                onClick={() => onSelectActiveProvider?.('pollinations', 'openai')}
+              >
+                <Cloud size={11} /> {activeProviderId === 'pollinations' ? 'Pollinations Free Active ✓' : 'Use Pollinations Free'}
+              </button>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Paste your keys once below and choose your Primary Active Provider. On any failure or 429, Clone X Pro auto-fails over across all saved keys.
+            </div>
+
+            {UNIFIED_API_KEY_ROWS.map((row) => {
+              const cfg = configs[row.providerId];
+              const savedKey =
+                draftKeys[row.providerId] !== undefined
+                  ? draftKeys[row.providerId]
+                  : cfg?.keys?.find((k) => k.enabled && k.key.trim())?.key || '';
+              const isSaved = savedKey.trim().length > 0;
+              const isActive = activeProviderId === row.providerId;
+              const modelLabel = cfg?.selectedModelId || row.defaultModel;
+              const revealed = Boolean(visibleKeys[row.providerId]);
+
+              return (
+                <div
+                  key={row.providerId}
+                  style={{
+                    padding: 9,
+                    borderRadius: 10,
+                    background: 'var(--bg-surface)',
+                    border: isActive
+                      ? '1px solid var(--accent-primary)'
+                      : '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 700 }}>{row.label}</span>
+                      <span className={`cx-badge ${isSaved ? 'free' : 'muted'}`} style={{ fontSize: 10.5 }}>
+                        {isSaved ? 'Saved ✓' : 'Not Set'}
+                      </span>
+                      <span className="cx-mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                        {isActive && activeModelId ? activeModelId : modelLabel}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      className={isActive ? 'cx-primary-btn' : 'cx-secondary-btn'}
+                      style={{ padding: '4px 9px', fontSize: 11 }}
+                      onClick={() => onSelectActiveProvider?.(row.providerId, modelLabel)}
+                    >
+                      {isActive ? (
+                        <>
+                          <Check size={11} /> Active
+                        </>
+                      ) : (
+                        'Set Primary'
+                      )}
+                    </button>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <input
+                      className="cx-input cx-mono"
+                      type={revealed ? 'text' : 'password'}
+                      placeholder={row.placeholder}
+                      value={savedKey}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDraftKeys((prev) => ({ ...prev, [row.providerId]: val }));
+                        onUpdateProviderKey?.(row.providerId, val);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      aria-label={revealed ? `Hide ${row.label} key` : `Show ${row.label} key`}
+                      className="cx-icon-btn"
+                      style={{ width: 32, height: 32, flexShrink: 0 }}
+                      onClick={() =>
+                        setVisibleKeys((prev) => ({ ...prev, [row.providerId]: !revealed }))
+                      }
+                    >
+                      {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* 4. Appearance & Theme Studio Launcher */}
+          <div
+            style={{
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+              <Palette size={17} color="var(--accent-primary)" />
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  Appearance: {resolveThemeDisplayName(settings.themePreset)}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  28 curated Light &amp; Dark themes + My Custom Theme color studio
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="cx-primary-btn"
+              style={{ padding: '7px 12px', fontSize: 12 }}
+              onClick={() => {
+                onClose();
+                onOpenThemeStudio();
+              }}
+            >
+              <Palette size={13} /> Customize
+            </button>
           </div>
 
           {/* App Language & AI Replies (AntiGem-style i18n) */}
@@ -465,18 +821,27 @@ export function SettingsModal({
             </label>
           </div>
 
-          {/* Free & Fallback Toggles */}
-          <div
+          {/* Free & Fallback Toggles + Local Ollama (Collapsed below main AI API Keys) */}
+          <details
             style={{
               background: 'var(--bg-primary)',
               border: '1px solid var(--border-subtle)',
               borderRadius: 12,
               padding: 12,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
             }}
           >
+            <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 700, listStyle: 'none', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span>Advanced: Free Built-in Endpoints &amp; Local Ollama</span>
+              <span className="cx-badge muted" style={{ fontSize: 10.5 }}>Optional</span>
+            </summary>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                marginTop: 10,
+              }}
+            >
             <label
               style={{
                 display: 'flex',
@@ -659,12 +1024,13 @@ export function SettingsModal({
                 </button>
               </div>
             </div>
-          </div>
+            </div>
+          </details>
 
-          {/* Private Space (Encrypted Vault — Strictly Isolated from AI Prompts) */}
-          <div className="cx-section-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-              <span style={{ fontSize: 13.5, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {/* Private Space (Encrypted Vault — Collapsed below main AI Keys) */}
+          <details className="cx-section-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <summary style={{ cursor: 'pointer', fontSize: 13.5, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, listStyle: 'none' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <Shield size={14} color="#34d399" /> Private Space (Encrypted Vault)
               </span>
               {onOpenMcpTools && (
@@ -680,7 +1046,7 @@ export function SettingsModal({
                   <Wrench size={12} /> 14 MCP Tools
                 </button>
               )}
-            </div>
+            </summary>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
               Stored encrypted locally and <strong>strictly isolated</strong> — never sent inside AI agent prompts. Inject into workspace <code>.env</code> manually only when needed.
             </div>
@@ -857,7 +1223,7 @@ export function SettingsModal({
               </div>
             )}
             {vaultStatus && <div className="cx-badge connected">{vaultStatus}</div>}
-          </div>
+          </details>
 
           <button
             type="button"

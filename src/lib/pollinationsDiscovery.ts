@@ -160,8 +160,10 @@ export async function discoverLivePollinationsModels(
   ];
 
   for (const url of endpoints) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
     try {
-      const res = await fetch(url, { method: 'GET' });
+      const res = await fetch(url, { method: 'GET', signal: controller.signal });
       if (!res.ok) continue;
       const json = (await res.json()) as unknown;
       const parsed = parsePollinationsModelsResponse(json);
@@ -177,7 +179,9 @@ export async function discoverLivePollinationsModels(
       }
       return record;
     } catch {
-      // Try next discovery endpoint
+      // Try next discovery endpoint or cached fallback quickly
+    } finally {
+      clearTimeout(timer);
     }
   }
 

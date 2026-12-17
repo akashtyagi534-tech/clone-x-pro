@@ -1522,8 +1522,8 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
     expect(cands.map((c) => c.provider.id).slice(0, 4)).toEqual([
       'google',
       'openrouter',
-      'huggingface',
       'groq',
+      'huggingface',
     ]);
 
     const explicitCands = buildAutoFailoverCandidates({
@@ -1592,8 +1592,8 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
       const chatCalls = calledUrls.filter((u) => !u.endsWith('/models'));
       expect(chatCalls[0]).toContain('generativelanguage.googleapis.com');
       expect(chatCalls[1]).toContain('openrouter.ai');
-      expect(chatCalls[2]).toContain('router.huggingface.co');
-      expect(chatCalls[3]).toContain('groq.com');
+      expect(chatCalls[2]).toContain('groq.com');
+      expect(chatCalls[3]).toContain('router.huggingface.co');
       expect(chatCalls[4]).toContain('text.pollinations.ai');
 
       // Sequential step must immediately skip the unhealthy 403 Gemini route without stalling

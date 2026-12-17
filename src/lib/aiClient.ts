@@ -23,14 +23,17 @@ import {
 import { appendActivityLog } from './jobQueue';
 import {
   DEFAULT_POLLINATIONS_MODEL,
+  RECOMMENDED_DEFAULT_MODELS,
   migrateDeadPollinationsAlias,
   recordProviderQuotaUsage,
 } from './storage';
 import type {
+  AppLanguage,
   AppSettings,
   CatalogModel,
   CatalogProvider,
   ChatMessage,
+  ComposerMode,
   ImageAttachment,
   ProviderConfig,
   TokenUsageStats,
@@ -485,7 +488,9 @@ export function buildRequestSpec(params: {
         url += (url.includes('?') ? '&' : '?') + `key=${encodeURIComponent(authToken)}`;
       }
     }
-    const contents = messages
+    const isGemmaModel = modelId.toLowerCase().includes('gemma');
+    const cleanSys = systemPrompt.trim();
+    const rawContents = messages
       .filter((m) => m.role !== 'system')
       .map((m) => ({
         role: m.role === 'assistant' ? 'model' : 'user',
@@ -494,18 +499,28 @@ export function buildRequestSpec(params: {
           ...(m.imageAttachments || []).map((img) => ({
             inlineData: { mimeType: img.mimeType, data: img.base64 },
           })),
-        ],
+        ] as Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>,
       }));
+    // Gemma models hosted on generativelanguage.googleapis.com reject `systemInstruction` (HTTP 400); fold into first user turn safely
+    if (isGemmaModel && cleanSys && rawContents.length > 0) {
+      const firstUserIdx = rawContents.findIndex((c) => c.role === 'user');
+      if (firstUserIdx !== -1 && rawContents[firstUserIdx].parts[0]) {
+        const firstText = String(rawContents[firstUserIdx].parts[0].text || '');
+        rawContents[firstUserIdx].parts[0] = {
+          text: `Instructions: ${cleanSys}\n\nUser Question: ${firstText}`,
+        };
+      }
+    }
     return {
       url,
       method: 'POST',
       headers,
       protocol: 'gemini',
       body: JSON.stringify({
-        ...(systemPrompt.trim()
-          ? { systemInstruction: { parts: [{ text: systemPrompt.trim() }] } }
+        ...(!isGemmaModel && cleanSys
+          ? { systemInstruction: { parts: [{ text: cleanSys }] } }
           : {}),
-        contents,
+        contents: rawContents,
         generationConfig: {
           temperature,
           maxOutputTokens: maxTokens,
@@ -1159,6 +1174,55 @@ async function executeStreamingTransport(
   }
 }
 
+export function isDirectChatQaPrompt(
+  promptText: string,
+  mode: ComposerMode,
+  hasCodeOrWorkspaceRequest = false
+): boolean {
+  if (mode !== 'chat') return false;
+  const clean = promptText.trim();
+  if (!clean) return false;
+  if (hasCodeOrWorkspaceRequest) return false;
+  if (/<<<FILE\s+path=|\b(refactor codebase|multi-?file|create repository|generate apk)\b/i.test(clean)) {
+    return false;
+  }
+  return true;
+}
+
+export function buildDirectChatQaSystemPrompt(
+  appLanguage: AppLanguage = 'hinglish',
+  translateRepliesWithAi = true
+): string {
+  const langLine =
+    translateRepliesWithAi !== false && appLanguage === 'hi'
+      ? 'Reply clearly and naturally in simple Hindi (Devanagari).'
+      : translateRepliesWithAi !== false && appLanguage === 'hinglish'
+        ? 'Reply clearly and naturally in conversational Hinglish (or match the user language if pure English).'
+        : 'Reply clearly and directly in concise English.';
+
+  return [
+    'You are Clone X Pro, a helpful, fast, accurate AI assistant.',
+    'Answer normal questions directly in plain text/markdown without IDE boilerplate or 11-agent file templates.',
+    langLine,
+  ].join(' ');
+}
+
+export function getRecommendedDefaultModelId(
+  providerId: string,
+  provider?: CatalogProvider
+): string {
+  const rec = RECOMMENDED_DEFAULT_MODELS[providerId];
+  if (rec) {
+    if (!provider || provider.id === 'pollinations' || providerId === 'deepseek') {
+      return rec;
+    }
+    if (provider.models.some((m) => m.id === rec)) {
+      return rec;
+    }
+  }
+  return provider?.models.find((m) => m.free)?.id || provider?.models[0]?.id || rec || 'openai';
+}
+
 export interface SendChatParams {
   providersById: Record<string, CatalogProvider>;
   configs: Record<string, ProviderConfig>;
@@ -1167,6 +1231,7 @@ export interface SendChatParams {
   primaryModelId: string;
   messages: ChatMessage[];
   systemPromptOverride?: string;
+  directChatQa?: boolean;
   signal: AbortSignal;
   onModelAutoSwitched?: (providerId: string, modelId: string) => void;
   onUpdateConfig: (providerId: string, updater: (prev: ProviderConfig) => ProviderConfig) => void;
@@ -1338,13 +1403,14 @@ export function buildAutoFailoverCandidates(params: {
           anthropic: 5,
         }
       : {
-          openrouter: 10,
-          huggingface: 9,
-          groq: 8,
-          google: 6,
-          mistral: 5,
-          nvidia: 4,
-          cerebras: 3,
+          google: 100,
+          deepseek: 90,
+          openrouter: 80,
+          groq: 70,
+          huggingface: 60,
+          mistral: 50,
+          nvidia: 40,
+          cerebras: 30,
         };
 
     const configuredEntries = Object.values(configs)
@@ -1382,8 +1448,7 @@ export function buildAutoFailoverCandidates(params: {
       const rawFallbackModel =
         visionFallback ||
         cfg.selectedModelId ||
-        provider.models.find((m) => m.free)?.id ||
-        provider.models[0]?.id;
+        getRecommendedDefaultModelId(provider.id, provider);
       if (!rawFallbackModel) continue;
       if (preferVision && !isVisionCapableProviderModel(provider, rawFallbackModel, cfg)) {
         continue;
@@ -1538,6 +1603,7 @@ async function executeWithAutoFailoverInternal(
     primaryModelId,
     messages,
     systemPromptOverride,
+    directChatQa,
     signal,
     onModelAutoSwitched,
     onUpdateConfig,
@@ -1592,6 +1658,31 @@ async function executeWithAutoFailoverInternal(
   let refreshedLivePollinations = false;
   let nonRateLimitFailureCount = 0;
   const rateLimitEntries: Array<{ providerName: string; remainingMs: number }> = [];
+  const providerFailureReasons = new Map<string, string>();
+  const recordProviderFailure = (pName: string, shortReason: string) => {
+    const shortName = formatShortProviderName(pName);
+    if (!providerFailureReasons.has(shortName)) {
+      providerFailureReasons.set(shortName, shortReason);
+    }
+  };
+  const summarizeAttemptError = (err: unknown, status: number, combinedMsg: string): string => {
+    if (isPermissionOrAuthError(status, combinedMsg)) {
+      return `Invalid/Restricted Key (${status || 403})`;
+    }
+    if (status === 429 || status === 402 || isRateLimitLikeMessage(combinedMsg)) {
+      return 'Busy (429)';
+    }
+    if (isInvalidModelError(status, combinedMsg)) {
+      return 'Model Unavailable';
+    }
+    if (err instanceof RequestTimeoutError) {
+      return 'Timed Out';
+    }
+    if (isNetworkConnectionError(err, combinedMsg)) {
+      return 'Network Error';
+    }
+    return status ? `HTTP ${status}` : sanitizeUserFacingError((err as Error)?.message || 'Failed');
+  };
 
   for (let ci = 0; ci < candidates.length; ci++) {
     if (signal.aborted) {
@@ -1611,8 +1702,15 @@ async function executeWithAutoFailoverInternal(
       const remMs = Math.max(1_000, activeCooldown.until - Date.now());
       if (activeCooldown.kind === 'rate_limit') {
         rateLimitEntries.push({ providerName: provider.name, remainingMs: remMs });
+        recordProviderFailure(provider.name, 'Busy (429)');
       } else {
         nonRateLimitFailureCount++;
+        recordProviderFailure(
+          provider.name,
+          /permission|denied/i.test(activeCooldown.reason)
+            ? 'Invalid/Restricted Key (403)'
+            : activeCooldown.reason
+        );
       }
       continue;
     }
@@ -1663,6 +1761,7 @@ async function executeWithAutoFailoverInternal(
           isFree,
           switchBadge,
           notices,
+          directChatQa,
           signal,
           onProgress,
         });
@@ -1701,6 +1800,7 @@ async function executeWithAutoFailoverInternal(
           errStatus === 402 ||
           isRateLimitLikeMessage(combinedMsg)
         ) {
+          recordProviderFailure(provider.name, 'Busy (429)');
           const retryMs = resolveFreeCooldownMs(
             err instanceof HttpStatusError ? err.retryAfter : null,
             errBody || lastError.message,
@@ -1770,6 +1870,7 @@ async function executeWithAutoFailoverInternal(
           );
         }
         nonRateLimitFailureCount++;
+        recordProviderFailure(provider.name, summarizeAttemptError(err, errStatus, combinedMsg));
         notices.push(
           isPermDenied
             ? `${formatShortProviderName(provider.name)} permission denied → auto-switching`
@@ -1797,6 +1898,7 @@ async function executeWithAutoFailoverInternal(
       const remMs = Math.max(1_000, earliestKeyUntil - Date.now());
       markRouteCooldown(cooldownKey, remMs, provider.name, 'All keys cooling down', 'rate_limit');
       rateLimitEntries.push({ providerName: provider.name, remainingMs: remMs });
+      recordProviderFailure(provider.name, 'Busy (429)');
       continue;
     }
 
@@ -1845,6 +1947,7 @@ async function executeWithAutoFailoverInternal(
           isFree,
           switchBadge,
           notices,
+          directChatQa,
           signal,
           onProgress,
         });
@@ -1883,6 +1986,7 @@ async function executeWithAutoFailoverInternal(
           (err instanceof HttpStatusError && shouldRotateOrFallbackStatus(errStatus)) ||
           isRateLimitLikeMessage(combinedKeyMsg)
         ) {
+          recordProviderFailure(provider.name, 'Busy (429)');
           const retryHeader = err instanceof HttpStatusError ? err.retryAfter : null;
           const cooldownMs = resolveFreeCooldownMs(
             retryHeader,
@@ -1905,6 +2009,7 @@ async function executeWithAutoFailoverInternal(
         }
 
         providerRateLimitedAllKeys = false;
+        recordProviderFailure(provider.name, summarizeAttemptError(err, errStatus, combinedKeyMsg));
         onUpdateConfig(provider.id, (prev) => ({
           ...prev,
           keys: prev.keys.map((k) =>
@@ -1963,12 +2068,24 @@ async function executeWithAutoFailoverInternal(
     }
   }
 
+  const failureSummary = Array.from(providerFailureReasons.entries())
+    .slice(0, 3)
+    .map(([name, reason]) => `${name}: ${reason}`)
+    .join(' · ');
+
   // Only surface countdown timer when every Ready provider in the chain is simultaneously on rate-limit cooldown
   if (rateLimitEntries.length > 0 && nonRateLimitFailureCount === 0) {
     const earliest = [...rateLimitEntries].sort((a, b) => a.remainingMs - b.remainingMs)[0];
-    throw new RateLimitCooldownError(earliest.providerName, earliest.remainingMs);
+    throw new RateLimitCooldownError(
+      earliest.providerName,
+      earliest.remainingMs,
+      failureSummary || undefined
+    );
   }
 
+  if (failureSummary) {
+    throw new Error(failureSummary);
+  }
   if (lastError) {
     throw new Error(sanitizeUserFacingError(lastError.message));
   }
@@ -1987,6 +2104,7 @@ async function streamSingleAttempt(params: {
   isFree?: boolean;
   switchBadge?: string;
   notices: string[];
+  directChatQa?: boolean;
   signal: AbortSignal;
   onProgress: SendChatParams['onProgress'];
 }): Promise<{ content: string; reasoning: string; usage: TokenUsageStats }> {
@@ -2002,12 +2120,14 @@ async function streamSingleAttempt(params: {
     isFree,
     switchBadge,
     notices,
+    directChatQa,
     signal,
     onProgress,
   } = params;
 
-  const thinkingInstruction =
-    settings.thinkingLevel === 'high'
+  const thinkingInstruction = directChatQa
+    ? ''
+    : settings.thinkingLevel === 'high'
       ? '\nThink step-by-step carefully before finalizing code or architectural decisions.'
       : settings.thinkingLevel === 'off'
         ? '\nRespond concisely and directly without long preambles.'
