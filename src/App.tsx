@@ -132,6 +132,7 @@ import {
   parseGuideStepsFromReply,
   pickBestVisionProvider,
   readDocumentAttachment,
+  submitClarificationSelection,
 } from './lib/mediaAnalyzer';
 import {
   discoverLivePollinationsModels,
@@ -454,7 +455,9 @@ export function App({ initialUiMode }: AppProps) {
       void runPrompt(
         queued.prompt,
         queued.mode,
-        queued.assistantMsgId ? { replaceAssistantMsgId: queued.assistantMsgId } : undefined
+        queued.assistantMsgId
+          ? { replaceAssistantMsgId: queued.assistantMsgId, skipClarification: true }
+          : { skipClarification: true }
       );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1239,6 +1242,7 @@ export function App({ initialUiMode }: AppProps) {
       explicitBlueprint?: AppBlueprint | null;
       explicitScreenshot?: ImageAttachment | null;
       skipClarification?: boolean;
+      initialAssistantContent?: string;
     }
   ) => {
     const activeBp =
@@ -1471,7 +1475,7 @@ export function App({ initialUiMode }: AppProps) {
                   m.id === targetReplaceId
                     ? {
                         ...m,
-                        content: '',
+                        content: options?.initialAssistantContent || '',
                         reasoning: '',
                         error: undefined,
                         cooldownInfo: undefined,
@@ -1479,6 +1483,9 @@ export function App({ initialUiMode }: AppProps) {
                         fallbackNotices: undefined,
                         agentSteps: undefined,
                         githubPush: undefined,
+                        easyProgress: expandedEasy
+                          ? mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
+                          : undefined,
                         providerId: selection.providerId,
                         providerName: activeProvider?.name || selection.providerId,
                         modelId: selection.modelId,
@@ -1745,6 +1752,21 @@ export function App({ initialUiMode }: AppProps) {
           onCooldownTick: (sec, pName) => {
             setCooldownSeconds(sec);
             setCooldownProviderName(pName);
+            if (expandedEasy && targetThreadId) {
+              createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+                content:
+                  sec > 0
+                    ? `Building ${expandedEasy.appTitle}... (Free lane busy — auto-resuming in ${sec}s)`
+                    : `Building ${expandedEasy.appTitle}...`,
+                easyProgress: {
+                  ...mapAgentStepToFriendlyStage(1, 11, false, expandedEasy.appTitle),
+                  label:
+                    sec > 0
+                      ? `Free lane busy (${sec}s) — auto-resuming…`
+                      : 'Idea samajh rahe hain...',
+                },
+              });
+            }
           },
           onGitHubPushUpdate: (summary) => {
             createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
@@ -1894,6 +1916,7 @@ export function App({ initialUiMode }: AppProps) {
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
           content: '',
           reasoning: '',
+          easyProgress: undefined,
           switchBadge: undefined,
           fallbackNotices: undefined,
           cooldownInfo: {
@@ -2568,29 +2591,19 @@ export function App({ initialUiMode }: AppProps) {
               onUndoCheckpoint={handleUndoLastCheckpoint}
               onOpenApiKeys={handleOpenSettingsApiKeys}
               onSelectClarification={(messageId, option) => {
-                let nextBuildPrompt = '';
-                setThreads((prev) =>
-                  prev.map((t) => ({
-                    ...t,
-                    messages: t.messages.map((m) => {
-                      if (m.id === messageId && m.clarificationCard) {
-                        nextBuildPrompt = `${m.clarificationCard.originalPrompt}\n\nSelected Option: ${option.title} — ${option.expandedPromptDetail}`;
-                        return {
-                          ...m,
-                          clarificationCard: {
-                            ...m.clarificationCard,
-                            selectedOptionId: option.id,
-                            selectedLabel: option.title,
-                          },
-                        };
-                      }
-                      return m;
-                    }),
-                  }))
+                if (isSendingRef.current || streamingMsgId) return;
+                const { nextThreads, buildPrompt } = submitClarificationSelection(
+                  threads,
+                  messageId,
+                  option
                 );
-                if (nextBuildPrompt) {
-                  void runPrompt(nextBuildPrompt, 'agent-pipeline', { skipClarification: true });
-                }
+                if (!buildPrompt) return;
+                setThreads(nextThreads);
+                void runPrompt(buildPrompt, 'agent-pipeline', {
+                  replaceAssistantMsgId: messageId,
+                  skipClarification: true,
+                  initialAssistantContent: `Building ${option.title}...`,
+                });
               }}
               onInjectGeneratedImage={(file) => {
                 handleAddFiles([file]);

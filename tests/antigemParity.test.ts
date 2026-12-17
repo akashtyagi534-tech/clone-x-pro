@@ -29,7 +29,9 @@ import {
 } from '../src/lib/aiTeams';
 import {
   detectAmbiguousBuildPrompt,
+  expandBeginnerIdeaToBuildPrompt,
   looksLikeAppBuildRequest,
+  submitClarificationSelection,
 } from '../src/lib/mediaAnalyzer';
 import {
   connectFreeGeminiForAccount,
@@ -1178,5 +1180,90 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
       globalThis.fetch = origFetch;
       mock.restore();
     }
+  });
+
+  it('replaces clarification prompt text cleanly on Space Shooter selection, enables auto-retry by default, and hides stale 22% bar during cooldown', () => {
+    expect(DEFAULT_SETTINGS.autoRetryAfterCooldown).toBe(true);
+
+    const mock = installMockLocalStorage();
+    try {
+      // Simulate upgrading an earlier install that had stored autoRetryAfterCooldown: false
+      mock.store.set(
+        'clonex_pro_settings_v1',
+        JSON.stringify({ autoRetryAfterCooldown: false })
+      );
+      expect(loadSettings().autoRetryAfterCooldown).toBe(true);
+    } finally {
+      mock.restore();
+    }
+
+    const card = detectAmbiguousBuildPrompt('Koi Mili game Banakar batao')!;
+    expect(card).not.toBeNull();
+    const spaceOpt = card.options.find((o) => o.title === 'Space Shooter')!;
+    expect(spaceOpt).toBeDefined();
+
+    const initialThreads = [
+      {
+        id: 't_game',
+        title: 'Koi Mili game Banakar batao',
+        createdAt: 1,
+        updatedAt: 1,
+        messages: [
+          {
+            id: 'm_u1',
+            role: 'user' as const,
+            content: 'Koi Mili game Banakar batao',
+            createdAt: 1,
+          },
+          {
+            id: 'm_a1',
+            role: 'assistant' as const,
+            content: 'Bas ek option choose karein — select karte hi 11-Agent Builder turant app banana shuru kar dega!',
+            createdAt: 2,
+            clarificationCard: card,
+          },
+        ],
+      },
+    ];
+
+    const submitted = submitClarificationSelection(initialThreads, 'm_a1', spaceOpt);
+    expect(submitted.buildPrompt).toContain('Space Shooter');
+    const updatedMsg = submitted.nextThreads[0].messages[1];
+    expect(updatedMsg.content).toBe('Building Space Shooter...');
+    expect(updatedMsg.content).not.toContain('Bas ek option choose karein');
+    expect(updatedMsg.clarificationCard?.selectedLabel).toBe('Space Shooter');
+
+    // Duplicate selection click must not re-fire
+    const duplicateClick = submitClarificationSelection(submitted.nextThreads, 'm_a1', spaceOpt);
+    expect(duplicateClick.buildPrompt).toBeNull();
+
+    const expanded = expandBeginnerIdeaToBuildPrompt(submitted.buildPrompt!, 'flutter');
+    expect(expanded.appTitle).toBe('Space Shooter');
+
+    const submittedHtml = renderToString(
+      createElement(ChatMessageView, {
+        message: updatedMsg,
+      })
+    );
+    expect(submittedHtml).toContain('Preferences Submitted');
+    expect(submittedHtml).toContain('Building Space Shooter...');
+    expect(submittedHtml).not.toContain('Bas ek option choose karein');
+
+    // During RateLimitCooldownError recovery, stale 22% bar must not remain stuck alongside cooldown countdown
+    const cooldownHtml = renderToString(
+      createElement(ChatMessageView, {
+        message: {
+          ...updatedMsg,
+          content: '',
+          easyProgress: { currentStage: 1, label: 'Idea samajh rahe hain...', done: false, appTitle: 'Space Shooter' },
+          cooldownInfo: { seconds: 41, providerName: 'Pollinations Free (Keyless)' },
+        },
+        activeCooldownSeconds: 41,
+        autoRetryAfterCooldown: true,
+        onToggleAutoRetry: () => {},
+      })
+    );
+    expect(cooldownHtml).toContain('41s');
+    expect(cooldownHtml).not.toContain('Idea samajh rahe hain');
   });
 });

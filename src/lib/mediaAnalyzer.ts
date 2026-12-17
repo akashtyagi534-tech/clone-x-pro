@@ -2,6 +2,8 @@ import { analyzeAppArchive, formatBlueprintForAgents } from './appCloner';
 import { isProviderConnected } from './catalog';
 import type {
   CatalogProvider,
+  ChatThread,
+  ClarificationOption,
   ClarificationQuestionCard,
   DocumentAttachment,
   EasyStageStatus,
@@ -357,27 +359,31 @@ export function expandBeginnerIdeaToBuildPrompt(
   const resolvedStack = inferEasyStackForIdea(idea, targetStack);
   const lower = idea.toLowerCase();
 
+  const selectedOptMatch = idea.match(/Selected Option:\s*([^\n—-]+)/i);
   let domainHint =
     '3–4 complete mobile screens, warm dark obsidian palette (#0b0d12 / #38bdf8 / #10b981), clean icons, realistic sample seed data, and responsive touch buttons';
   let suggestedTitle = 'My Smart App';
 
+  if (selectedOptMatch?.[1]?.trim()) {
+    suggestedTitle = selectedOptMatch[1].trim().slice(0, 36);
+  }
   if (/(bill|dukan|shop|store|invoice|khata|hisab|kirana|pos|gst)/i.test(lower)) {
-    suggestedTitle = 'Dukan Bill Book';
+    if (!selectedOptMatch?.[1]) suggestedTitle = 'Dukan Bill Book';
     domainHint =
       'Quick Bill Calculator screen with item cart + GST toggle, Customer Khata/Udhar list, Daily Sales Summary dashboard with mock items in INR, Save/Print Receipt button, and WhatsApp bill text share';
-  } else if (/(game|racing|car|runner|arcade|puzzle|snake|flappy|ludo)/i.test(lower)) {
-    suggestedTitle = 'Turbo Mini Game';
+  } else if (/(game|racing|car|runner|arcade|puzzle|snake|flappy|ludo|shooter|space)/i.test(lower)) {
+    if (!selectedOptMatch?.[1]) suggestedTitle = 'Turbo Mini Game';
     domainHint =
-      'HTML5 Canvas 60fps playable game right inside index.html with responsive left/right/jump touch controls for mobile screens, live score + high score localStorage persistence, sound effects toggle, pause overlay, and instant Restart button';
+      'HTML5 Canvas 60fps playable game right inside index.html with responsive left/right/jump/drag touch controls for mobile screens, live score + high score localStorage persistence, sound effects toggle, pause overlay, and instant Restart button';
   } else if (/(expense|budget|money|wallet|finance|kharcha)/i.test(lower)) {
-    suggestedTitle = 'Budget & Kharcha Tracker';
+    if (!selectedOptMatch?.[1]) suggestedTitle = 'Budget & Kharcha Tracker';
     domainHint =
       'Monthly Budget Ring, Add Income/Expense sheet with categories, Transaction History with search, and CSV summary card pre-filled with realistic sample entries';
   } else if (/(study|note|quiz|exam|school|coaching|student|todo|habit|task)/i.test(lower)) {
-    suggestedTitle = 'Smart Study & Habit App';
+    if (!selectedOptMatch?.[1]) suggestedTitle = 'Smart Study & Habit App';
     domainHint =
       'Daily Checklist & Pomodoro Timer, interactive Progress Bar, Flashcard/Notes tab with localStorage save, and motivating Streak counter';
-  } else if (idea.length > 0) {
+  } else if (!selectedOptMatch?.[1] && idea.length > 0) {
     suggestedTitle = idea.replace(/^(mujhe|ek|make|build|create|bana[oa]?)\s+/i, '').slice(0, 32) || 'My Smart App';
   }
 
@@ -554,6 +560,55 @@ export function detectAmbiguousBuildPrompt(
       },
     ],
   };
+}
+
+/**
+ * Synchronously marks a clarification card as submitted (`Preferences Submitted`),
+ * replaces its placeholder prompt text with `Building <option>...`, and returns the exact
+ * resolved build prompt so React batching can never drop or delay launching the builder.
+ */
+export function submitClarificationSelection(
+  threads: ChatThread[],
+  messageId: string,
+  option: ClarificationOption
+): {
+  nextThreads: ChatThread[];
+  buildPrompt: string | null;
+} {
+  let buildPrompt: string | null = null;
+  for (const t of threads) {
+    const targetMsg = t.messages.find((m) => m.id === messageId);
+    if (targetMsg?.clarificationCard) {
+      if (targetMsg.clarificationCard.selectedOptionId) {
+        return { nextThreads: threads, buildPrompt: null };
+      }
+      buildPrompt = `${targetMsg.clarificationCard.originalPrompt}\n\nSelected Option: ${option.title} — ${option.expandedPromptDetail}`;
+      break;
+    }
+  }
+
+  if (!buildPrompt) {
+    return { nextThreads: threads, buildPrompt: null };
+  }
+
+  const nextThreads = threads.map((t) => ({
+    ...t,
+    messages: t.messages.map((m) =>
+      m.id === messageId && m.clarificationCard
+        ? {
+            ...m,
+            content: `Building ${option.title}...`,
+            clarificationCard: {
+              ...m.clarificationCard,
+              selectedOptionId: option.id,
+              selectedLabel: option.title,
+            },
+          }
+        : m
+    ),
+  }));
+
+  return { nextThreads, buildPrompt };
 }
 
 export function buildTutorSystemPrompt(): string {

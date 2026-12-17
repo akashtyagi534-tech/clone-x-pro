@@ -306,7 +306,7 @@ export function ChatMessageView({
         )}
 
         {/* Beginner Easy Mode Progress Bar & One-Tap Finish Card */}
-        {message.easyProgress && (
+        {message.easyProgress && !message.cooldownInfo && !message.error && (
           <EasyProgressCard
             status={message.easyProgress}
             generatedFilesCount={message.generatedFilesCount}

@@ -135,7 +135,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   googleOAuthClientId: '',
   useFreeBuiltInMode: true,
   autoFallbackProviders: true,
-  autoRetryAfterCooldown: false,
+  autoRetryAfterCooldown: true,
   turboMode: false,
   thinkingLevel: 'high',
   targetStack: 'flutter',
@@ -230,6 +230,16 @@ export function saveCustomProviders(list: CustomProviderDefinition[]): void {
 
 export function loadSettings(): AppSettings {
   const stored = readJson<Partial<AppSettings>>(KEYS.SETTINGS, {});
+  let migratedAutoRetry = stored.autoRetryAfterCooldown;
+  try {
+    const migFlag = 'clonex_pro_autoretry_v67_migrated';
+    if (localStorage.getItem(migFlag) !== '1') {
+      migratedAutoRetry = true;
+      localStorage.setItem(migFlag, '1');
+    }
+  } catch {
+    // Ignore storage unavailable
+  }
   const presets = stored.freeEndpointPresets?.length
     ? stored.freeEndpointPresets.map((ep) =>
         ep.id === 'pollinations-free' || ep.baseUrl.includes('text.pollinations.ai')
@@ -240,6 +250,8 @@ export function loadSettings(): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    autoRetryAfterCooldown:
+      migratedAutoRetry !== undefined ? migratedAutoRetry : true,
     appLanguage: stored.appLanguage || 'hinglish',
     translateRepliesWithAi:
       stored.translateRepliesWithAi !== undefined ? stored.translateRepliesWithAi : true,

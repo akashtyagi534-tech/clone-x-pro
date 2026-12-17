@@ -568,7 +568,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     let stepResult: AutoFailoverResult | null = null;
     const passImages = Boolean(imageAttachments?.length && def.id <= 4);
 
-    while (attempt < 2) {
+    while (attempt < 3) {
       attempt++;
       try {
         stepResult = await executeWithAutoFailover({
@@ -618,7 +618,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       } catch (err) {
         if ((err as Error).name === 'AbortError') throw err;
         // executeWithAutoFailover throws RateLimitCooldownError ONLY when every Ready provider in the chain is simultaneously on cooldown.
-        if (err instanceof RateLimitCooldownError && attempt < 2) {
+        if (err instanceof RateLimitCooldownError && attempt < 3) {
           let remaining = err.cooldownSeconds;
           while (remaining > 0) {
             steps[i] = {

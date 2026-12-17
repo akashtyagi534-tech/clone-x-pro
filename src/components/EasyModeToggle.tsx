@@ -366,7 +366,7 @@ export function EasyProgressCard({
                 size={14}
                 color={completed ? '#34d399' : active ? '#38bdf8' : '#475569'}
               />
-              <span>{st.label}</span>
+              <span>{active && status.label ? status.label : st.label}</span>
             </div>
           );
         })}
