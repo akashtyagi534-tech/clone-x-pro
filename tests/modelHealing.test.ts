@@ -83,6 +83,7 @@ describe('Model self-healing & live validation', () => {
     expect(isChatCapableModelId('gemini-2.5-flash')).toBe(true);
     expect(isChatCapableModelId('llama-3.3-70b-versatile')).toBe(true);
     expect(isChatCapableModelId('Qwen/Qwen2.5-VL-7B-Instruct:fastest')).toBe(true);
+    expect(isChatCapableModelId('canopylabs/orpheus-v1-english')).toBe(false);
 
     const gemini = parseModelsPayload({
       models: [
@@ -129,6 +130,12 @@ describe('Model self-healing & live validation', () => {
     expect(isModelUnavailableError(404, 'HTTP 404: model not found')).toBe(true);
     expect(isModelUnavailableError(400, 'The model `gemini-1.0-pro` is deprecated')).toBe(true);
     expect(isModelUnavailableError(400, 'unknown model: foo')).toBe(true);
+    expect(
+      isModelUnavailableError(
+        400,
+        'The model `canopylabs/orpheus-v1-english` requires terms acceptance. Please have the org admin accept the term'
+      )
+    ).toBe(true);
     expect(isModelUnavailableError(500, 'internal server error')).toBe(false);
     expect(isModelUnavailableError(400, 'invalid request body')).toBe(false);
   });

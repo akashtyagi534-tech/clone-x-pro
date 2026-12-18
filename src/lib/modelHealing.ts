@@ -103,7 +103,7 @@ export function parseModelsPayload(payload: unknown): CatalogModel[] {
 }
 
 const NON_CHAT_MODEL_HINTS =
-  /(embedding|embed-|whisper|(?:^|[-_/])tts(?:$|[-_/])|text-to-speech|speech-|native-audio|(?:^|[-_/])audio(?:$|[-_/])|(?:^|[-_/])live(?:$|[-_/])|realtime|moderation|dall-e|gpt-image|(?:^|[-_/])imagen(?:$|[-_/])|stable-diffusion|(?:^|[-_/])image(?:$|[-_/])|(?:^|[-_/])veo(?:$|[-_/])|(?:^|[-_/])video(?:$|[-_/])|rerank|guard|aqa|sora|computer-use|robotics)/i;
+  /(embedding|embed-|whisper|(?:^|[-_/])tts(?:$|[-_/])|text-to-speech|speech-|native-audio|(?:^|[-_/])audio(?:$|[-_/])|(?:^|[-_/])live(?:$|[-_/])|realtime|moderation|dall-e|gpt-image|(?:^|[-_/])imagen(?:$|[-_/])|stable-diffusion|(?:^|[-_/])image(?:$|[-_/])|(?:^|[-_/])veo(?:$|[-_/])|(?:^|[-_/])video(?:$|[-_/])|rerank|guard|aqa|sora|computer-use|robotics|orpheus|playai|playht|cartesia|sonic-|deepgram|assemblyai|transcribe|eleven_|eleven-)/i;
 
 export function isChatCapableModelId(modelId: string): boolean {
   return Boolean(modelId && modelId.trim()) && !NON_CHAT_MODEL_HINTS.test(modelId);
@@ -340,7 +340,7 @@ export async function healProviderModelSelection(params: {
 export function isModelUnavailableError(status: number, message: string): boolean {
   const lower = (message || '').toLowerCase();
   if (
-    /(model[_ ]?not[_ ]?found|unknown model|invalid model|model .* (?:not|un)supported|does not exist|decommissioned|deprecated|no longer available|model [`'"]?[a-z0-9._/-]+[`'"]? not found)/i.test(
+    /(model[_ ]?not[_ ]?found|unknown model|invalid model|model .* (?:not|un)supported|does not exist|decommissioned|deprecated|no longer available|model [`'"]?[a-z0-9._/-]+[`'"]? not found|requires terms acceptance|terms of service|model .* requires .* accept|not available in your (?:region|country)|model .* is not available)/i.test(
       lower
     )
   ) {
