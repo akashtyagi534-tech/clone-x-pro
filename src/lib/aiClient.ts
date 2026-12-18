@@ -1899,8 +1899,8 @@ async function executeWithAutoFailoverInternal(
     if (status === 429 || status === 402 || isRateLimitLikeMessage(combinedMsg)) {
       return 'Busy (429)';
     }
-    if (isInvalidModelError(status, combinedMsg)) {
-      return 'Model Unavailable';
+    if (isModelUnavailableError(status, combinedMsg)) {
+      return `Model Unavailable${status ? ` (${status})` : ''}`;
     }
     if (err instanceof RequestTimeoutError) {
       return 'Timed Out';
@@ -1908,7 +1908,12 @@ async function executeWithAutoFailoverInternal(
     if (isNetworkConnectionError(err, combinedMsg)) {
       return 'Network Error';
     }
-    return status ? `HTTP ${status}` : sanitizeUserFacingError((err as Error)?.message || 'Failed');
+    const detail = sanitizeUserFacingError(combinedMsg || (err as Error)?.message || '')
+      .replace(/^HTTP \d{3}:\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 110);
+    return status ? `HTTP ${status}${detail ? ` · ${detail}` : ''}` : detail || 'Failed';
   };
 
   for (let ci = 0; ci < candidates.length; ci++) {
@@ -2522,6 +2527,7 @@ async function streamSingleAttempt(params: {
 
   const NETWORK_BACKOFF_DELAYS_MS = [2000, 4000];
   let retryCount = 0;
+  let retriedGeminiWithoutThoughts = false;
 
   while (true) {
     rawContent = '';
@@ -2576,6 +2582,43 @@ async function streamSingleAttempt(params: {
           ? transportErr.responseBody
           : (transportErr as Error).message;
       const combined = `${(transportErr as Error).message} ${errBody}`;
+
+      // Gemini can reject the optional thinkingConfig with HTTP 400 on some models/keys.
+      // Retry once with the minimal generation config instead of failing the provider.
+      if (
+        provider.protocol === 'gemini' &&
+        transportErr instanceof HttpStatusError &&
+        transportErr.status === 400 &&
+        !retriedGeminiWithoutThoughts &&
+        !isPermissionOrAuthError(errStatus, combined)
+      ) {
+        try {
+          const parsedBody = JSON.parse(spec.body) as {
+            generationConfig?: Record<string, unknown>;
+          };
+          if (parsedBody.generationConfig && 'thinkingConfig' in parsedBody.generationConfig) {
+            delete parsedBody.generationConfig.thinkingConfig;
+            spec.body = JSON.stringify(parsedBody);
+            retriedGeminiWithoutThoughts = true;
+            onProgress({
+              content: '',
+              reasoning: '',
+              statusPhase: 'Retrying Gemini with minimal config…',
+              providerId: provider.id,
+              providerName: provider.name,
+              modelId,
+              isFree,
+              keyLabel,
+              switchBadge,
+              fallbackNotices: [...notices],
+            });
+            continue;
+          }
+        } catch {
+          // Malformed request body — fall through to normal error handling.
+        }
+      }
+
       // Retry the same provider only for genuine connection drops / timeouts.
       // HTTP 429 / 5xx must rotate keys or fail over to the next provider immediately
       // instead of waiting here (zero unnecessary delay unless every provider is exhausted).
