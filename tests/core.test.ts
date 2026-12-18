@@ -81,7 +81,12 @@ import {
   parsePollinationsModelsResponse,
   pickHealthyPollinationsModel,
 } from '../src/lib/pollinationsDiscovery';
-import { formatElapsedDuration, stripMarkdownForSpeech } from '../src/lib/voice';
+import {
+  NEURAL_SPEECH_RATE,
+  formatElapsedDuration,
+  resolveSpeechRate,
+  stripMarkdownForSpeech,
+} from '../src/lib/voice';
 import { APP_VERSION } from '../src/version';
 import {
   DEFAULT_PROVIDER_CONFIGS,
@@ -411,8 +416,23 @@ describe('11-Agent Pipeline, Flutter Stack, Voice & Cooldown Helpers', () => {
     expect(formatElapsedDuration(134_000)).toBe('2m 14s');
     const clean = stripMarkdownForSpeech('## Hello\nUse `flutter run` ```dart\nvoid main(){}\n```');
     expect(clean).toContain('Hello');
-    expect(clean).toContain('Code snippet included.');
+    expect(clean).toContain('Yahan code diya gaya hai.');
     expect(clean).not.toContain('```');
+
+    const natural = stripMarkdownForSpeech(
+      '**Bhai** 🚀 dekho https://example.com/demo aur mail karo a@b.com\n- pehla point\n- dusra point'
+    );
+    expect(natural).not.toContain('**');
+    expect(natural).not.toContain('🚀');
+    expect(natural).not.toContain('https://');
+    expect(natural).not.toContain('a@b.com');
+    expect(natural).toContain('pehla point');
+    expect(natural).toContain('dusra point');
+
+    expect(resolveSpeechRate(0.5)).toBe(0.85);
+    expect(resolveSpeechRate(1.5)).toBe(1.2);
+    expect(resolveSpeechRate(1.05)).toBe(1.05);
+    expect(resolveSpeechRate(undefined)).toBe(NEURAL_SPEECH_RATE);
   });
 
   it('extracts <<<FILE>>> blocks and rejects path traversal', () => {

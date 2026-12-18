@@ -17,11 +17,18 @@ interface NativeSpeechPlugin {
 
 const NativeSpeech = registerPlugin<NativeSpeechPlugin>('NativeSpeech');
 
-export const NEURAL_SPEECH_RATE = 0.92;
+export const NEURAL_SPEECH_RATE = 0.96;
 export const NATURAL_CLAUSE_PAUSE_MS = 300;
 const EDGE_TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const EDGE_SEC_MS_GEC_VERSION = '1-130.0.2849.68';
 const WIN_EPOCH_OFFSET_SEC = 11644473600;
+
+/** Clamps the user's voice speed setting to the supported 0.85x-1.2x range. */
+export function resolveSpeechRate(speed?: number): number {
+  const value = Number(speed);
+  if (!Number.isFinite(value) || value <= 0) return NEURAL_SPEECH_RATE;
+  return Math.min(1.2, Math.max(0.85, value));
+}
 
 export interface NeuralVoiceContext {
   googleApiKey?: string;
@@ -30,6 +37,8 @@ export interface NeuralVoiceContext {
   elevenLabsApiKey?: string;
   preferredGender?: 'female' | 'male';
   appLanguage?: 'en' | 'hi' | 'hinglish';
+  /** Speaking speed 0.85x-1.2x (Settings voice slider). */
+  speed?: number;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -58,14 +67,42 @@ interface SpeechRecognitionLike {
 
 export function stripMarkdownForSpeech(markdown: string): string {
   if (!markdown) return '';
-  return markdown
-    .replace(/```[\s\S]*?```/g, ' Code snippet included. ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_~>-]{1,3}/g, ' ')
-    .replace(/\s+/g, ' ')
+  let text = markdown;
+
+  // Fenced code blocks are not read aloud - just announce them.
+  text = text.replace(/```[\s\S]*?```/g, ' Yahan code diya gaya hai. ');
+  // Inline code keeps the words, drops the backticks.
+  text = text.replace(/`([^`]+)`/g, '$1');
+  // Images / links -> label only.
+  text = text.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1');
+  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1');
+  // Bare URLs and emails should never be spelled out.
+  text = text.replace(/\bhttps?:\/\/\S+/gi, ' ');
+  text = text.replace(/\bwww\.\S+/gi, ' ');
+  text = text.replace(/\b[\w.+-]+@[\w-]+\.[\w.]+\b/g, ' ');
+  // Raw HTML tags.
+  text = text.replace(/<\/?[a-z][^>]*>/gi, ' ');
+  // Headings, quotes, horizontal rules, tables.
+  text = text.replace(/^#{1,6}\s+/gm, '');
+  text = text.replace(/^\s*>\s?/gm, '');
+  text = text.replace(/^\s*[-*_]{3,}\s*$/gm, '. ');
+  text = text.replace(/\s*\|\s*/g, ', ');
+  // Bullets and numbered lists become sentence breaks so the voice pauses naturally.
+  text = text.replace(/^\s*(?:[-*+•]|\d+[.)])\s+/gm, '. ');
+  // Bold / italic / strikethrough markers.
+  text = text.replace(/[*_~]{1,3}/g, '');
+  // Emojis & pictographs.
+  text = text.replace(
+    /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{2B00}-\u{2BFF}]/gu,
+    ''
+  );
+  // Tidy punctuation so it reads like speech, not markup.
+  text = text.replace(/\.{3,}/g, '…');
+  text = text.replace(/\s+([.,;:!?।])/g, '$1');
+  text = text.replace(/([.,;:!?।])\1+/g, '$1');
+  return text
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
@@ -222,7 +259,7 @@ async function synthesizeGoogleNeural2(
         voice: { languageCode, name: voiceName },
         audioConfig: {
           audioEncoding: 'MP3',
-          speakingRate: NEURAL_SPEECH_RATE,
+          speakingRate: resolveSpeechRate(ctx.speed),
           pitch: 0,
         },
       }),
@@ -290,7 +327,7 @@ async function synthesizeOpenAiNeural(
         model: 'tts-1',
         voice: ctx.preferredGender === 'male' ? 'onyx' : 'nova',
         input: text,
-        speed: NEURAL_SPEECH_RATE,
+        speed: resolveSpeechRate(ctx.speed),
         response_format: 'mp3',
       }),
     });
@@ -316,7 +353,8 @@ function escapeXml(s: string): string {
 async function synthesizeBrowserEdgeNeural(
   text: string,
   edgeVoice: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  ratePercent = '-4%'
 ): Promise<string | null> {
   if (typeof WebSocket === 'undefined' || typeof crypto === 'undefined' || !crypto.subtle) {
     return null;
@@ -367,7 +405,7 @@ async function synthesizeBrowserEdgeNeural(
         );
         const reqId = (crypto.randomUUID?.() || `${Date.now()}`).replace(/-/g, '');
         const lang = edgeVoice.slice(0, 5) || 'hi-IN';
-        const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${lang}'><voice name='${edgeVoice}'><prosody pitch='+0Hz' rate='-8%' volume='+0%'>${escapeXml(text)}</prosody></voice></speak>`;
+        const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${lang}'><voice name='${edgeVoice}'><prosody pitch='+0Hz' rate='${ratePercent}' volume='+0%'>${escapeXml(text)}</prosody></voice></speak>`;
         ws.send(`X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n${ssml}`);
       };
 
@@ -415,32 +453,17 @@ export async function synthesizeNeuralSpeechAudio(
 ): Promise<{ src: string; engine: string } | null> {
   if (signal.aborted || !chunk.trim()) return null;
   const profile = selectNeuralVoiceForChunk(chunk, ctx.preferredGender, ctx.appLanguage);
+  const speechRate = resolveSpeechRate(ctx.speed);
+  const edgeRatePercent = `${Math.round((speechRate - 1) * 100)}%`;
 
-  // 1. Google Cloud Text-to-Speech Neural2 (hi-IN-Neural2-A / hi-IN-Neural2-B / en-IN-Neural2-A)
-  const googleSrc = await synthesizeGoogleNeural2(
-    chunk,
-    profile.languageCode,
-    profile.googleNeural2Voice,
-    ctx,
-    signal
-  );
-  if (googleSrc) return { src: googleSrc, engine: 'google-neural2' };
-
-  // 2. ElevenLabs Neural Multilingual v2 (if key configured)
-  const elevenSrc = await synthesizeElevenLabsNeural(chunk, ctx, signal);
-  if (elevenSrc) return { src: elevenSrc, engine: 'elevenlabs-neural' };
-
-  // 3. OpenAI Neural TTS (tts-1 / nova at 0.92x if key configured)
-  const oaiSrc = await synthesizeOpenAiNeural(chunk, ctx, signal);
-  if (oaiSrc) return { src: oaiSrc, engine: 'openai-neural' };
-
-  // 4. Keyless Microsoft Edge Neural TTS via native Android WebSocket bridge (hi-IN-SwaraNeural / en-IN-NeerjaNeural)
+  // 1. PRIMARY: keyless Edge Neural TTS via the native Android WebSocket bridge
+  //    (hi-IN-SwaraNeural female / hi-IN-MadhurNeural male, selectable in Settings).
   if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeSpeech')) {
     try {
       const nativeRes = await NativeSpeech.synthesizeEdgeTts({
         text: chunk,
         voice: profile.edgeNeuralVoice,
-        rate: '-8%',
+        rate: edgeRatePercent,
       });
       if (nativeRes.audioBase64) {
         return {
@@ -449,13 +472,36 @@ export async function synthesizeNeuralSpeechAudio(
         };
       }
     } catch {
-      // Try WebSocket fallback below
+      // Fall through to the next neural engine
     }
   }
 
-  // 5. Web Edge Neural TTS fallback
-  const browserEdgeSrc = await synthesizeBrowserEdgeNeural(chunk, profile.edgeNeuralVoice, signal);
+  // 2. Gemini Neural Audio / Google Cloud Neural2 (only when a Gemini key is connected).
+  const googleSrc = await synthesizeGoogleNeural2(
+    chunk,
+    profile.languageCode,
+    profile.googleNeural2Voice,
+    { ...ctx, speed: speechRate },
+    signal
+  );
+  if (googleSrc) return { src: googleSrc, engine: 'google-neural2' };
+
+  // 3. Web Edge Neural TTS (browser preview).
+  const browserEdgeSrc = await synthesizeBrowserEdgeNeural(
+    chunk,
+    profile.edgeNeuralVoice,
+    signal,
+    edgeRatePercent
+  );
   if (browserEdgeSrc) return { src: browserEdgeSrc, engine: 'edge-neural-web' };
+
+  // 4. ElevenLabs Neural Multilingual v2 (if key configured)
+  const elevenSrc = await synthesizeElevenLabsNeural(chunk, ctx, signal);
+  if (elevenSrc) return { src: elevenSrc, engine: 'elevenlabs-neural' };
+
+  // 5. OpenAI Neural TTS (if key configured)
+  const oaiSrc = await synthesizeOpenAiNeural(chunk, ctx, signal);
+  if (oaiSrc) return { src: oaiSrc, engine: 'openai-neural' };
 
   return null;
 }
@@ -487,7 +533,7 @@ function unlockAudioPlayback(): void {
   }
 }
 
-function playAudioSource(src: string, signal: AbortSignal): Promise<void> {
+function playAudioSource(src: string, signal: AbortSignal, rate = NEURAL_SPEECH_RATE): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted || typeof Audio === 'undefined') {
       resolve();
@@ -498,7 +544,7 @@ function playAudioSource(src: string, signal: AbortSignal): Promise<void> {
     audio.muted = false;
     audio.src = src;
     activeAudioEl = audio;
-    audio.playbackRate = NEURAL_SPEECH_RATE;
+    audio.playbackRate = rate;
     (audio as unknown as { preservesPitch?: boolean }).preservesPitch = true;
 
     let done = false;
@@ -552,7 +598,8 @@ async function speakChunkNativeFallback(chunk: string, signal: AbortSignal): Pro
 
 async function speakChunkWebNaturalFallback(
   chunk: string,
-  signal: AbortSignal
+  signal: AbortSignal,
+  rate = NEURAL_SPEECH_RATE
 ): Promise<boolean> {
   if (
     Capacitor.isNativePlatform() ||
@@ -571,7 +618,7 @@ async function speakChunkWebNaturalFallback(
     );
     if (naturalVoice) u.voice = naturalVoice;
     u.lang = /[\u0900-\u097F]/.test(chunk) ? 'hi-IN' : 'en-IN';
-    u.rate = NEURAL_SPEECH_RATE;
+    u.rate = rate;
     let settled = false;
     const done = (ok: boolean) => {
       if (settled) return;
@@ -625,6 +672,7 @@ export async function speakMessageAloud(
 
   let spokenChunks = 0;
   const failureReasons = new Set<string>();
+  const speechRate = resolveSpeechRate(voiceContext.speed);
 
   try {
     let prefetched = synthesizeNeuralSpeechAudio(chunks[0], voiceContext, controller.signal);
@@ -639,14 +687,18 @@ export async function speakMessageAloud(
       if (controller.signal.aborted) break;
 
       if (currentAudio) {
-        await playAudioSource(currentAudio.src, controller.signal);
+        await playAudioSource(currentAudio.src, controller.signal, speechRate);
         spokenChunks += 1;
       } else {
         const nativeOk = await speakChunkNativeFallback(chunks[i], controller.signal);
         if (nativeOk) {
           spokenChunks += 1;
         } else {
-          const webOk = await speakChunkWebNaturalFallback(chunks[i], controller.signal);
+          const webOk = await speakChunkWebNaturalFallback(
+            chunks[i],
+            controller.signal,
+            speechRate
+          );
           if (webOk) {
             spokenChunks += 1;
           } else {

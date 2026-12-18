@@ -156,6 +156,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   targetStack: 'html5',
   flutterConfig: { ...DEFAULT_FLUTTER_CONFIG },
   selfUpgradeRepo: 'akashtyagi534-tech/clone-x-pro',
+  voiceGender: 'female',
+  voiceSpeed: 0.96,
   appLanguage: 'hinglish',
   translateRepliesWithAi: true,
   themePreset: 'obsidian-pro',
@@ -268,6 +270,7 @@ export function loadSettings(): AppSettings {
     ...DEFAULT_SETTINGS,
     ...stored,
     flutterConfig: { ...DEFAULT_FLUTTER_CONFIG, ...(stored.flutterConfig || {}) },
+    voiceSpeed: Math.min(1.2, Math.max(0.85, Number(stored.voiceSpeed) || 0.96)),
     smartRoutingEnabled:
       stored.smartRoutingEnabled !== undefined ? stored.smartRoutingEnabled : true,
     autoRetryAfterCooldown:

@@ -987,6 +987,43 @@ export function SettingsModal({
             >
               🔊 Test Voice
             </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600 }}>Voice</span>
+              <button
+                type="button"
+                className={settings.voiceGender === 'male' ? 'cx-secondary-btn' : 'cx-primary-btn'}
+                style={{ padding: '5px 10px', fontSize: 11.5 }}
+                onClick={() => update({ voiceGender: 'female' })}
+              >
+                👩 Female
+              </button>
+              <button
+                type="button"
+                className={settings.voiceGender === 'male' ? 'cx-primary-btn' : 'cx-secondary-btn'}
+                style={{ padding: '5px 10px', fontSize: 11.5 }}
+                onClick={() => update({ voiceGender: 'male' })}
+              >
+                👨 Male
+              </button>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 600, flexShrink: 0 }}>Speed</span>
+              <input
+                type="range"
+                min={0.85}
+                max={1.2}
+                step={0.01}
+                value={settings.voiceSpeed ?? 0.96}
+                onChange={(e) => update({ voiceSpeed: Number(e.target.value) })}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <span
+                className="cx-mono"
+                style={{ fontSize: 11, width: 42, textAlign: 'right', flexShrink: 0 }}
+              >
+                {(settings.voiceSpeed ?? 0.96).toFixed(2)}x
+              </span>
+            </div>
           </div>
 
           {/* Signed Release Keystore Manager */}

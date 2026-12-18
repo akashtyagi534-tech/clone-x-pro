@@ -713,8 +713,11 @@ export interface AppSettings {
   thinkingLevel: ThinkingLevel;
   targetStack: TargetStack;
   flutterConfig?: FlutterProjectConfig;
-  /** Repo that chat-driven self-upgrade patches (defaults to Clone X Pro itself). */
+  /** Self-upgrade patches this repo (defaults to Clone X Pro itself). */
   selfUpgradeRepo?: string;
+  /** Neural voice gender + speaking speed used by the Listen button. */
+  voiceGender?: 'female' | 'male';
+  voiceSpeed?: number;
   themePreset: ThemePreset;
   customTheme?: CustomThemeConfig;
   railway: RailwayConfig;

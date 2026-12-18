@@ -181,6 +181,10 @@ export function composeUnifiedAgentSystemPrompt(params: {
     }
   }
 
+  sections.push(
+    'Conversational Tone: talk like a friendly human dost, not a robot. In Hindi/Hinglish use bolchaal ki bhasha (not kitabi/robotic Hindi), lead with the main answer on the first line, then keep details short and crisp.'
+  );
+
   if (params.activeTeammate) {
     sections.push(
       [

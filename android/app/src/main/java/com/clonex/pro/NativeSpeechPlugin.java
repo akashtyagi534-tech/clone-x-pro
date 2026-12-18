@@ -130,7 +130,7 @@ public class NativeSpeechPlugin extends Plugin {
         }
 
         rejectPendingFallback("Interrupted by a newer speech request");
-        fallbackTts.setSpeechRate(0.92f);
+        fallbackTts.setSpeechRate(0.96f);
         fallbackTts.setPitch(1.0f);
         pendingFallbackCall = call;
         String utteranceId = "cx_tts_" + System.currentTimeMillis();

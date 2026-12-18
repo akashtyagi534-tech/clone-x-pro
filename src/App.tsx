@@ -2969,6 +2969,8 @@ export function App({ initialUiMode }: AppProps) {
       openaiApiKey: firstKey('openai'),
       elevenLabsApiKey: firstKey('elevenlabs'),
       appLanguage: settings.appLanguage,
+      preferredGender: settings.voiceGender === 'male' ? ('male' as const) : ('female' as const),
+      speed: settings.voiceSpeed ?? 0.96,
     };
   };
 
