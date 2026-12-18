@@ -2,7 +2,11 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 
 interface NativeSpeechPlugin {
   startListening(options: { language?: string }): Promise<{ text: string; cancelled?: boolean }>;
-  speak(options: { text: string; language?: string }): Promise<void>;
+  synthesizeEdgeTts(options: {
+    text: string;
+    voice?: string;
+    rate?: string;
+  }): Promise<{ audioBase64: string; mimeType: string; engine: string }>;
   stopSpeaking(): Promise<void>;
   addListener(
     eventName: 'ttsStart' | 'ttsDone',
@@ -11,6 +15,21 @@ interface NativeSpeechPlugin {
 }
 
 const NativeSpeech = registerPlugin<NativeSpeechPlugin>('NativeSpeech');
+
+export const NEURAL_SPEECH_RATE = 0.92;
+export const NATURAL_CLAUSE_PAUSE_MS = 300;
+const EDGE_TRUSTED_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
+const EDGE_SEC_MS_GEC_VERSION = '1-130.0.2849.68';
+const WIN_EPOCH_OFFSET_SEC = 11644473600;
+
+export interface NeuralVoiceContext {
+  googleApiKey?: string;
+  googleOAuthToken?: string;
+  openaiApiKey?: string;
+  elevenLabsApiKey?: string;
+  preferredGender?: 'female' | 'male';
+  appLanguage?: 'en' | 'hi' | 'hinglish';
+}
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -58,9 +77,471 @@ export function formatElapsedDuration(ms?: number): string {
   return `${mins}m ${secs}s`;
 }
 
+export function splitSpeechIntoNaturalChunks(cleanText: string, maxChunkLen = 220): string[] {
+  const normalized = cleanText.replace(/\r/g, '').trim();
+  if (!normalized) return [];
+
+  // Split first at major boundaries (full stop not between digits, Hindi danda, ?, !, semicolon, newlines),
+  // then split longer sentences at commas (,) so every clause breathes with a natural pause.
+  const majorParts = normalized
+    .split(/(?:(?<!\d)\.(?!\d)|[।?!;\n]+)\s*/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  for (const sentence of majorParts) {
+    if (sentence.length <= 120) {
+      chunks.push(sentence);
+      continue;
+    }
+    const commaParts = sentence
+      .split(/,\s+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    let current = '';
+    for (const part of commaParts) {
+      if (!current) {
+        current = part;
+      } else if (`${current}, ${part}`.length <= Math.min(maxChunkLen, 140)) {
+        current = `${current}, ${part}`;
+      } else {
+        chunks.push(current);
+        current = part;
+      }
+    }
+    if (current) {
+      if (current.length <= maxChunkLen) {
+        chunks.push(current);
+      } else {
+        const words = current.split(/\s+/);
+        let slice = '';
+        for (const w of words) {
+          if (slice && `${slice} ${w}`.length > maxChunkLen) {
+            chunks.push(slice);
+            slice = w;
+          } else {
+            slice = slice ? `${slice} ${w}` : w;
+          }
+        }
+        if (slice) chunks.push(slice);
+      }
+    }
+  }
+  return chunks.filter((c) => /[a-zA-Z0-9\u0900-\u097F]/.test(c));
+}
+
+export function selectNeuralVoiceForChunk(
+  chunk: string,
+  gender: 'female' | 'male' = 'female',
+  appLanguage?: 'en' | 'hi' | 'hinglish'
+): {
+  languageCode: 'hi-IN' | 'en-IN';
+  googleNeural2Voice: string;
+  edgeNeuralVoice: string;
+} {
+  const hasDevanagari = /[\u0900-\u097F]/.test(chunk);
+  const hasHinglishCue =
+    /\b(hai|hain|karo|karein|banao|banaye|kya|kaise|aur|mein|nahi|haan|theek|samajh|batao|dekho|bhai|apne|pehle|baad|chalu|yahan)\b/i.test(
+      chunk
+    );
+  const useHindi = hasDevanagari || hasHinglishCue || appLanguage === 'hi';
+
+  if (useHindi) {
+    return {
+      languageCode: 'hi-IN',
+      googleNeural2Voice: gender === 'male' ? 'hi-IN-Neural2-B' : 'hi-IN-Neural2-A',
+      edgeNeuralVoice: gender === 'male' ? 'hi-IN-MadhurNeural' : 'hi-IN-SwaraNeural',
+    };
+  }
+  return {
+    languageCode: 'en-IN',
+    googleNeural2Voice: gender === 'male' ? 'en-IN-Neural2-B' : 'en-IN-Neural2-A',
+    edgeNeuralVoice: gender === 'male' ? 'en-IN-PrabhatNeural' : 'en-IN-NeerjaNeural',
+  };
+}
+
+let activeSpeechAbort: AbortController | null = null;
+let activeAudioEl: HTMLAudioElement | null = null;
+const activeObjectUrls = new Set<string>();
+
+function pauseWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function computeWebSecMsGec(): Promise<string> {
+  const ticks =
+    Math.floor(Date.now() / 1000 + WIN_EPOCH_OFFSET_SEC) -
+    (Math.floor(Date.now() / 1000 + WIN_EPOCH_OFFSET_SEC) % 300);
+  const winTicks = ticks * 10_000_000;
+  const payload = `${winTicks}${EDGE_TRUSTED_TOKEN}`;
+  const data = new TextEncoder().encode(payload);
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hash))
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('');
+}
+
+async function synthesizeGoogleNeural2(
+  text: string,
+  languageCode: string,
+  voiceName: string,
+  ctx: NeuralVoiceContext,
+  signal: AbortSignal
+): Promise<string | null> {
+  const apiKey = ctx.googleApiKey?.trim();
+  const oauth = ctx.googleOAuthToken?.trim();
+  if (!apiKey && !oauth) return null;
+
+  const url = apiKey
+    ? `https://texttospeech.googleapis.com/v1/text:synthesize?key=${encodeURIComponent(apiKey)}`
+    : 'https://texttospeech.googleapis.com/v1/text:synthesize';
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (!apiKey && oauth) {
+    headers.Authorization = `Bearer ${oauth}`;
+  }
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify({
+        input: { text },
+        voice: { languageCode, name: voiceName },
+        audioConfig: {
+          audioEncoding: 'MP3',
+          speakingRate: NEURAL_SPEECH_RATE,
+          pitch: 0,
+        },
+      }),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { audioContent?: string };
+    return json.audioContent ? `data:audio/mpeg;base64,${json.audioContent}` : null;
+  } catch {
+    return null;
+  }
+}
+
+async function synthesizeElevenLabsNeural(
+  text: string,
+  ctx: NeuralVoiceContext,
+  signal: AbortSignal
+): Promise<string | null> {
+  const key = ctx.elevenLabsApiKey?.trim();
+  if (!key) return null;
+  try {
+    const voiceId = 'EXAVITQu4vr4xnSDxMaL';
+    const res = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`,
+      {
+        method: 'POST',
+        headers: {
+          'xi-api-key': key,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        signal,
+        body: JSON.stringify({
+          text,
+          model_id: 'eleven_multilingual_v2',
+          voice_settings: { stability: 0.48, similarity_boost: 0.78 },
+        }),
+      }
+    );
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    activeObjectUrls.add(url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+async function synthesizeOpenAiNeural(
+  text: string,
+  ctx: NeuralVoiceContext,
+  signal: AbortSignal
+): Promise<string | null> {
+  const key = ctx.openaiApiKey?.trim();
+  if (!key) return null;
+  try {
+    const res = await fetch('https://api.openai.com/v1/audio/speech', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+      },
+      signal,
+      body: JSON.stringify({
+        model: 'tts-1',
+        voice: ctx.preferredGender === 'male' ? 'onyx' : 'nova',
+        input: text,
+        speed: NEURAL_SPEECH_RATE,
+        response_format: 'mp3',
+      }),
+    });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    activeObjectUrls.add(url);
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function escapeXml(s: string): string {
+  return s
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&apos;');
+}
+
+async function synthesizeBrowserEdgeNeural(
+  text: string,
+  edgeVoice: string,
+  signal: AbortSignal
+): Promise<string | null> {
+  if (typeof WebSocket === 'undefined' || typeof crypto === 'undefined' || !crypto.subtle) {
+    return null;
+  }
+  try {
+    const secMsGec = await computeWebSecMsGec();
+    const connId = (crypto.randomUUID?.() || `${Date.now()}${Math.random()}`).replace(/-/g, '');
+    const wsUrl = `wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1?TrustedClientToken=${EDGE_TRUSTED_TOKEN}&Sec-MS-GEC=${secMsGec}&Sec-MS-GEC-Version=${EDGE_SEC_MS_GEC_VERSION}&ConnectionId=${connId}`;
+
+    return await new Promise<string | null>((resolve) => {
+      let settled = false;
+      const ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+      const chunks: BlobPart[] = [];
+      const finish = (val: string | null) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        try {
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close();
+          }
+        } catch {
+          // Ignore close errors
+        }
+        resolve(val);
+      };
+      const onAbort = () => finish(null);
+      signal.addEventListener('abort', onAbort, { once: true });
+      const timeout = setTimeout(() => finish(null), 12_000);
+
+      ws.onopen = () => {
+        ws.send(
+          'Content-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n' +
+            JSON.stringify({
+              context: {
+                synthesis: {
+                  audio: {
+                    metadataoptions: {
+                      sentenceBoundaryEnabled: 'false',
+                      wordBoundaryEnabled: 'false',
+                    },
+                    outputFormat: 'audio-24khz-48kbitrate-mono-mp3',
+                  },
+                },
+              },
+            })
+        );
+        const reqId = (crypto.randomUUID?.() || `${Date.now()}`).replace(/-/g, '');
+        const lang = edgeVoice.slice(0, 5) || 'hi-IN';
+        const ssml = `<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='${lang}'><voice name='${edgeVoice}'><prosody pitch='+0Hz' rate='-8%' volume='+0%'>${escapeXml(text)}</prosody></voice></speak>`;
+        ws.send(`X-RequestId:${reqId}\r\nContent-Type:application/ssml+xml\r\nPath:ssml\r\n\r\n${ssml}`);
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          if (ev.data.includes('Path:turn.end')) {
+            clearTimeout(timeout);
+            if (chunks.length === 0) {
+              finish(null);
+              return;
+            }
+            const blob = new Blob(chunks, { type: 'audio/mpeg' });
+            const url = URL.createObjectURL(blob);
+            activeObjectUrls.add(url);
+            finish(url);
+          }
+        } else if (ev.data instanceof ArrayBuffer && ev.data.byteLength >= 2) {
+          const view = new DataView(ev.data);
+          const headerLen = view.getUint16(0, false);
+          const offset = 2 + headerLen;
+          if (offset < ev.data.byteLength) {
+            chunks.push(ev.data.slice(offset));
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        clearTimeout(timeout);
+        finish(null);
+      };
+      ws.onclose = () => {
+        clearTimeout(timeout);
+        finish(null);
+      };
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function synthesizeNeuralSpeechAudio(
+  chunk: string,
+  ctx: NeuralVoiceContext,
+  signal: AbortSignal
+): Promise<{ src: string; engine: string } | null> {
+  if (signal.aborted || !chunk.trim()) return null;
+  const profile = selectNeuralVoiceForChunk(chunk, ctx.preferredGender, ctx.appLanguage);
+
+  // 1. Google Cloud Text-to-Speech Neural2 (hi-IN-Neural2-A / hi-IN-Neural2-B / en-IN-Neural2-A)
+  const googleSrc = await synthesizeGoogleNeural2(
+    chunk,
+    profile.languageCode,
+    profile.googleNeural2Voice,
+    ctx,
+    signal
+  );
+  if (googleSrc) return { src: googleSrc, engine: 'google-neural2' };
+
+  // 2. ElevenLabs Neural Multilingual v2 (if key configured)
+  const elevenSrc = await synthesizeElevenLabsNeural(chunk, ctx, signal);
+  if (elevenSrc) return { src: elevenSrc, engine: 'elevenlabs-neural' };
+
+  // 3. OpenAI Neural TTS (tts-1 / nova at 0.92x if key configured)
+  const oaiSrc = await synthesizeOpenAiNeural(chunk, ctx, signal);
+  if (oaiSrc) return { src: oaiSrc, engine: 'openai-neural' };
+
+  // 4. Keyless Microsoft Edge Neural TTS via native Android WebSocket bridge (hi-IN-SwaraNeural / en-IN-NeerjaNeural)
+  if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeSpeech')) {
+    try {
+      const nativeRes = await NativeSpeech.synthesizeEdgeTts({
+        text: chunk,
+        voice: profile.edgeNeuralVoice,
+        rate: '-8%',
+      });
+      if (nativeRes.audioBase64) {
+        return {
+          src: `data:${nativeRes.mimeType || 'audio/mpeg'};base64,${nativeRes.audioBase64}`,
+          engine: nativeRes.engine || 'edge-neural',
+        };
+      }
+    } catch {
+      // Try WebSocket fallback below
+    }
+  }
+
+  // 5. Web Edge Neural TTS fallback
+  const browserEdgeSrc = await synthesizeBrowserEdgeNeural(chunk, profile.edgeNeuralVoice, signal);
+  if (browserEdgeSrc) return { src: browserEdgeSrc, engine: 'edge-neural-web' };
+
+  return null;
+}
+
+function playAudioSource(src: string, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted || typeof Audio === 'undefined') {
+      resolve();
+      return;
+    }
+    const audio = new Audio(src);
+    activeAudioEl = audio;
+    audio.playbackRate = NEURAL_SPEECH_RATE;
+    (audio as unknown as { preservesPitch?: boolean }).preservesPitch = true;
+
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener('abort', onAbort);
+      audio.onended = null;
+      audio.onerror = null;
+      if (activeAudioEl === audio) activeAudioEl = null;
+      if (src.startsWith('blob:')) {
+        URL.revokeObjectURL(src);
+        activeObjectUrls.delete(src);
+      }
+      resolve();
+    };
+    const onAbort = () => {
+      try {
+        audio.pause();
+        audio.src = '';
+      } catch {
+        // Ignore stop error
+      }
+      cleanup();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    audio.onended = cleanup;
+    audio.onerror = cleanup;
+    void audio.play().catch(cleanup);
+  });
+}
+
+async function speakChunkWebNaturalFallback(chunk: string, signal: AbortSignal): Promise<void> {
+  if (
+    Capacitor.isNativePlatform() ||
+    signal.aborted ||
+    typeof window === 'undefined' ||
+    !('speechSynthesis' in window)
+  ) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const synth = window.speechSynthesis;
+    const u = new SpeechSynthesisUtterance(chunk);
+    const voices = synth.getVoices?.() || [];
+    const naturalVoice = voices.find((v) =>
+      /neural|natural|google|microsoft.*online/i.test(v.name) && /en-IN|hi-IN|en-US/i.test(v.lang)
+    );
+    if (naturalVoice) u.voice = naturalVoice;
+    u.lang = /[\u0900-\u097F]/.test(chunk) ? 'hi-IN' : 'en-IN';
+    u.rate = NEURAL_SPEECH_RATE;
+    const done = () => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    const onAbort = () => {
+      try {
+        synth.cancel();
+      } catch {
+        // Ignore
+      }
+      done();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    u.onend = done;
+    u.onerror = done;
+    synth.speak(u);
+  });
+}
+
 export async function speakMessageAloud(
   rawText: string,
-  onDone?: () => void
+  onDone?: () => void,
+  voiceContext: NeuralVoiceContext = {}
 ): Promise<void> {
   const clean = stripMarkdownForSpeech(rawText);
   if (!clean) {
@@ -69,31 +550,68 @@ export async function speakMessageAloud(
   }
 
   stopSpeakingAloud();
+  const controller = new AbortController();
+  activeSpeechAbort = controller;
 
-  if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeSpeech')) {
-    const handle = await NativeSpeech.addListener('ttsDone', () => {
-      handle.remove().catch(() => {});
-      onDone?.();
-    });
-    await NativeSpeech.speak({ text: clean.slice(0, 3800), language: 'en-IN' });
+  const chunks = splitSpeechIntoNaturalChunks(clean);
+  if (chunks.length === 0) {
+    onDone?.();
     return;
   }
 
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    const synth = window.speechSynthesis;
-    const utterance = new SpeechSynthesisUtterance(clean.slice(0, 3800));
-    utterance.lang = 'en-IN';
-    utterance.rate = 1.02;
-    utterance.onend = () => onDone?.();
-    utterance.onerror = () => onDone?.();
-    synth.speak(utterance);
-    return;
-  }
+  try {
+    let prefetched = synthesizeNeuralSpeechAudio(chunks[0], voiceContext, controller.signal);
 
-  onDone?.();
+    for (let i = 0; i < chunks.length; i++) {
+      if (controller.signal.aborted) break;
+      const currentAudio = await prefetched;
+      if (i + 1 < chunks.length && !controller.signal.aborted) {
+        prefetched = synthesizeNeuralSpeechAudio(chunks[i + 1], voiceContext, controller.signal);
+      }
+
+      if (controller.signal.aborted) break;
+
+      if (currentAudio) {
+        await playAudioSource(currentAudio.src, controller.signal);
+      } else {
+        await speakChunkWebNaturalFallback(chunks[i], controller.signal);
+      }
+
+      if (i < chunks.length - 1 && !controller.signal.aborted) {
+        await pauseWithAbort(NATURAL_CLAUSE_PAUSE_MS, controller.signal);
+      }
+    }
+  } finally {
+    if (activeSpeechAbort === controller) {
+      activeSpeechAbort = null;
+    }
+    onDone?.();
+  }
 }
 
 export function stopSpeakingAloud(): void {
+  if (activeSpeechAbort) {
+    activeSpeechAbort.abort();
+    activeSpeechAbort = null;
+  }
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl.src = '';
+    } catch {
+      // Ignore audio pause errors
+    }
+    activeAudioEl = null;
+  }
+  for (const blobUrl of activeObjectUrls) {
+    try {
+      URL.revokeObjectURL(blobUrl);
+    } catch {
+      // Ignore revoke error
+    }
+  }
+  activeObjectUrls.clear();
+
   if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('NativeSpeech')) {
     NativeSpeech.stopSpeaking().catch(() => {});
   }

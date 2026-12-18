@@ -10,6 +10,7 @@ export type ApiProtocol =
 
 export type ComposerMode =
   | 'chat'
+  | 'plan'
   | 'agent-pipeline'
   | 'clone-app'
   | 'fix-code'
@@ -104,6 +105,22 @@ export type ThinkingLevel = 'high' | 'normal' | 'off';
 export type AgentProfileMode = 'chat' | 'coder' | 'architect' | 'reviewer' | 'autonomous';
 
 export type EffortLevel = 'fast' | 'balanced' | 'thorough';
+
+/** Composer speed mode: instant single-lane, the classic 11-agent build, or the dynamic N-agent collaborative pipeline. */
+export type SpeedMode = 'turbo' | 'standard' | 'auto-pipeline';
+
+/** How much live reasoning the dynamic pipeline requests from each model. */
+export type ThinkingEffort = 'low' | 'medium' | 'high' | 'extra-high';
+
+/** Timeline card flavour rendered in the live agent execution UI. */
+export type AgentStepKind =
+  | 'agent'
+  | 'plan'
+  | 'build'
+  | 'verify'
+  | 'thought'
+  | 'file'
+  | 'command';
 
 export type CompanionPetState = 'idle' | 'thinking' | 'building' | 'error' | 'done';
 
@@ -262,6 +279,17 @@ export interface CustomProviderDefinition {
   allowKeyless?: boolean;
 }
 
+export interface PipelineRunMeta {
+  startedAt: number;
+  elapsedMs?: number;
+  toolCalls: number;
+  thoughts: number;
+  statusLabel?: string;
+  agentCount?: number;
+  speedMode?: SpeedMode;
+  finished?: boolean;
+}
+
 export interface AgentStepRecord {
   id: number;
   name: string;
@@ -272,6 +300,17 @@ export interface AgentStepRecord {
   filesProduced: string[];
   durationMs?: number;
   cooldownRemainingSec?: number;
+  kind?: AgentStepKind;
+  phaseLabel?: string;
+  providerName?: string;
+  modelId?: string;
+  filePath?: string;
+  lineStart?: number;
+  lineEnd?: number;
+  exitCode?: number;
+  toolCalls?: number;
+  startedAt?: number;
+  preview?: string;
 }
 
 export interface GeneratedFile {
@@ -404,11 +443,21 @@ export interface SelfUpgradeStatus {
   error?: string;
 }
 
+export interface VerificationSummary {
+  ok: boolean;
+  filesChecked: number;
+  issues: string[];
+  autoFixed?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
   reasoning?: string;
+  statusPhase?: string;
+  verificationSummary?: VerificationSummary;
+  planOutline?: string;
   imageAttachments?: ImageAttachment[];
   videoAttachments?: Array<{
     id: string;
@@ -441,6 +490,7 @@ export interface ChatMessage {
   switchBadge?: string;
   fallbackNotices?: string[];
   agentSteps?: AgentStepRecord[];
+  pipelineMeta?: PipelineRunMeta;
   generatedFilesCount?: number;
   githubPush?: GitHubPushSummary;
   cooldownInfo?: {
@@ -500,6 +550,8 @@ export interface RailwayConfig {
   environmentId: string;
   serviceId: string;
   liveUrl?: string;
+  workerOffloadUrl?: string;
+  offloadBuildsToRailway?: boolean;
 }
 
 export interface KeystoreConfig {
@@ -614,6 +666,9 @@ export interface AppSettings {
   googleOAuthClientId?: string;
   agentProfile?: AgentProfileMode;
   effortLevel?: EffortLevel;
+  speedMode?: SpeedMode;
+  thinkingEffort?: ThinkingEffort;
+  smartRoutingEnabled?: boolean;
   allowLocalhostFailover?: boolean;
   systemPrompt: string;
   temperature: number;

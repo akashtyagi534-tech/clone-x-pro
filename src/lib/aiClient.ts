@@ -5,6 +5,7 @@ import {
   isRateLimitLikeMessage,
   resolveFreeCooldownMs,
   sanitizeUserFacingError,
+  sleepWithAbort,
 } from './cooldown';
 import {
   applyKeyRateLimit,
@@ -36,6 +37,7 @@ import type {
   ComposerMode,
   ImageAttachment,
   ProviderConfig,
+  ThinkingEffort,
   TokenUsageStats,
 } from '../types/ai';
 
@@ -63,6 +65,41 @@ interface NativeAiHttpPlugin {
 }
 
 const NativeAiHttp = registerPlugin<NativeAiHttpPlugin>('NativeAiHttp');
+
+interface AiKeepAlivePlugin {
+  startKeepAlive(options?: { label?: string }): Promise<{ active: boolean }>;
+  stopKeepAlive(): Promise<{ active: boolean }>;
+  addListener(
+    eventName: 'appResumed',
+    listenerFunc: (event: { timestamp: number }) => void
+  ): Promise<{ remove: () => Promise<void> }>;
+}
+
+export const AiKeepAlive = registerPlugin<AiKeepAlivePlugin>('AiKeepAlive');
+
+let keepAliveRefCount = 0;
+
+export async function startNativeAiKeepAlive(label = 'Clone X Pro AI task running…'): Promise<void> {
+  keepAliveRefCount += 1;
+  if (
+    keepAliveRefCount === 1 &&
+    Capacitor.isNativePlatform() &&
+    Capacitor.isPluginAvailable('AiKeepAlive')
+  ) {
+    await AiKeepAlive.startKeepAlive({ label }).catch(() => {});
+  }
+}
+
+export async function stopNativeAiKeepAlive(): Promise<void> {
+  keepAliveRefCount = Math.max(0, keepAliveRefCount - 1);
+  if (
+    keepAliveRefCount === 0 &&
+    Capacitor.isNativePlatform() &&
+    Capacitor.isPluginAvailable('AiKeepAlive')
+  ) {
+    await AiKeepAlive.stopKeepAlive().catch(() => {});
+  }
+}
 
 export interface RequestSpec {
   url: string;
@@ -409,6 +446,7 @@ export function buildRequestSpec(params: {
   maxTokens: number;
   authToken?: string;
   stream: boolean;
+  includeGeminiThoughts?: boolean;
 }): RequestSpec {
   const {
     provider,
@@ -420,6 +458,7 @@ export function buildRequestSpec(params: {
     maxTokens,
     authToken,
     stream,
+    includeGeminiThoughts = true,
   } = params;
 
   const baseUrl = resolveProviderBaseUrl(provider, config);
@@ -524,6 +563,9 @@ export function buildRequestSpec(params: {
         generationConfig: {
           temperature,
           maxOutputTokens: maxTokens,
+          ...(includeGeminiThoughts && /^gemini-(2\.5|3)/i.test(modelId) && !isGemmaModel
+            ? { thinkingConfig: { includeThoughts: true } }
+            : {}),
         },
       }),
     };
@@ -849,7 +891,7 @@ export function isPermissionOrAuthError(status: number, message: string): boolea
 
 export function isNetworkConnectionError(err: unknown, message: string): boolean {
   if (err instanceof TypeError) return true;
-  return /\b(failed to connect|failed to fetch|econnrefused|enotfound|etimedout|econnreset|network\s*(error|request failed)|socket hang up)\b/i.test(
+  return /\b(unable to resolve host|unknownhostexception|software caused connection abort|socketexception|sockettimeoutexception|connection reset|broken pipe|eofexception|failed to connect|failed to fetch|load failed|econnrefused|econnreset|econnaborted|enotfound|etimedout|err_network_changed|err_internet_disconnected|err_connection_aborted|network\s*(error|request failed)|socket hang up)\b/i.test(
     message
   );
 }
@@ -1223,6 +1265,171 @@ export function getRecommendedDefaultModelId(
   return provider?.models.find((m) => m.free)?.id || provider?.models[0]?.id || rec || 'openai';
 }
 
+export type TaskComplexityClass = 'fast' | 'complex';
+
+export function classifyTaskComplexity(
+  promptText: string,
+  mode: ComposerMode = 'chat',
+  attachedImagesCount = 0
+): TaskComplexityClass {
+  if (
+    mode === 'agent-pipeline' ||
+    mode === 'clone-app' ||
+    mode === 'plan' ||
+    mode === 'fix-code' ||
+    attachedImagesCount > 0
+  ) {
+    return 'complex';
+  }
+  const clean = promptText.trim();
+  if (clean.length > 340) return 'complex';
+  if (
+    /(\b(architect|architecture|multi-?file|full[- ]?stack|refactor|deep debug|build app|create app|flutter|capacitor|android|database|schema|migration|ci\/cd|pipeline|stack trace|<<<FILE)\b|\b(app banao|game banao|clone karo)\b)/i.test(
+      clean
+    )
+  ) {
+    return 'complex';
+  }
+  return 'fast';
+}
+
+function isProviderHealthyForSmartRoute(
+  provider: CatalogProvider | undefined,
+  config: ProviderConfig | undefined
+): boolean {
+  if (!provider) return false;
+  const cd = getRouteCooldownEntry(`provider:${provider.id}`);
+  if (cd) return false;
+  if (config?.authMode === 'sign_in' && config.oauthToken?.trim()) return true;
+  const keys = (config?.keys || []).filter((k) => k.enabled && k.key.trim());
+  if (keys.length === 0) return false;
+  return getHealthyKeys(keys).length > 0;
+}
+
+/**
+ * Task-based Smart Router:
+ * - Fast chat / quick edits / explanations -> Groq (llama-3.3-70b-versatile) when configured
+ * - Complex architecture / multi-file builds / debugging -> Gemini 2.5 Flash or DeepSeek when configured
+ * Falls back cleanly to the active primary selection if specialized providers aren't connected.
+ */
+export function selectSmartRouteTarget(params: {
+  providersById: Record<string, CatalogProvider>;
+  configs: Record<string, ProviderConfig>;
+  settings: AppSettings;
+  primaryProviderId: string;
+  primaryModelId: string;
+  promptText: string;
+  mode?: ComposerMode;
+  attachedImagesCount?: number;
+}): {
+  providerId: string;
+  modelId: string;
+  taskClass: TaskComplexityClass;
+  routeLabel?: string;
+} {
+  const {
+    providersById,
+    configs,
+    settings,
+    primaryProviderId,
+    primaryModelId,
+    promptText,
+    mode = 'chat',
+    attachedImagesCount = 0,
+  } = params;
+
+  const taskClass = classifyTaskComplexity(promptText, mode, attachedImagesCount);
+  if (settings.smartRoutingEnabled === false) {
+    return { providerId: primaryProviderId, modelId: primaryModelId, taskClass };
+  }
+
+  if (taskClass === 'fast') {
+    const groqProvider = providersById.groq;
+    const groqConfig = configs.groq;
+    if (isProviderHealthyForSmartRoute(groqProvider, groqConfig)) {
+      const modelId = groqConfig?.selectedModelId || 'llama-3.3-70b-versatile';
+      return {
+        providerId: 'groq',
+        modelId,
+        taskClass,
+        routeLabel: 'Smart Route → Groq Instant',
+      };
+    }
+  } else {
+    const geminiProvider = providersById.google;
+    const geminiConfig = configs.google;
+    if (isProviderHealthyForSmartRoute(geminiProvider, geminiConfig)) {
+      const chosen = geminiConfig?.selectedModelId;
+      const modelId =
+        chosen && /gemini-2\.5|gemini-3/i.test(chosen) ? chosen : 'gemini-2.5-flash';
+      return {
+        providerId: 'google',
+        modelId,
+        taskClass,
+        routeLabel: 'Smart Route → Gemini 2.5 Architect',
+      };
+    }
+
+    const deepseekProvider = providersById.deepseek;
+    const deepseekConfig = configs.deepseek;
+    if (isProviderHealthyForSmartRoute(deepseekProvider, deepseekConfig)) {
+      const modelId =
+        settings.thinkingLevel === 'high' && mode === 'plan'
+          ? 'deepseek-reasoner'
+          : deepseekConfig?.selectedModelId || 'deepseek-chat';
+      return {
+        providerId: 'deepseek',
+        modelId,
+        taskClass,
+        routeLabel: 'Smart Route → DeepSeek Architect',
+      };
+    }
+  }
+
+  return { providerId: primaryProviderId, modelId: primaryModelId, taskClass };
+}
+
+export function computeLiveStatusPhase(params: {
+  rawContent: string;
+  reasoning: string;
+  retryingNetworkAttempt?: number;
+  isCodeTask?: boolean;
+}): string {
+  const { rawContent, reasoning, retryingNetworkAttempt, isCodeTask } = params;
+  if (retryingNetworkAttempt && retryingNetworkAttempt > 0) {
+    return `Reconnecting network (retry ${retryingNetworkAttempt}/2)…`;
+  }
+  if (!rawContent && !reasoning) {
+    return isCodeTask ? 'Analyzing project…' : 'Analyzing request…';
+  }
+  if (reasoning && !rawContent) {
+    return 'Planning changes (thinking live)…';
+  }
+  if (/<<<END_FILE>>>/i.test(rawContent)) {
+    return 'Verifying files & imports…';
+  }
+  if (/<<<FILE|```/i.test(rawContent)) {
+    return 'Writing complete code…';
+  }
+  return isCodeTask ? 'Drafting architecture…' : 'Streaming response…';
+}
+
+/** Maps the user's Thinking Effort setting to a concrete reasoning directive for models. */
+export function getThinkingEffortDirective(effort?: ThinkingEffort): string {
+  switch (effort) {
+    case 'low':
+      return 'Thinking effort: LOW. Answer directly and briefly; skip deep exploration.';
+    case 'medium':
+      return 'Thinking effort: MEDIUM. Reason briefly before answering; keep explanations tight.';
+    case 'high':
+      return 'Thinking effort: HIGH. Think step-by-step: inspect edge cases, imports and failure modes before finalizing.';
+    case 'extra-high':
+      return 'Thinking effort: EXTRA HIGH. Exhaustively reason through architecture, edge cases, security and performance; self-check every file before emitting it.';
+    default:
+      return '';
+  }
+}
+
 export interface SendChatParams {
   providersById: Record<string, CatalogProvider>;
   configs: Record<string, ProviderConfig>;
@@ -1238,6 +1445,7 @@ export interface SendChatParams {
   onProgress: (patch: {
     content: string;
     reasoning: string;
+    statusPhase?: string;
     providerId: string;
     providerName: string;
     modelId: string;
@@ -1615,6 +1823,14 @@ async function executeWithAutoFailoverInternal(
   const primaryProvider = providersById[primaryProviderId];
   const primaryDisplayName = primaryProvider?.name || primaryProviderId;
 
+  const embeddedSystemMemory = messages
+    .filter((m) => m.role === 'system' && m.content.trim())
+    .map((m) => m.content.trim())
+    .join('\n\n');
+  const mergedSystemPrompt = [systemPromptOverride ?? settings.systemPrompt, embeddedSystemMemory]
+    .filter(Boolean)
+    .join('\n\n');
+
   const rawHistory: MultimodalChatEntry[] = messages
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => ({
@@ -1624,6 +1840,9 @@ async function executeWithAutoFailoverInternal(
     }));
   const chatHistory = pruneConversationHistory(rawHistory);
   const preferVision = rawHistory.some((m) => (m.imageAttachments?.length || 0) > 0);
+
+  await startNativeAiKeepAlive(`Clone X Pro • ${primaryDisplayName}`);
+  try {
 
   const needsDiscovery =
     !preferVision &&
@@ -1754,7 +1973,7 @@ async function executeWithAutoFailoverInternal(
           config,
           modelId,
           chatHistory,
-          systemPrompt: systemPromptOverride ?? settings.systemPrompt,
+          systemPrompt: mergedSystemPrompt,
           settings,
           authToken: token,
           keyLabel: label,
@@ -1940,7 +2159,7 @@ async function executeWithAutoFailoverInternal(
           config: currentConfig,
           modelId,
           chatHistory,
-          systemPrompt: systemPromptOverride ?? settings.systemPrompt,
+          systemPrompt: mergedSystemPrompt,
           settings,
           authToken: keyEntry.key.trim(),
           keyLabel: keyEntry.label || `Key #${triedKeyIds.size}`,
@@ -2090,6 +2309,9 @@ async function executeWithAutoFailoverInternal(
     throw new Error(sanitizeUserFacingError(lastError.message));
   }
   throw new Error('No ready AI provider or API key configured.');
+  } finally {
+    await stopNativeAiKeepAlive();
+  }
 }
 
 async function streamSingleAttempt(params: {
@@ -2125,6 +2347,7 @@ async function streamSingleAttempt(params: {
     onProgress,
   } = params;
 
+  const turboActive = settings.turboMode || settings.speedMode === 'turbo';
   const thinkingInstruction = directChatQa
     ? ''
     : settings.thinkingLevel === 'high'
@@ -2132,12 +2355,17 @@ async function streamSingleAttempt(params: {
       : settings.thinkingLevel === 'off'
         ? '\nRespond concisely and directly without long preambles.'
         : '';
-  const turboInstruction = settings.turboMode
+  const effortInstruction = getThinkingEffortDirective(settings.thinkingEffort);
+  const turboInstruction = turboActive
     ? '\n[Turbo Mode] Prioritize concise, direct answers.'
     : '';
-  const finalSystemPrompt = `${systemPrompt}${thinkingInstruction}${turboInstruction}`.trim();
-  const effectiveTemp = settings.turboMode ? Math.min(settings.temperature, 0.25) : settings.temperature;
-  const effectiveMaxTokens = settings.turboMode
+  const finalSystemPrompt = `${systemPrompt}${thinkingInstruction}${
+    effortInstruction ? `\n${effortInstruction}` : ''
+  }${turboInstruction}`.trim();
+  const effectiveTemp = turboActive
+    ? Math.min(settings.temperature, 0.25)
+    : settings.temperature;
+  const effectiveMaxTokens = turboActive
     ? Math.min(settings.maxTokens, 2048)
     : settings.maxTokens;
 
@@ -2151,6 +2379,7 @@ async function streamSingleAttempt(params: {
     maxTokens: effectiveMaxTokens,
     authToken,
     stream: provider.protocol !== 'search',
+    includeGeminiThoughts: settings.thinkingLevel !== 'off' && !directChatQa,
   });
 
   let rawContent = '';
@@ -2158,23 +2387,105 @@ async function streamSingleAttempt(params: {
   let reportedInputTokens = 0;
   let reportedOutputTokens = 0;
 
-  await executeStreamingTransport(
-    spec,
-    signal,
-    (delta) => {
-      if (delta.text) rawContent += delta.text;
-      if (delta.reasoning) explicitReasoning += delta.reasoning;
-      if (delta.usage) {
-        if (delta.usage.inputTokens > 0) reportedInputTokens = delta.usage.inputTokens;
-        if (delta.usage.outputTokens > 0) reportedOutputTokens = delta.usage.outputTokens;
+  onProgress({
+    content: '',
+    reasoning: '',
+    statusPhase: computeLiveStatusPhase({
+      rawContent: '',
+      reasoning: '',
+      isCodeTask: !directChatQa,
+    }),
+    providerId: provider.id,
+    providerName: provider.name,
+    modelId,
+    isFree,
+    keyLabel,
+    switchBadge,
+    fallbackNotices: [...notices],
+  });
+
+  const NETWORK_BACKOFF_DELAYS_MS = [2000, 4000];
+  let retryCount = 0;
+
+  while (true) {
+    rawContent = '';
+    explicitReasoning = '';
+    reportedInputTokens = 0;
+    reportedOutputTokens = 0;
+
+    try {
+      await executeStreamingTransport(
+        spec,
+        signal,
+        (delta) => {
+          if (delta.text) rawContent += delta.text;
+          if (delta.reasoning) explicitReasoning += delta.reasoning;
+          if (delta.usage) {
+            if (delta.usage.inputTokens > 0) reportedInputTokens = delta.usage.inputTokens;
+            if (delta.usage.outputTokens > 0) reportedOutputTokens = delta.usage.outputTokens;
+          }
+
+          const split = splitThinkingBlocks(rawContent);
+          const combinedReasoning = [explicitReasoning, split.reasoning]
+            .filter(Boolean)
+            .join('\n\n');
+
+          onProgress({
+            content: split.content,
+            reasoning: combinedReasoning,
+            statusPhase: computeLiveStatusPhase({
+              rawContent: split.content,
+              reasoning: combinedReasoning,
+              isCodeTask: !directChatQa,
+            }),
+            providerId: provider.id,
+            providerName: provider.name,
+            modelId,
+            isFree,
+            keyLabel,
+            switchBadge,
+            fallbackNotices: [...notices],
+          });
+        },
+        provider.name
+      );
+      break;
+    } catch (transportErr) {
+      if ((transportErr as Error).name === 'AbortError' || signal.aborted) {
+        throw transportErr;
+      }
+      const errStatus = transportErr instanceof HttpStatusError ? transportErr.status : 0;
+      const errBody =
+        transportErr instanceof HttpStatusError
+          ? transportErr.responseBody
+          : (transportErr as Error).message;
+      const combined = `${(transportErr as Error).message} ${errBody}`;
+      const isShortRateBurst =
+        (errStatus === 429 || errStatus === 503 || isRateLimitLikeMessage(combined)) &&
+        resolveFreeCooldownMs(
+          transportErr instanceof HttpStatusError ? transportErr.retryAfter : null,
+          errBody,
+          20_000
+        ) <= 6_000;
+      // Retry the same provider only for genuine connection drops / timeouts
+      // (or a very short rate burst). HTTP 5xx must fail over to the next
+      // provider immediately instead of stalling here with backoff.
+      const isTransientRetryable =
+        isNetworkConnectionError(transportErr, combined) ||
+        transportErr instanceof RequestTimeoutError ||
+        errStatus === 408 ||
+        isShortRateBurst;
+
+      if (!isTransientRetryable || retryCount >= NETWORK_BACKOFF_DELAYS_MS.length) {
+        throw transportErr;
       }
 
-      const split = splitThinkingBlocks(rawContent);
-      const combinedReasoning = [explicitReasoning, split.reasoning].filter(Boolean).join('\n\n');
-
+      const waitMs = NETWORK_BACKOFF_DELAYS_MS[retryCount];
+      retryCount += 1;
       onProgress({
-        content: split.content,
-        reasoning: combinedReasoning,
+        content: '',
+        reasoning: '',
+        statusPhase: `Reconnecting (${formatShortProviderName(provider.name)} retry ${retryCount}/${NETWORK_BACKOFF_DELAYS_MS.length})…`,
         providerId: provider.id,
         providerName: provider.name,
         modelId,
@@ -2183,9 +2494,9 @@ async function streamSingleAttempt(params: {
         switchBadge,
         fallbackNotices: [...notices],
       });
-    },
-    provider.name
-  );
+      await sleepWithAbort(waitMs, signal);
+    }
+  }
 
   const split = splitThinkingBlocks(rawContent);
   const fullReasoning = [explicitReasoning, split.reasoning].filter(Boolean).join('\n\n');

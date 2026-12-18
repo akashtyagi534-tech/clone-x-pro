@@ -14,6 +14,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeSpeechPlugin.class);
         registerPlugin(InstalledAppsPlugin.class);
         registerPlugin(GoogleAuthPlugin.class);
+        registerPlugin(AiKeepAlivePlugin.class);
+        registerPlugin(AppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
         if (this.bridge != null && this.bridge.getWebView() != null) {

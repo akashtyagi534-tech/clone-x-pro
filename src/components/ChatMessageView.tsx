@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { useEffect, useState, type MouseEvent } from 'react';
 import {
   AlertTriangle,
   Brain,
@@ -19,6 +19,7 @@ import {
   HelpCircle,
   KeyRound,
   Palette,
+  Play,
   RefreshCw,
   RotateCcw,
   Square,
@@ -32,10 +33,12 @@ import { formatBytesCompact } from '../lib/mediaAnalyzer';
 import { renderMarkdownHtml } from '../lib/markdown';
 import { formatElapsedDuration } from '../lib/voice';
 import type {
+  AgentStepKind,
   AgentStepRecord,
   ChatMessage,
   ClarificationOption,
   GeneratedFile,
+  PipelineRunMeta,
 } from '../types/ai';
 
 interface ChatMessageViewProps {
@@ -56,6 +59,7 @@ interface ChatMessageViewProps {
   onOpenApiKeys?: () => void;
   onInjectGeneratedImage?: (file: GeneratedFile) => void;
   onOpenImageStudioWithPrompt?: (prompt: string) => void;
+  onBuildPlan?: (plan: string) => void;
 }
 
 function StepStatusPill({ step }: { step: AgentStepRecord }) {
@@ -73,6 +77,125 @@ function StepStatusPill({ step }: { step: AgentStepRecord }) {
               : 'Queued';
 
   return <span className={`cx-pill ${step.status}`}>{label}</span>;
+}
+
+const STEP_KIND_META: Record<AgentStepKind, { label: string; color: string }> = {
+  agent: { label: 'Agent', color: '#38bdf8' },
+  plan: { label: 'Plan', color: '#a78bfa' },
+  build: { label: 'Build', color: '#34d399' },
+  verify: { label: 'Verify', color: '#fbbf24' },
+  thought: { label: 'Thought', color: '#60a5fa' },
+  file: { label: 'File', color: '#f472b6' },
+  command: { label: 'Command', color: '#fb923c' },
+};
+
+function StepKindIcon({ kind, size = 12 }: { kind?: AgentStepKind; size?: number }) {
+  switch (kind) {
+    case 'plan':
+      return <Brain size={size} color={STEP_KIND_META.plan.color} />;
+    case 'build':
+      return <FileCode2 size={size} color={STEP_KIND_META.build.color} />;
+    case 'verify':
+      return <Check size={size} color={STEP_KIND_META.verify.color} />;
+    case 'thought':
+      return <Brain size={size} color={STEP_KIND_META.thought.color} />;
+    case 'file':
+      return <FileText size={size} color={STEP_KIND_META.file.color} />;
+    case 'command':
+      return <Terminal size={size} color={STEP_KIND_META.command.color} />;
+    default:
+      return <Zap size={size} color={STEP_KIND_META.agent.color} />;
+  }
+}
+
+function formatStepDuration(ms?: number): string {
+  if (ms === undefined || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
+}
+
+function PipelineLiveHeader({
+  meta,
+  isStreaming,
+}: {
+  meta: PipelineRunMeta;
+  isStreaming: boolean;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!isStreaming || meta.finished) return;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [isStreaming, meta.finished]);
+
+  const elapsedMs = meta.finished ? meta.elapsedMs ?? 0 : Math.max(0, now - meta.startedAt);
+  const elapsedLabel = formatStepDuration(elapsedMs) || '0ms';
+  const isLive = isStreaming && !meta.finished;
+
+  return (
+    <div
+      className="cx-ide-card cx-live-header"
+      style={{
+        position: 'sticky',
+        top: 4,
+        zIndex: 6,
+        padding: 10,
+        marginBottom: 8,
+        borderColor: isLive ? 'rgba(56, 189, 248, 0.45)' : 'rgba(16, 185, 129, 0.35)',
+        background: 'var(--bg-secondary)',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <span
+          className="cx-mono"
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            fontSize: 11.5,
+            fontWeight: 700,
+            color: isLive ? '#7dd3fc' : '#6ee7b7',
+          }}
+        >
+          <span className={`cx-live-dot ${isLive ? 'live' : 'done'}`} />
+          {meta.finished ? 'Done' : isLive ? `Working ${elapsedLabel}` : 'Idle'}
+          {' · '}
+          {meta.toolCalls} tool call{meta.toolCalls === 1 ? '' : 's'}
+          {' · '}
+          {meta.thoughts} thought{meta.thoughts === 1 ? '' : 's'}
+        </span>
+        {meta.agentCount ? (
+          <span className="cx-badge connected cx-mono" style={{ fontSize: 10.5 }}>
+            {meta.agentCount} agent{meta.agentCount === 1 ? '' : 's'}
+          </span>
+        ) : null}
+      </div>
+      {meta.statusLabel && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            marginTop: 6,
+            fontSize: 11.5,
+            color: 'var(--text-secondary)',
+          }}
+        >
+          {isLive && <RefreshCw size={11} className="cx-spin" />}
+          <span
+            style={{
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {meta.statusLabel}
+          </span>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function ChatMessageView({
@@ -93,6 +216,7 @@ export function ChatMessageView({
   onOpenApiKeys,
   onInjectGeneratedImage,
   onOpenImageStudioWithPrompt,
+  onBuildPlan,
 }: ChatMessageViewProps) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
@@ -232,6 +356,11 @@ export function ChatMessageView({
           </div>
         )}
 
+        {/* Live agent execution header & timeline status (AntiGem-style) */}
+        {!message.easyProgress && message.pipelineMeta && (
+          <PipelineLiveHeader meta={message.pipelineMeta} isStreaming={isStreaming} />
+        )}
+
         {/* Interactive Clarification / Preference Question Card */}
         {message.clarificationCard && (
           <div
@@ -331,6 +460,12 @@ export function ChatMessageView({
                 <span>
                   {isStreaming && !message.content ? 'Thought Process (Live)…' : 'Thought Process'}
                 </span>
+                {message.pipelineMeta && (
+                  <span className="cx-mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                    {message.pipelineMeta.thoughts} thought
+                    {message.pipelineMeta.thoughts === 1 ? '' : 's'}
+                  </span>
+                )}
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <span className={`cx-pill ${isStreaming && !message.content ? 'running' : 'done'}`}>
@@ -340,6 +475,42 @@ export function ChatMessageView({
               </div>
             </button>
             {thinkingOpen && <div className="cx-ide-card-body">{message.reasoning}</div>}
+          </div>
+        )}
+
+        {/* Plan Mode Outline → one-tap Build */}
+        {message.planOutline && (
+          <div
+            className="cx-ide-card"
+            style={{
+              padding: 10,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+            }}
+          >
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 12,
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <FileCode2 size={13} color="#38bdf8" /> Architecture plan ready
+            </span>
+            {onBuildPlan && (
+              <button
+                type="button"
+                className="cx-primary-btn"
+                style={{ padding: '4px 10px', fontSize: 11.5 }}
+                onClick={() => onBuildPlan(message.planOutline!)}
+              >
+                <Play size={12} /> Build This Plan
+              </button>
+            )}
           </div>
         )}
 
@@ -380,13 +551,19 @@ export function ChatMessageView({
                       }
                     >
                       <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <StepKindIcon kind={step.kind} />
                           <span className="cx-mono" style={{ fontSize: 11, color: 'var(--accent-primary)' }}>
                             #{step.id}
                           </span>
                           <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
                             {step.name}
                           </span>
+                          {step.kind && (
+                            <span className="cx-badge cx-mono" style={{ fontSize: 9.5 }}>
+                              {STEP_KIND_META[step.kind].label}
+                            </span>
+                          )}
                         </div>
                         <div
                           style={{
@@ -402,6 +579,14 @@ export function ChatMessageView({
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        {step.durationMs !== undefined && step.durationMs > 0 && (
+                          <span
+                            className="cx-mono"
+                            style={{ fontSize: 10, color: 'var(--text-muted)' }}
+                          >
+                            {formatStepDuration(step.durationMs)}
+                          </span>
+                        )}
                         <StepStatusPill step={step} />
                         {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       </div>
@@ -409,6 +594,57 @@ export function ChatMessageView({
 
                     {isOpen && (
                       <div className="cx-ide-card-body">
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+                          {step.providerName && (
+                            <span className="cx-badge cx-mono">{step.providerName}</span>
+                          )}
+                          {step.modelId && (
+                            <span className="cx-badge cx-mono">{step.modelId}</span>
+                          )}
+                          {step.phaseLabel && (
+                            <span className="cx-badge">{step.phaseLabel}</span>
+                          )}
+                          {step.exitCode !== undefined && (
+                            <span
+                              className={`cx-badge ${step.exitCode === 0 ? 'connected' : 'warn'}`}
+                            >
+                              exit {step.exitCode}
+                            </span>
+                          )}
+                          {step.toolCalls ? (
+                            <span className="cx-badge cx-mono">
+                              {step.toolCalls} call{step.toolCalls === 1 ? '' : 's'}
+                            </span>
+                          ) : null}
+                        </div>
+                        {step.filePath && (
+                          <div
+                            className="cx-mono"
+                            style={{ fontSize: 11, color: '#7dd3fc', marginBottom: 6 }}
+                          >
+                            {step.filePath}
+                            {step.lineStart !== undefined
+                              ? ` (lines ${step.lineStart}-${step.lineEnd ?? step.lineStart})`
+                              : ''}
+                          </div>
+                        )}
+                        {step.preview && (
+                          <pre
+                            style={{
+                              margin: '0 0 6px',
+                              padding: 8,
+                              borderRadius: 8,
+                              background: 'rgba(8, 10, 15, 0.6)',
+                              border: '1px solid var(--border-subtle)',
+                              fontSize: 10.5,
+                              overflowX: 'auto',
+                              whiteSpace: 'pre-wrap',
+                              color: 'var(--text-secondary)',
+                            }}
+                          >
+                            {step.preview}
+                          </pre>
+                        )}
                         {step.filesProduced.length > 0 && (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
                             {step.filesProduced.map((f) => (
@@ -1033,11 +1269,14 @@ export function ChatMessageView({
               >
                 <RefreshCw size={12} className="cx-spin" />
                 <span>
-                  {message.mode === 'agent-pipeline' || message.mode === 'clone-app'
-                    ? 'Building…'
-                    : message.mode === 'fix-code'
-                      ? 'Patching…'
-                      : 'Thinking…'}
+                  {message.statusPhase ||
+                    (message.mode === 'agent-pipeline' || message.mode === 'clone-app'
+                      ? 'Building…'
+                      : message.mode === 'fix-code'
+                        ? 'Patching…'
+                        : message.mode === 'plan'
+                          ? 'Planning…'
+                          : 'Thinking…')}
                 </span>
               </div>
             )}
@@ -1047,6 +1286,51 @@ export function ChatMessageView({
               {isStreaming && <span className="cx-cursor" />}
             </div>
           </>
+        )}
+
+        {/* Generated-code verification summary */}
+        {message.verificationSummary && !message.easyProgress && (
+          <div
+            className="cx-ide-card"
+            style={{
+              padding: 10,
+              borderColor: message.verificationSummary.ok
+                ? 'rgba(16, 185, 129, 0.35)'
+                : 'rgba(245, 158, 11, 0.45)',
+              fontSize: 12,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                color: message.verificationSummary.ok ? '#6ee7b7' : '#fcd34d',
+                fontWeight: 600,
+              }}
+            >
+              {message.verificationSummary.ok ? (
+                <Check size={13} />
+              ) : (
+                <AlertTriangle size={13} />
+              )}
+              <span>
+                Code verification: {message.verificationSummary.filesChecked} files checked
+                {message.verificationSummary.ok
+                  ? ' · all clean'
+                  : ` · ${message.verificationSummary.issues.length} issue(s)`}
+              </span>
+            </div>
+            {!message.verificationSummary.ok && (
+              <ul style={{ margin: '6px 0 0 18px', padding: 0, color: 'var(--text-secondary)' }}>
+                {message.verificationSummary.issues.slice(0, 5).map((issue, idx) => (
+                  <li key={idx} className="cx-mono" style={{ fontSize: 11, marginBottom: 2 }}>
+                    {issue}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
 
         {/* Execution Stats Footer + Copy / TTS / Regenerate */}

@@ -551,3 +551,104 @@ export async function deployToActiveTarget(params: {
   onStatus?.('Online', `Webhook Deployed: ${liveUrl}`);
   return { deploymentId: `hook_${Date.now().toString(36)}`, status: 'Online', liveUrl };
 }
+
+export interface RailwayWorkerJobStatus {
+  jobId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  progressPercent?: number;
+  phase?: string;
+  files?: Array<{ path: string; content: string }>;
+  summary?: string;
+  error?: string;
+}
+
+export function resolveRailwayWorkerEndpoint(railway: RailwayConfig): string {
+  const raw = (railway.workerOffloadUrl || railway.liveUrl || '').trim();
+  if (!raw) return '';
+  return raw.replace(/\/+$/, '');
+}
+
+/**
+ * Offloads heavy AI multi-file build jobs to a configured Railway backend worker so builds continue
+ * safely server-side even when mobile apps are suspended or switched to background.
+ */
+export async function offloadBuildJobToRailwayWorker(params: {
+  railway: RailwayConfig;
+  prompt: string;
+  targetStack: string;
+  workspaceName: string;
+  projectMemoryMd: string;
+  existingFiles: Record<string, GeneratedFile>;
+  githubConfig: GitHubConfig;
+}): Promise<{ jobId: string; pollUrl: string }> {
+  const baseUrl = resolveRailwayWorkerEndpoint(params.railway);
+  if (!baseUrl) {
+    throw new Error('Configure a Railway Worker URL (or live Railway URL) in Settings first.');
+  }
+  const res = await fetch(`${baseUrl}/api/clonex/jobs`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(params.railway.token.trim()
+        ? { Authorization: `Bearer ${params.railway.token.trim()}` }
+        : {}),
+    },
+    body: JSON.stringify({
+      prompt: params.prompt,
+      targetStack: params.targetStack,
+      workspaceName: params.workspaceName,
+      projectMemoryMd: params.projectMemoryMd,
+      filePaths: Object.keys(params.existingFiles).slice(0, 80),
+      githubRepo:
+        params.githubConfig.username && params.githubConfig.repo
+          ? `${params.githubConfig.username}/${params.githubConfig.repo}`
+          : undefined,
+    }),
+  });
+  const payload = (await res.json().catch(() => ({}))) as {
+    jobId?: string;
+    id?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(payload.error || `Railway worker rejected offload (HTTP ${res.status})`);
+  }
+  const jobId = payload.jobId || payload.id;
+  if (!jobId) {
+    throw new Error('Railway worker did not return a valid jobId.');
+  }
+  return {
+    jobId,
+    pollUrl: `${baseUrl}/api/clonex/jobs/${encodeURIComponent(jobId)}`,
+  };
+}
+
+export async function pollRailwayWorkerJob(params: {
+  pollUrl: string;
+  railway: RailwayConfig;
+  signal?: AbortSignal;
+}): Promise<RailwayWorkerJobStatus> {
+  const res = await fetch(params.pollUrl, {
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      ...(params.railway.token.trim()
+        ? { Authorization: `Bearer ${params.railway.token.trim()}` }
+        : {}),
+    },
+    signal: params.signal,
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<RailwayWorkerJobStatus>;
+  if (!res.ok) {
+    throw new Error(data.error || `Railway worker poll failed (HTTP ${res.status})`);
+  }
+  return {
+    jobId: data.jobId || 'worker-job',
+    status: data.status || 'running',
+    progressPercent: data.progressPercent,
+    phase: data.phase,
+    files: data.files,
+    summary: data.summary,
+    error: data.error,
+  };
+}

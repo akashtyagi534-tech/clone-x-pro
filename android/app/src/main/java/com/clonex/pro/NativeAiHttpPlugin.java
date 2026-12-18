@@ -71,8 +71,9 @@ public class NativeAiHttpPlugin extends Plugin {
             URL url = new URL(urlStr);
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod(method);
-            conn.setConnectTimeout(9000);
-            conn.setReadTimeout(20000);
+            conn.setConnectTimeout(12000);
+            conn.setReadTimeout(45000);
+            conn.setRequestProperty("Connection", "keep-alive");
             conn.setDoInput(true);
 
             Iterator<String> keys = headersObj.keys();
@@ -117,12 +118,23 @@ public class NativeAiHttpPlugin extends Plugin {
             try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8)
             )) {
-                char[] buf = new char[1024];
-                int read;
-                while ((read = reader.read(buf)) != -1) {
+                StringBuilder lineBuf = new StringBuilder();
+                int chInt;
+                while ((chInt = reader.read()) != -1) {
+                    char c = (char) chInt;
+                    lineBuf.append(c);
+                    if (c == '\n' || lineBuf.length() >= 128 || !reader.ready()) {
+                        JSObject chunkPayload = new JSObject();
+                        chunkPayload.put("requestId", requestId);
+                        chunkPayload.put("chunk", lineBuf.toString());
+                        notifyListeners("streamChunk", chunkPayload);
+                        lineBuf.setLength(0);
+                    }
+                }
+                if (lineBuf.length() > 0) {
                     JSObject chunkPayload = new JSObject();
                     chunkPayload.put("requestId", requestId);
-                    chunkPayload.put("chunk", new String(buf, 0, read));
+                    chunkPayload.put("chunk", lineBuf.toString());
                     notifyListeners("streamChunk", chunkPayload);
                 }
             }

@@ -1381,3 +1381,31 @@ html[data-has-bg-image="true"][data-color-scheme="light"] .cx-drawer {
 .cx-spin {
   animation: cxSpin 1s linear infinite;
 }
+
+/* Live agent execution header (AntiGem-style timeline) */
+.cx-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #10b981;
+  flex-shrink: 0;
+}
+
+.cx-live-dot.live {
+  background: #38bdf8;
+  animation: cxLivePulse 1.2s infinite;
+}
+
+@keyframes cxLivePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(56, 189, 248, 0);
+  }
+}
+
+.cx-live-header {
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}

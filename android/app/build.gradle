@@ -23,12 +23,14 @@ android {
     }
     signingConfigs {
         release {
-            def ksPath = System.getenv('CXP_KEYSTORE_PATH')
-            if (ksPath && new File(ksPath).exists()) {
-                storeFile file(ksPath)
-                storePassword System.getenv('CXP_KEYSTORE_PASSWORD') ?: ''
-                keyAlias System.getenv('CXP_KEY_ALIAS') ?: 'clonexpro'
-                keyPassword System.getenv('CXP_KEY_PASSWORD') ?: (System.getenv('CXP_KEYSTORE_PASSWORD') ?: '')
+            def ksPath = System.getenv('CXP_KEYSTORE_PATH') ?: (project.findProperty('CXP_KEYSTORE_PATH') ?: null)
+            if (ksPath && new File(ksPath.toString()).exists()) {
+                storeFile file(ksPath.toString())
+                storePassword System.getenv('CXP_KEYSTORE_PASSWORD') ?: (project.findProperty('CXP_KEYSTORE_PASSWORD')?.toString() ?: '')
+                keyAlias System.getenv('CXP_KEY_ALIAS') ?: (project.findProperty('CXP_KEY_ALIAS')?.toString() ?: 'clonexpro')
+                keyPassword System.getenv('CXP_KEY_PASSWORD') ?: (project.findProperty('CXP_KEY_PASSWORD')?.toString() ?: (System.getenv('CXP_KEYSTORE_PASSWORD') ?: ''))
+                enableV1Signing true
+                enableV2Signing true
             }
         }
     }
@@ -37,8 +39,8 @@ android {
             minifyEnabled true
             shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            def ksPath = System.getenv('CXP_KEYSTORE_PATH')
-            if (ksPath && new File(ksPath).exists()) {
+            def ksPath = System.getenv('CXP_KEYSTORE_PATH') ?: (project.findProperty('CXP_KEYSTORE_PATH') ?: null)
+            if (ksPath && new File(ksPath.toString()).exists()) {
                 signingConfig signingConfigs.release
             } else {
                 signingConfig signingConfigs.debug

@@ -90,6 +90,8 @@ export const DEFAULT_RAILWAY_CONFIG: RailwayConfig = {
   environmentId: '',
   serviceId: '',
   liveUrl: '',
+  workerOffloadUrl: '',
+  offloadBuildsToRailway: false,
 };
 
 export const DEFAULT_DEPLOY_TARGETS_CONFIG: DeployTargetsConfig = {
@@ -128,6 +130,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   uiMode: 'easy',
   agentProfile: 'chat',
   effortLevel: 'balanced',
+  speedMode: 'auto-pipeline',
+  thinkingEffort: 'high',
+  smartRoutingEnabled: true,
   allowLocalhostFailover: false,
   systemPrompt: SYSTEM_PROMPT_PRESETS[0].prompt,
   temperature: 0.4,
@@ -250,6 +255,8 @@ export function loadSettings(): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    smartRoutingEnabled:
+      stored.smartRoutingEnabled !== undefined ? stored.smartRoutingEnabled : true,
     autoRetryAfterCooldown:
       migratedAutoRetry !== undefined ? migratedAutoRetry : true,
     appLanguage: stored.appLanguage || 'hinglish',

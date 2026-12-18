@@ -59,18 +59,18 @@ export function splitThinkingBlocks(raw: string): {
 } {
   if (!raw) return { content: '', reasoning: '' };
   const thinkMatches: string[] = [];
-  let cleaned = raw.replace(/<think>([\s\S]*?)<\/think>/gi, (_, inner: string) => {
+  let cleaned = raw.replace(/<(?:think|thought)>([\s\S]*?)<\/(?:think|thought)>/gi, (_, inner: string) => {
     const trimmed = inner.trim();
     if (trimmed) thinkMatches.push(trimmed);
     return '';
   });
 
-  // Handle still-streaming unclosed <think> tag cleanly.
-  const openIdx = cleaned.toLowerCase().indexOf('<think>');
-  if (openIdx !== -1) {
-    const partial = cleaned.slice(openIdx + 7).trim();
+  // Handle still-streaming unclosed <think> or <thought> tag cleanly.
+  const openMatch = /<(?:think|thought)>/i.exec(cleaned);
+  if (openMatch) {
+    const partial = cleaned.slice(openMatch.index + openMatch[0].length).trim();
     if (partial) thinkMatches.push(partial);
-    cleaned = cleaned.slice(0, openIdx);
+    cleaned = cleaned.slice(0, openMatch.index);
   }
 
   return {

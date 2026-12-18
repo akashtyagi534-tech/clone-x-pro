@@ -1,10 +1,14 @@
 import {
   executeWithAutoFailover,
+  formatShortProviderName,
+  getRecommendedDefaultModelId,
+  getThinkingEffortDirective,
   lookupWebDocsSnippet,
   type AutoFailoverResult,
   type SendChatParams,
 } from './aiClient';
 import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from './cooldown';
+import { buildPlanModeSystemPrompt, buildStrictBuildSystemPrompt } from './codeVerifier';
 import {
   generateEnvExampleFile,
   generateProguardGradleSnippet,
@@ -18,6 +22,7 @@ import {
 } from './githubClient';
 import { appendActivityLog } from './jobQueue';
 import type {
+  AgentStepKind,
   AgentStepRecord,
   AppSettings,
   BuildPreferences,
@@ -26,8 +31,10 @@ import type {
   GitHubConfig,
   GitHubPushSummary,
   ImageAttachment,
+  PipelineRunMeta,
   ProviderConfig,
   SecretEnvVar,
+  SpeedMode,
   TargetStack,
   TokenUsageStats,
 } from '../types/ai';
@@ -393,6 +400,7 @@ export interface RunPipelineParams {
   mode: 'agent-pipeline' | 'clone-app' | 'fix-code';
   targetStack: TargetStack;
   existingFiles: Record<string, GeneratedFile>;
+  projectMemoryMd?: string;
   imageAttachments?: ImageAttachment[];
   buildPrefs?: BuildPreferences;
   envVars?: SecretEnvVar[];
@@ -436,6 +444,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     mode,
     targetStack,
     existingFiles,
+    projectMemoryMd,
     imageAttachments,
     buildPrefs,
     envVars,
@@ -547,6 +556,8 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       `STRICT COMPLETENESS RULES: NEVER output // TODO, placeholders, "...existing code", mock stubs, or truncated files. Every file you emit must run cleanly standalone.`,
       langDirective,
       `Keep prose crisp (2-4 bullet points). Focus on production correctness.`,
+      `---`,
+      buildStrictBuildSystemPrompt(targetStack, projectMemoryMd || ''),
     ].join('\n');
 
     const stepPrompt = [
@@ -974,5 +985,961 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       contextPercent: Math.min(100, Math.max(1, Math.round((totalTokens / lastContextLimit) * 100))),
     },
     githubPush,
+  };
+}
+
+// ================================================================================================
+// Dynamic N-Agent Collaborative Pipeline (auto-scales 1 → 4+ active API keys)
+// ================================================================================================
+
+export type DynamicAgentRoleId =
+  | 'solo'
+  | 'architect'
+  | 'coder'
+  | 'reviewer'
+  | 'auditor'
+  | 'verifier'
+  | 'backup';
+
+export interface DynamicAgentEngine {
+  slot: number;
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  role: DynamicAgentRoleId;
+  roleLabel: string;
+  isFree: boolean;
+  keyCount: number;
+}
+
+export const DYNAMIC_AGENT_ROLE_LABELS: Record<DynamicAgentRoleId, string> = {
+  solo: 'Solo Agent · Plan → Build → Verify',
+  architect: 'Architect & Planner',
+  coder: 'Coder & Builder',
+  reviewer: 'Reviewer, Debugger & Verifier',
+  auditor: 'Security, Edge-Case & Performance Auditor',
+  verifier: 'Syntax Verifier & Fast Formatter',
+  backup: 'Failover Backup',
+};
+
+/** Preferred discovery order so role assignment matches each model's real strength. */
+const DYNAMIC_ENGINE_PRIORITY = [
+  'google',
+  'deepseek',
+  'openrouter',
+  'huggingface',
+  'groq',
+  'openai',
+  'anthropic',
+  'mistral',
+  'cerebras',
+  'nvidia',
+];
+
+function dynamicEngineRank(providerId: string): number {
+  const idx = DYNAMIC_ENGINE_PRIORITY.indexOf(providerId);
+  return idx === -1 ? 99 : idx;
+}
+
+/**
+ * Assigns specialist roles based on how many engines are active:
+ * 1 → solo (everything sequential), 2 → architect + reviewer, 3 → architect + coder + reviewer,
+ * 4+ → architect + coder + auditor + verifier (extra engines become live failover backups).
+ */
+export function assignDynamicAgentRoles(engines: DynamicAgentEngine[]): DynamicAgentEngine[] {
+  const count = engines.length;
+  const sequence: DynamicAgentRoleId[] =
+    count <= 1
+      ? ['solo']
+      : count === 2
+        ? ['architect', 'reviewer']
+        : count === 3
+          ? ['architect', 'coder', 'reviewer']
+          : ['architect', 'coder', 'auditor', 'verifier'];
+
+  return engines.map((engine, idx) => {
+    const role = sequence[idx] || 'backup';
+    return {
+      ...engine,
+      slot: idx + 1,
+      role,
+      roleLabel: DYNAMIC_AGENT_ROLE_LABELS[role],
+    };
+  });
+}
+
+/**
+ * Detects every provider with healthy saved API keys (or OAuth sign-in) and returns them as
+ * dynamic agent engines. Falls back to the user's active primary selection when nothing is keyed.
+ */
+export function detectActiveAgentEngines(params: {
+  providersById: Record<string, CatalogProvider>;
+  configs: Record<string, ProviderConfig>;
+  primaryProviderId: string;
+  primaryModelId: string;
+  maxEngines?: number;
+}): DynamicAgentEngine[] {
+  const { providersById, configs, primaryProviderId, primaryModelId, maxEngines } = params;
+  const now = Date.now();
+  const engines: DynamicAgentEngine[] = [];
+
+  const configuredIds = Object.keys(configs)
+    .filter((id) => Boolean(providersById[id]))
+    .sort((a, b) => dynamicEngineRank(a) - dynamicEngineRank(b));
+
+  for (const providerId of configuredIds) {
+    const cfg = configs[providerId];
+    const provider = providersById[providerId];
+    if (!cfg || !provider) continue;
+
+    const enabledKeys = (cfg.keys || []).filter((k) => k.enabled && k.key.trim().length > 0);
+    const healthyKeyCount = enabledKeys.filter(
+      (k) => !k.cooldownUntil || k.cooldownUntil <= now
+    ).length;
+    const hasOAuth = cfg.authMode === 'sign_in' && Boolean(cfg.oauthToken?.trim());
+    if (healthyKeyCount === 0 && !hasOAuth) continue;
+
+    const modelId =
+      cfg.selectedModelId || getRecommendedDefaultModelId(providerId, provider);
+    if (!modelId) continue;
+
+    engines.push({
+      slot: engines.length + 1,
+      providerId,
+      providerName: provider.name,
+      modelId,
+      role: 'backup',
+      roleLabel: DYNAMIC_AGENT_ROLE_LABELS.backup,
+      isFree: Boolean(
+        provider.freeTier ||
+          provider.models.find((m) => m.id === modelId)?.free ||
+          cfg.authMode === 'keyless'
+      ),
+      keyCount: healthyKeyCount,
+    });
+  }
+
+  if (engines.length === 0) {
+    const primaryProvider = providersById[primaryProviderId];
+    engines.push({
+      slot: 1,
+      providerId: primaryProviderId,
+      providerName: primaryProvider?.name || primaryProviderId,
+      modelId: primaryModelId,
+      role: 'solo',
+      roleLabel: DYNAMIC_AGENT_ROLE_LABELS.solo,
+      isFree: Boolean(
+        primaryProvider?.freeTier || primaryProvider?.authModes.includes('keyless')
+      ),
+      keyCount: 0,
+    });
+  }
+
+  const limited =
+    maxEngines && maxEngines > 0 ? engines.slice(0, Math.max(1, maxEngines)) : engines;
+  return assignDynamicAgentRoles(limited);
+}
+
+/** Maps the user's Thinking Effort setting to a concrete reasoning directive for models. */
+export { getThinkingEffortDirective };
+
+export interface RunDynamicPipelineParams {
+  userPrompt: string;
+  mode: 'agent-pipeline' | 'clone-app' | 'fix-code';
+  targetStack: TargetStack;
+  existingFiles: Record<string, GeneratedFile>;
+  projectMemoryMd?: string;
+  imageAttachments?: ImageAttachment[];
+  buildPrefs?: BuildPreferences;
+  envVars?: SecretEnvVar[];
+  githubConfig?: GitHubConfig;
+  providersById: Record<string, CatalogProvider>;
+  configs: Record<string, ProviderConfig>;
+  settings: AppSettings;
+  primaryProviderId: string;
+  primaryModelId: string;
+  maxEngines?: number;
+  signal: AbortSignal;
+  onUpdateConfig: SendChatParams['onUpdateConfig'];
+  onStepsUpdate: (steps: AgentStepRecord[], summaryMarkdown: string) => void;
+  onFilesProduced: (newFiles: GeneratedFile[]) => void;
+  onMetaUpdate?: (meta: PipelineRunMeta) => void;
+  onBeforeBuildCheckpoint?: (label: string, files: Record<string, GeneratedFile>) => void;
+  onCooldownTick?: (secondsRemaining: number, providerName: string) => void;
+  onModelAutoSwitched?: (providerId: string, modelId: string) => void;
+  onGitHubPushUpdate?: (summary: GitHubPushSummary) => void;
+  onEngineStatus?: (patch: {
+    providerId: string;
+    providerName: string;
+    modelId: string;
+    isFree: boolean;
+    switchBadge?: string;
+  }) => void;
+}
+
+export interface DynamicPipelineResult {
+  steps: AgentStepRecord[];
+  summary: string;
+  filesProducedCount: number;
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  isFree: boolean;
+  switchBadge?: string;
+  usage: TokenUsageStats;
+  engines: DynamicAgentEngine[];
+  planOutline?: string;
+  githubPush?: GitHubPushSummary;
+  verification: { ok: boolean; filesChecked: number; issues: string[] };
+}
+
+/**
+ * Runs the auto-scaling collaborative pipeline:
+ * PLAN (architect) → BUILD (coder) → AUDIT (auditor, 4+ agents) → VERIFY + AUTO-FIX (verifier).
+ * Every phase is resilient: rate limits pause with a live countdown and resume automatically,
+ * and executeWithAutoFailover transparently swaps in a backup key/provider if one goes down.
+ */
+export async function runDynamicNAgentPipeline(
+  params: RunDynamicPipelineParams
+): Promise<DynamicPipelineResult> {
+  const {
+    userPrompt,
+    targetStack,
+    existingFiles,
+    projectMemoryMd,
+    imageAttachments,
+    githubConfig,
+    providersById,
+    configs,
+    settings,
+    primaryProviderId,
+    primaryModelId,
+    maxEngines,
+    signal,
+    onUpdateConfig,
+    onStepsUpdate,
+    onFilesProduced,
+    onMetaUpdate,
+    onBeforeBuildCheckpoint,
+    onCooldownTick,
+    onModelAutoSwitched,
+    onGitHubPushUpdate,
+    onEngineStatus,
+  } = params;
+
+  const startedAt = Date.now();
+  const engines = detectActiveAgentEngines({
+    providersById,
+    configs,
+    primaryProviderId,
+    primaryModelId,
+    maxEngines,
+  });
+  const agentCount = engines.length;
+  const stackLabel =
+    targetStack === 'flutter'
+      ? 'Flutter'
+      : targetStack === 'html5'
+        ? 'HTML5 Game'
+        : 'Capacitor + React';
+
+  if (Object.keys(existingFiles).length > 0 && onBeforeBuildCheckpoint) {
+    onBeforeBuildCheckpoint(
+      `Pre-N-Agent snapshot (${new Date().toLocaleTimeString()})`,
+      existingFiles
+    );
+  }
+
+  const workingFiles: Record<string, GeneratedFile> = { ...existingFiles };
+  const steps: AgentStepRecord[] = [];
+  const thoughtStepIndexes = new Set<number>();
+  let nextStepId = 1;
+  let toolCalls = 0;
+  let statusLabel = 'Analyzing project…';
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let lastContextLimit = 128_000;
+  let lastProviderId = primaryProviderId;
+  let lastProviderName = providersById[primaryProviderId]?.name || primaryProviderId;
+  let lastModelId = primaryModelId;
+  let lastIsFree = true;
+  let latestSwitchBadge: string | undefined;
+  let planOutline = '';
+  let producedCount = 0;
+
+  const effortDirective = getThinkingEffortDirective(settings.thinkingEffort);
+
+  const emitMeta = (finished = false) => {
+    onMetaUpdate?.({
+      startedAt,
+      elapsedMs: Date.now() - startedAt,
+      toolCalls,
+      thoughts: thoughtStepIndexes.size,
+      statusLabel,
+      agentCount,
+      speedMode: (settings.speedMode || 'auto-pipeline') as SpeedMode,
+      finished,
+    });
+  };
+
+  const progressMarkdown = (extraLine = ''): string => {
+    const doneCount = steps.filter(
+      (s) => s.status === 'done' || s.status === 'passed'
+    ).length;
+    const running = steps.find((s) => s.status === 'running');
+    const engineLine = engines
+      .map(
+        (e) =>
+          `${e.roleLabel.split('·')[0].trim()} (${formatShortProviderName(e.providerName)}${
+            e.keyCount > 1 ? ` ×${e.keyCount} keys` : ''
+          })`
+      )
+      .join(' · ');
+    const lines = [
+      `### Dynamic ${agentCount}-Agent Collaborative Build · ${stackLabel} (${doneCount}/${steps.length} steps)`,
+      `- **Agents engaged:** ${engineLine}`,
+    ];
+    if (running) lines.push(`- **Active:** ${running.name} — ${running.summary}`);
+    if (extraLine) lines.push('', extraLine);
+    return lines.join('\n');
+  };
+
+  const broadcastSteps = (extraLine = '') => {
+    onStepsUpdate([...steps], progressMarkdown(extraLine));
+    emitMeta(false);
+  };
+
+  const pushStep = (
+    partial: Omit<AgentStepRecord, 'id' | 'filesProduced'> & { filesProduced?: string[] }
+  ): number => {
+    steps.push({
+      id: nextStepId++,
+      filesProduced: partial.filesProduced || [],
+      ...partial,
+    });
+    return steps.length - 1;
+  };
+
+  const pickEngine = (preferred: DynamicAgentRoleId[]): DynamicAgentEngine => {
+    for (const role of preferred) {
+      const found = engines.find((e) => e.role === role);
+      if (found) return found;
+    }
+    return engines[engines.length - 1];
+  };
+
+  const runAgentCall = async (opts: {
+    engine: DynamicAgentEngine;
+    stepIndex: number;
+    phaseLabel: string;
+    systemPrompt: string;
+    userContent: string;
+    images?: ImageAttachment[];
+    stageKind: AgentStepKind;
+  }): Promise<AutoFailoverResult> => {
+    const { engine, stepIndex, phaseLabel, systemPrompt, userContent, images, stageKind } = opts;
+    let attempt = 0;
+
+    while (attempt < 3) {
+      attempt += 1;
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+
+      const callStarted = Date.now();
+      steps[stepIndex] = {
+        ...steps[stepIndex],
+        status: 'running',
+        kind: stageKind,
+        phaseLabel,
+        name: `Agent ${engine.slot}: ${engine.roleLabel}`,
+        providerName: engine.providerName,
+        modelId: engine.modelId,
+        startedAt: callStarted,
+        summary: `${phaseLabel} with ${formatShortProviderName(engine.providerName)}…`,
+      };
+      statusLabel = `${phaseLabel} (${formatShortProviderName(engine.providerName)})…`;
+      broadcastSteps();
+
+      try {
+        const res = await executeWithAutoFailover({
+          providersById,
+          configs,
+          settings,
+          primaryProviderId: engine.providerId,
+          primaryModelId: engine.modelId,
+          messages: [
+            {
+              id: `dyn_${engine.slot}_${stageKind}_${Date.now()}_${attempt}`,
+              role: 'user',
+              content: userContent,
+              imageAttachments: images,
+              createdAt: Date.now(),
+            },
+          ],
+          systemPromptOverride: systemPrompt,
+          signal,
+          onUpdateConfig,
+          onModelAutoSwitched,
+          onProgress: (patch) => {
+            const reasoningPreview = (patch.reasoning || '').trim();
+            const contentPreview = (patch.content || '').trim();
+            if (reasoningPreview) thoughtStepIndexes.add(stepIndex);
+            steps[stepIndex] = {
+              ...steps[stepIndex],
+              durationMs: Date.now() - callStarted,
+              thought:
+                reasoningPreview ||
+                contentPreview.slice(-1200) ||
+                steps[stepIndex].thought,
+              summary: patch.statusPhase || steps[stepIndex].summary,
+              providerName: patch.providerName || engine.providerName,
+              modelId: patch.modelId || engine.modelId,
+            };
+            if (patch.switchBadge) latestSwitchBadge = patch.switchBadge;
+            if (patch.statusPhase) statusLabel = patch.statusPhase;
+            broadcastSteps();
+            onEngineStatus?.({
+              providerId: patch.providerId,
+              providerName: patch.providerName,
+              modelId: patch.modelId,
+              isFree: Boolean(patch.isFree),
+              switchBadge: latestSwitchBadge || patch.switchBadge,
+            });
+          },
+        });
+
+        toolCalls += 1;
+        const durationMs = Date.now() - callStarted;
+        lastProviderId = res.providerId;
+        lastProviderName = res.providerName;
+        lastModelId = res.modelId;
+        lastIsFree = res.isFree;
+        if (res.switchBadge) latestSwitchBadge = res.switchBadge;
+        totalInputTokens += res.usage.inputTokens;
+        totalOutputTokens += res.usage.outputTokens;
+        lastContextLimit = res.usage.contextLimit || lastContextLimit;
+        onEngineStatus?.({
+          providerId: lastProviderId,
+          providerName: lastProviderName,
+          modelId: lastModelId,
+          isFree: lastIsFree,
+          switchBadge: latestSwitchBadge,
+        });
+        steps[stepIndex] = {
+          ...steps[stepIndex],
+          status: 'done',
+          cooldownRemainingSec: undefined,
+          durationMs,
+          toolCalls: 1,
+          summary: `${phaseLabel} complete · ${formatShortProviderName(res.providerName)} · ${res.modelId} (${(durationMs / 1000).toFixed(1)}s)`,
+          thought: [res.reasoning, steps[stepIndex].thought || res.content.slice(0, 1600)]
+            .filter(Boolean)
+            .join('\n\n')
+            .slice(0, 4000),
+        };
+        broadcastSteps();
+        return res;
+      } catch (err) {
+        if ((err as Error).name === 'AbortError' || signal.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        if (err instanceof RateLimitCooldownError && attempt < 3) {
+          let remaining = err.cooldownSeconds;
+          while (remaining > 0) {
+            if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+            steps[stepIndex] = {
+              ...steps[stepIndex],
+              status: 'retrying',
+              cooldownRemainingSec: remaining,
+              summary: `All providers busy — auto-resuming in ${remaining}s…`,
+            };
+            onCooldownTick?.(remaining, err.providerName);
+            broadcastSteps();
+            await sleepWithAbort(1000, signal);
+            remaining -= 1;
+          }
+          onCooldownTick?.(0, err.providerName);
+          steps[stepIndex] = {
+            ...steps[stepIndex],
+            status: 'running',
+            cooldownRemainingSec: undefined,
+            summary: `Retrying ${phaseLabel}…`,
+          };
+          broadcastSteps();
+          continue;
+        }
+        steps[stepIndex] = {
+          ...steps[stepIndex],
+          status: 'error',
+          durationMs: Date.now() - callStarted,
+          summary: sanitizeUserFacingError((err as Error).message),
+        };
+        broadcastSteps();
+        throw err;
+      }
+    }
+    throw new Error('Dynamic agent call did not return a response.');
+  };
+
+  const existingManifest = Object.values(workingFiles)
+    .slice(0, 30)
+    .map((f) => `- ${f.path} (${f.content.length} chars)`)
+    .join('\n');
+
+  const existingFileCount = Object.keys(workingFiles).length;
+  if (existingFileCount > 0) {
+    pushStep({
+      name: 'Read workspace context',
+      role: 'Context',
+      status: 'done',
+      summary: `Loaded ${existingFileCount} existing file(s) into agent context`,
+      kind: 'file',
+      phaseLabel: 'Reading files',
+      durationMs: 0,
+      toolCalls: existingFileCount,
+      preview: existingManifest,
+    });
+    toolCalls += 1;
+    broadcastSteps();
+  }
+
+  const baseUserContext = [
+    `User Request:\n${userPrompt}`,
+    existingManifest ? `\nCurrent Workspace Files:\n${existingManifest}` : '',
+    imageAttachments?.length
+      ? `\n${imageAttachments.length} image attachment(s) accompany this request.`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  // ---------------------------------------------------------------- PLAN phase
+  const planner = pickEngine(['architect', 'solo', 'coder']);
+  const planIdx = pushStep({
+    name: `Agent ${planner.slot}: ${planner.roleLabel}`,
+    role: 'Plan',
+    status: 'pending',
+    summary: 'Queued',
+    kind: 'plan',
+    phaseLabel: 'Planning changes',
+    providerName: planner.providerName,
+    modelId: planner.modelId,
+  });
+  broadcastSteps();
+
+  const planSystemPrompt = [
+    `You are Agent ${planner.slot} (${planner.roleLabel}) inside a ${agentCount}-agent collaborative pipeline.`,
+    buildPlanModeSystemPrompt(targetStack, projectMemoryMd || ''),
+    agentCount > 1
+      ? `You share this job with ${agentCount - 1} other specialist agent(s); the Coder executes your plan next, so make it precise.`
+      : 'You are running solo: after planning you will also build and verify the code yourself.',
+    effortDirective,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const planRes = await runAgentCall({
+    engine: planner,
+    stepIndex: planIdx,
+    phaseLabel: 'Planning changes',
+    systemPrompt: planSystemPrompt,
+    userContent: baseUserContext,
+    images: imageAttachments,
+    stageKind: 'plan',
+  });
+  planOutline = planRes.content.trim();
+
+  // --------------------------------------------------------------- BUILD phase
+  const coder = pickEngine(['coder', 'solo', 'architect', 'reviewer']);
+  const buildIdx = pushStep({
+    name: `Agent ${coder.slot}: ${coder.roleLabel}`,
+    role: 'Build',
+    status: 'pending',
+    summary: 'Queued',
+    kind: 'build',
+    phaseLabel: 'Writing complete code',
+    providerName: coder.providerName,
+    modelId: coder.modelId,
+  });
+  broadcastSteps();
+
+  const buildSystemPrompt = [
+    `You are Agent ${coder.slot} (${coder.roleLabel}) executing the approved plan.`,
+    buildStrictBuildSystemPrompt(targetStack, projectMemoryMd || ''),
+    planOutline ? `Approved Plan from Agent ${planner.slot}:\n${planOutline}` : '',
+    'Emit EVERY required file with <<<FILE path="...">>> ... <<<END_FILE>>> markers. Zero placeholders, zero skipped files.',
+    effortDirective,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const buildUserContent = [
+    baseUserContext,
+    planOutline ? `\nArchitecture Plan (execute it fully):\n${planOutline}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const buildRes = await runAgentCall({
+    engine: coder,
+    stepIndex: buildIdx,
+    phaseLabel: 'Writing complete code',
+    systemPrompt: buildSystemPrompt,
+    userContent: buildUserContent,
+    images: imageAttachments,
+    stageKind: 'build',
+  });
+
+  let builtFiles = extractGeneratedFiles(
+    buildRes.content,
+    `Agent ${coder.slot} (${coder.roleLabel})`
+  );
+
+  if (builtFiles.length === 0) {
+    const repairRes = await runAgentCall({
+      engine: coder,
+      stepIndex: buildIdx,
+      phaseLabel: 'Repairing missing file output',
+      systemPrompt: `${buildSystemPrompt}\n\nCRITICAL: Your previous reply contained no file markers. Emit complete runnable files now using <<<FILE path="...">>> ... <<<END_FILE>>>.`,
+      userContent: [
+        baseUserContext,
+        planOutline ? `\nPlan:\n${planOutline}` : '',
+        '\nYour last reply was prose only. Output the complete files with markers now.',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      images: imageAttachments,
+      stageKind: 'build',
+    });
+    builtFiles = extractGeneratedFiles(
+      repairRes.content,
+      `Agent ${coder.slot} (Repair)`
+    );
+  }
+
+  for (const file of builtFiles) {
+    workingFiles[file.path] = file;
+  }
+  if (builtFiles.length > 0) {
+    producedCount += builtFiles.length;
+    onFilesProduced(builtFiles);
+  }
+
+  const fileCardLimit = 14;
+  for (const file of builtFiles.slice(0, fileCardLimit)) {
+    const lineCount = Math.max(1, file.content.split('\n').length);
+    pushStep({
+      name: `Write ${file.path}`,
+      role: 'File',
+      status: 'done',
+      summary: `Wrote ${lineCount} lines`,
+      kind: 'file',
+      phaseLabel: 'Writing files',
+      providerName: lastProviderName,
+      modelId: lastModelId,
+      filePath: file.path,
+      lineStart: 1,
+      lineEnd: lineCount,
+      durationMs: 0,
+      toolCalls: 1,
+      preview: file.content.split('\n').slice(0, 14).join('\n'),
+      filesProduced: [file.path],
+    });
+    toolCalls += 1;
+  }
+  steps[buildIdx] = {
+    ...steps[buildIdx],
+    filesProduced: builtFiles.map((f) => f.path),
+    summary:
+      builtFiles.length > 0
+        ? `Generated ${builtFiles.length} complete file(s): ${builtFiles
+            .map((f) => f.path)
+            .join(', ')
+            .slice(0, 220)}`
+        : 'No file markers detected in build output.',
+  };
+  broadcastSteps();
+
+  // --------------------------------------------------------------- AUDIT phase (4+ engines)
+  const auditor = engines.find((e) => e.role === 'auditor');
+  if (auditor && builtFiles.length > 0) {
+    const auditIdx = pushStep({
+      name: `Agent ${auditor.slot}: ${auditor.roleLabel}`,
+      role: 'Audit',
+      status: 'pending',
+      summary: 'Queued',
+      kind: 'verify',
+      phaseLabel: 'Auditing security & edge cases',
+      providerName: auditor.providerName,
+      modelId: auditor.modelId,
+    });
+    broadcastSteps();
+
+    const auditSnippets = builtFiles
+      .slice(0, 4)
+      .map(
+        (f) =>
+          `<<<FILE path="${f.path}">>>\n${f.content.slice(0, 6000)}\n<<<END_FILE>>>`
+      )
+      .join('\n\n');
+    const auditRes = await runAgentCall({
+      engine: auditor,
+      stepIndex: auditIdx,
+      phaseLabel: 'Auditing security & edge cases',
+      systemPrompt: [
+        `You are Agent ${auditor.slot} (${auditor.roleLabel}) in a ${agentCount}-agent pipeline.`,
+        'Audit the generated code for real security hazards, missing imports, unhandled edge cases and performance traps.',
+        'If (and only if) you find concrete defects, emit COMPLETE corrected files using <<<FILE path="...">>> ... <<<END_FILE>>>.',
+        'Otherwise reply with a short 3-bullet audit summary and no file markers.',
+        effortDirective,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      userContent: [
+        `User Request:\n${userPrompt}`,
+        planOutline ? `\nApproved Plan:\n${planOutline}` : '',
+        `\nGenerated Files:\n${auditSnippets}`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      stageKind: 'verify',
+    });
+
+    const auditPatches = extractGeneratedFiles(auditRes.content, 'Auditor');
+    if (auditPatches.length > 0) {
+      for (const patch of auditPatches) workingFiles[patch.path] = patch;
+      producedCount += auditPatches.length;
+      onFilesProduced(auditPatches);
+      steps[auditIdx] = {
+        ...steps[auditIdx],
+        status: 'passed',
+        summary: `Audited & patched ${auditPatches.length} file(s) for security/edge cases.`,
+        filesProduced: auditPatches.map((f) => f.path),
+      };
+    } else {
+      steps[auditIdx] = {
+        ...steps[auditIdx],
+        status: 'passed',
+        summary:
+          auditRes.content
+            .replace(/```[\s\S]*?```/g, '')
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .slice(0, 2)
+            .join(' ')
+            .slice(0, 200) || 'Audit clean.',
+      };
+    }
+    broadcastSteps();
+  }
+
+  // -------------------------------------------------------------- VERIFY phase + auto-fix
+  const verifier = pickEngine(['verifier', 'reviewer', 'solo', 'auditor']);
+  const verifyIdx = pushStep({
+    name: `Agent ${verifier.slot}: ${verifier.roleLabel}`,
+    role: 'Verify',
+    status: 'pending',
+    summary: 'Queued',
+    kind: 'verify',
+    phaseLabel: 'Verifying syntax',
+    providerName: verifier.providerName,
+    modelId: verifier.modelId,
+  });
+  broadcastSteps();
+
+  let finalCheck = validateGeneratedProjectSyntax(workingFiles);
+  let autoFixCount = 0;
+  let verifyPatchedPaths: string[] = [];
+
+  const shouldAiReview =
+    agentCount >= 2 && (finalCheck.issues.length > 0 || agentCount >= 3);
+
+  if (shouldAiReview) {
+    const brokenPaths = finalCheck.targetPaths.slice(0, 4);
+    const brokenSnippets =
+      brokenPaths.length > 0
+        ? brokenPaths
+            .map(
+              (p) =>
+                `<<<FILE path="${p}">>>\n${(workingFiles[p]?.content || '').slice(0, 8000)}\n<<<END_FILE>>>`
+            )
+            .join('\n\n')
+        : Object.values(workingFiles)
+            .slice(0, 3)
+            .map(
+              (f) =>
+                `<<<FILE path="${f.path}">>>\n${f.content.slice(0, 6000)}\n<<<END_FILE>>>`
+            )
+            .join('\n\n');
+
+    const verifyRes = await runAgentCall({
+      engine: verifier,
+      stepIndex: verifyIdx,
+      phaseLabel:
+        finalCheck.issues.length > 0 ? 'Fixing syntax issues' : 'Reviewing final result',
+      systemPrompt: [
+        `You are Agent ${verifier.slot} (${verifier.roleLabel}) performing the final merge review.`,
+        'Check imports, braces, truncated files, placeholders and logic edge cases.',
+        'Emit ONLY complete corrected files with <<<FILE path="...">>> ... <<<END_FILE>>>. Never emit partial diffs.',
+        effortDirective,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      userContent: [
+        `User Request:\n${userPrompt}`,
+        planOutline ? `\nApproved Plan:\n${planOutline}` : '',
+        finalCheck.issues.length > 0
+          ? `\nDetected Issues:\n- ${finalCheck.issues.slice(0, 10).join('\n- ')}`
+          : '\nLocal syntax scan is clean. Do a final logic/edge-case review and emit patches only if truly needed.',
+        `\nFiles:\n${brokenSnippets}`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      stageKind: 'verify',
+    });
+
+    const verifyPatches = extractGeneratedFiles(verifyRes.content, 'Verifier');
+    if (verifyPatches.length > 0) {
+      for (const patch of verifyPatches) workingFiles[patch.path] = patch;
+      autoFixCount = verifyPatches.length;
+      verifyPatchedPaths = verifyPatches.map((f) => f.path);
+      producedCount += verifyPatches.length;
+      onFilesProduced(verifyPatches);
+    }
+    finalCheck = validateGeneratedProjectSyntax(workingFiles);
+  }
+
+  steps[verifyIdx] = {
+    ...steps[verifyIdx],
+    status: finalCheck.ok ? 'passed' : 'done',
+    cooldownRemainingSec: undefined,
+    summary: finalCheck.ok
+      ? `Verified ${Object.keys(workingFiles).length} workspace file(s) — all checks clean${
+          autoFixCount > 0 ? ` after auto-fixing ${autoFixCount}` : ''
+        }.`
+      : `Verification finished with ${finalCheck.issues.length} warning(s)${
+          autoFixCount > 0 ? ` (auto-fixed ${autoFixCount} file(s))` : ''
+        }.`,
+    filesProduced: verifyPatchedPaths,
+  };
+  broadcastSteps();
+
+  // ------------------------------------------------------------------- GitHub push
+  let githubPush: GitHubPushSummary | undefined;
+  let gitExtraNote = '';
+  if (
+    githubConfig?.token.trim() &&
+    githubConfig.username.trim() &&
+    githubConfig.repo.trim() &&
+    Object.keys(workingFiles).length > 0
+  ) {
+    try {
+      statusLabel = 'Pushing generated files to GitHub…';
+      broadcastSteps();
+      githubPush = await pushLiveFilesToGitHub({
+        config: githubConfig,
+        files: workingFiles,
+        commitMessage: `feat: dynamic ${agentCount}-agent build via Clone X Pro`,
+        onStatus: (msg) => {
+          statusLabel = msg;
+          broadcastSteps();
+        },
+      });
+      onGitHubPushUpdate?.(githubPush);
+
+      if (workingFiles['.github/workflows/build-apk.yml']) {
+        const pollRes = await pollGitHubActionsAndRelease({
+          config: githubConfig,
+          commitSha: githubPush.commitSha,
+          signal,
+          onStatus: (msg) => {
+            statusLabel = msg;
+            broadcastSteps();
+          },
+        });
+        githubPush = {
+          ...githubPush,
+          actionsUrl: pollRes.actionsUrl,
+          releaseUrl: pollRes.releaseUrl || githubPush.releaseUrl,
+          apkUrl: pollRes.apkUrl || githubPush.apkUrl,
+        };
+        onGitHubPushUpdate?.(githubPush);
+        gitExtraNote = pollRes.apkUrl
+          ? `\n- **APK Ready:** [Download Built APK](${pollRes.apkUrl})`
+          : `\n- **GitHub Actions:** [${pollRes.conclusion}](${pollRes.actionsUrl})`;
+      }
+    } catch (err) {
+      appendActivityLog('GitHub', 'error', (err as Error).message);
+      gitExtraNote = `\n- **GitHub Auto-Push Note:** ${sanitizeUserFacingError((err as Error).message)}`;
+    }
+  } else if (Object.keys(workingFiles).length > 0) {
+    gitExtraNote =
+      '\n- **GitHub Auto-Push:** Add your GitHub PAT in Settings to push and compile APKs automatically.';
+  }
+
+  // ------------------------------------------------------------------- finalize
+  statusLabel = 'Finalizing…';
+  broadcastSteps();
+
+  const totalTokens = totalInputTokens + totalOutputTokens;
+  const engineLine = engines
+    .map((e) => `${e.roleLabel.split('·')[0].trim()} · ${formatShortProviderName(e.providerName)}`)
+    .join(' | ');
+
+  const summary = [
+    `### Dynamic ${agentCount}-Agent Collaborative Build Complete (${stackLabel})`,
+    `- **Agents engaged:** ${engineLine}`,
+    `- **Workspace Files Ready:** ${Object.keys(workingFiles).length} total (${producedCount} generated/updated in this run)`,
+    `- **Verification:** ${
+      finalCheck.ok
+        ? 'all checks clean'
+        : `${finalCheck.issues.length} warning(s) logged`
+    }`,
+    `- **Engine:** ${lastProviderName} · \`${lastModelId}\``,
+    gitExtraNote,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  statusLabel = 'Complete';
+  onMetaUpdate?.({
+    startedAt,
+    elapsedMs: Date.now() - startedAt,
+    toolCalls,
+    thoughts: thoughtStepIndexes.size,
+    statusLabel,
+    agentCount,
+    speedMode: (settings.speedMode || 'auto-pipeline') as SpeedMode,
+    finished: true,
+  });
+  onStepsUpdate([...steps], summary);
+
+  return {
+    steps,
+    summary,
+    filesProducedCount: producedCount,
+    providerId: lastProviderId,
+    providerName: lastProviderName,
+    modelId: lastModelId,
+    isFree: lastIsFree,
+    switchBadge: latestSwitchBadge,
+    usage: {
+      inputTokens: totalInputTokens,
+      outputTokens: totalOutputTokens,
+      totalTokens,
+      contextLimit: lastContextLimit,
+      contextPercent: Math.min(
+        100,
+        Math.max(1, Math.round((totalTokens / lastContextLimit) * 100))
+      ),
+    },
+    engines,
+    planOutline: planOutline || undefined,
+    githubPush,
+    verification: {
+      ok: finalCheck.ok,
+      filesChecked: Object.keys(workingFiles).length,
+      issues: finalCheck.issues.slice(0, 10),
+    },
   };
 }

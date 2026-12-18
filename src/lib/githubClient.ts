@@ -411,6 +411,10 @@ export interface OtaReleaseInfo {
   latestVersion: string;
   releaseUrl: string;
   apkUrl?: string;
+  apkName?: string;
+  apkSizeBytes?: number;
+  releaseNotes?: string;
+  publishedAt?: string;
 }
 
 export async function checkAppOtaUpdate(
@@ -425,16 +429,26 @@ export async function checkAppOtaUpdate(
     const data = (await res.json()) as {
       tag_name?: string;
       html_url?: string;
-      assets?: Array<{ name?: string; browser_download_url?: string }>;
+      body?: string;
+      published_at?: string;
+      assets?: Array<{
+        name?: string;
+        size?: number;
+        browser_download_url?: string;
+      }>;
     };
     const tag = data.tag_name || '';
     if (!tag) return null;
-    const apk = data.assets?.find((a) => a.name?.endsWith('.apk'))?.browser_download_url;
+    const apkAsset = data.assets?.find((a) => a.name?.toLowerCase().endsWith('.apk'));
     return {
       hasUpdate: compareSemverVersions(tag, currentVersion) > 0,
       latestVersion: tag,
       releaseUrl: data.html_url || `https://github.com/${repoSlug}/releases/latest`,
-      apkUrl: apk,
+      apkUrl: apkAsset?.browser_download_url,
+      apkName: apkAsset?.name,
+      apkSizeBytes: apkAsset?.size,
+      releaseNotes: (data.body || '').trim(),
+      publishedAt: data.published_at,
     };
   } catch {
     return null;

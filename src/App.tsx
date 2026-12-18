@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import {
+  Brain,
   ChevronDown,
   CheckCircle2,
   Clock,
@@ -56,16 +58,24 @@ import { ModelPickerModal, type ModelChip } from './components/ModelPickerModal'
 import { ProviderDrawer } from './components/ProviderDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { ThemeModal } from './components/ThemeModal';
-import { extractGeneratedFiles, runElevenAgentPipeline } from './lib/agentPipeline';
+import { UpdateModal } from './components/UpdateModal';
+import {
+  extractGeneratedFiles,
+  runDynamicNAgentPipeline,
+  runElevenAgentPipeline,
+} from './lib/agentPipeline';
 import { exportFilesAsZipBlob } from './lib/devopsTools';
 import {
+  AiKeepAlive,
   buildDirectChatQaSystemPrompt,
+  clearAllRouteCooldowns,
   clearRouteCooldown,
   executeWithAutoFailover,
   getRecommendedDefaultModelId,
   getRouteCooldownRemainingMs,
   isDirectChatQaPrompt,
   lookupWebDocsSnippet,
+  selectSmartRouteTarget,
 } from './lib/aiClient';
 import {
   analyzeAppArchive,
@@ -159,7 +169,20 @@ import {
   deployToActiveTarget,
   getDeployTargetMeta,
   isDeployTargetConfigured,
+  offloadBuildJobToRailwayWorker,
+  pollRailwayWorkerJob,
+  resolveRailwayWorkerEndpoint,
 } from './lib/railwayClient';
+import {
+  buildPlanModeSystemPrompt,
+  parseSlashAction,
+  verifyWorkspaceCodeFiles,
+} from './lib/codeVerifier';
+import {
+  buildMemoryGuidedHistory,
+  extractProjectMemoryContent,
+  syncProjectMemoryFile,
+} from './lib/projectMemory';
 import {
   createNewWorkspace,
   loadActiveSelection,
@@ -192,6 +215,7 @@ import {
 import type {
   ActivityLogEntry,
   AgentProfileMode,
+  AgentStepRecord,
   AiTeamMember,
   AppBlueprint,
   AppSettings,
@@ -214,7 +238,9 @@ import type {
   ProviderConfig,
   QueuedJob,
   SecretEnvVar,
+  SpeedMode,
   TargetStack,
+  ThinkingEffort,
   ThinkingLevel,
   UiExperienceMode,
   VideoAttachment,
@@ -308,6 +334,7 @@ export function App({ initialUiMode }: AppProps) {
   const [themeWallpaperId, setThemeWallpaperId] = useState<string>(() => loadThemeWallpaperId());
   const [otaUpdate, setOtaUpdate] = useState<OtaReleaseInfo | null>(null);
   const [otaDismissed, setOtaDismissed] = useState(false);
+  const [otaModalOpen, setOtaModalOpen] = useState(false);
 
   const [selection, setSelection] = useState(() => loadActiveSelection());
   const [composerMode, setComposerMode] = useState<ComposerMode>('chat');
@@ -504,12 +531,21 @@ export function App({ initialUiMode }: AppProps) {
 
   const threadContextPercent = useMemo(() => {
     const limit = activeModelMeta?.ctx || 128_000;
-    const totalChars =
-      settings.systemPrompt.length +
-      (activeThread?.messages || []).reduce((sum, m) => sum + m.content.length, 0);
+    const conversationChars = (activeThread?.messages || []).reduce(
+      (sum, m) => sum + m.content.length,
+      0
+    );
+    // Active project memory: compact PROJECT_MEMORY.md + a small per-file manifest estimate.
+    const projectMemoryChars = Object.keys(liveFiles).length
+      ? Math.min(
+          12_000,
+          (liveFiles['PROJECT_MEMORY.md']?.content.length || 0) + Object.keys(liveFiles).length * 120
+        )
+      : 0;
+    const totalChars = settings.systemPrompt.length + conversationChars + projectMemoryChars;
     const estTokens = Math.ceil(totalChars / 4);
     return Math.min(100, Math.max(0, Math.round((estTokens / limit) * 100)));
-  }, [activeThread, activeModelMeta, settings.systemPrompt]);
+  }, [activeThread, activeModelMeta, settings.systemPrompt, liveFiles]);
 
   useEffect(() => {
     saveProviderConfigs(configs);
@@ -586,6 +622,33 @@ export function App({ initialUiMode }: AppProps) {
     };
     window.addEventListener('online', onOnline);
     return () => window.removeEventListener('online', onOnline);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // When the app returns from background (kept alive by the foreground service), drop stale
+  // route cooldowns and resume any queued work so network drops never strand a build.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('AiKeepAlive')) {
+      return;
+    }
+    let handle: { remove: () => Promise<void> } | null = null;
+    let disposed = false;
+    AiKeepAlive.addListener('appResumed', () => {
+      clearAllRouteCooldowns();
+      handleResumeJobQueue();
+    })
+      .then((h) => {
+        if (disposed) {
+          h.remove().catch(() => {});
+        } else {
+          handle = h;
+        }
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      handle?.remove().catch(() => {});
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1257,8 +1320,18 @@ export function App({ initialUiMode }: AppProps) {
     const hasAttachedMedia =
       attachedImgs.length > 0 || pendingVideos.length > 0 || pendingDocs.length > 0;
 
-    const trimmedInput = promptText.trim();
+    const slashAction = parseSlashAction(promptText);
+    const trimmedInput = slashAction.cleanPrompt.trim();
     let modeToRun = overrideMode ?? composerMode;
+    if (slashAction.command === 'undo') {
+      handleUndoLastCheckpoint();
+      return;
+    }
+    if (slashAction.command === 'plan') {
+      modeToRun = 'plan';
+    } else if (slashAction.command === 'build') {
+      modeToRun = 'agent-pipeline';
+    }
     if (modeToRun === 'push-github') {
       await handlePushLiveFilesToGitHub(trimmedInput || undefined);
       return;
@@ -1712,94 +1785,364 @@ export function App({ initialUiMode }: AppProps) {
       } else if (modeToRun === 'agent-pipeline' || modeToRun === 'clone-app' || modeToRun === 'fix-code') {
         const safePipelinePrompt = sanitizePromptAgainstPrivateSpace(trimmed, privateEntries);
         const pipeStarted = Date.now();
-        const result = await runElevenAgentPipeline({
-          userPrompt: safePipelinePrompt,
-          mode: modeToRun,
-          targetStack: expandedEasy ? expandedEasy.resolvedStack : settings.targetStack,
-          existingFiles: liveFiles,
-          imageAttachments: msgImages,
-          buildPrefs: settings.buildPrefs,
-          envVars: activeWorkspace?.envVars,
-          githubConfig,
+        const pipelineStack = expandedEasy ? expandedEasy.resolvedStack : settings.targetStack;
+        const projectMemoryMd = extractProjectMemoryContent(liveFiles);
+        const pipelineGithubRepo =
+          githubConfig.username && githubConfig.repo
+            ? `${githubConfig.username}/${githubConfig.repo}`
+            : undefined;
+
+        // Keep the workspace memory index fresh so the AI sees stack/files/decisions without old chat logs.
+        const finalizeProducedFiles = (produced: GeneratedFile[]) => {
+          const producedMap = Object.fromEntries(produced.map((f) => [f.path, f]));
+          const mergedFiles = { ...liveFiles, ...producedMap };
+          const memoryFile = syncProjectMemoryFile({
+            workspaceName: activeWorkspace?.name || 'Clone X Pro Project',
+            targetStack: pipelineStack,
+            githubRepo: pipelineGithubRepo,
+            files: mergedFiles,
+            recentActionSummary: `${modeToRun}: ${trimmed.slice(0, 120)}`,
+            agentName: 'Project Memory',
+          });
+          handleAddFiles([memoryFile]);
+          if (produced.length === 0) return undefined;
+          const verification = verifyWorkspaceCodeFiles(
+            mergedFiles,
+            produced.map((f) => f.path)
+          );
+          return {
+            ok: verification.ok,
+            filesChecked: verification.filesChecked,
+            issues: verification.issues.slice(0, 10),
+          };
+        };
+
+        // Optional: offload the heavy multi-file build to a Railway worker backend.
+        if (
+          settings.railway.offloadBuildsToRailway &&
+          resolveRailwayWorkerEndpoint(settings.railway)
+        ) {
+          try {
+            createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+              content: '☁️ Offloading build to Railway worker…',
+            });
+            const offload = await offloadBuildJobToRailwayWorker({
+              railway: settings.railway,
+              prompt: safePipelinePrompt,
+              targetStack: pipelineStack,
+              workspaceName: activeWorkspace?.name || 'Clone X Pro Project',
+              projectMemoryMd,
+              existingFiles: liveFiles,
+              githubConfig,
+            });
+            let workerFiles: GeneratedFile[] = [];
+            let workerSummary = '';
+            let workerPhase = '';
+            for (let attempt = 0; attempt < 120; attempt += 1) {
+              if (controller.signal.aborted) {
+                const abortErr = new Error('Aborted');
+                abortErr.name = 'AbortError';
+                throw abortErr;
+              }
+              const job = await pollRailwayWorkerJob({
+                pollUrl: offload.pollUrl,
+                railway: settings.railway,
+                signal: controller.signal,
+              });
+              const phaseText = `${job.phase || job.status}${
+                job.progressPercent !== undefined ? ` (${job.progressPercent}%)` : ''
+              }`;
+              if (phaseText !== workerPhase) {
+                workerPhase = phaseText;
+                createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+                  content: `☁️ Railway worker: ${phaseText}`,
+                });
+              }
+              if (job.status === 'completed') {
+                workerFiles = (job.files || []).map((f) => ({
+                  path: f.path,
+                  content: f.content,
+                  updatedAt: Date.now(),
+                  agentName: 'Railway Worker',
+                }));
+                workerSummary = job.summary || '';
+                break;
+              }
+              if (job.status === 'failed') {
+                throw new Error(job.error || 'Railway worker build failed');
+              }
+              await new Promise((resolve) => setTimeout(resolve, 2500));
+            }
+            if (workerFiles.length === 0) {
+              throw new Error('Railway worker completed without files');
+            }
+            handleAddFiles(workerFiles);
+            const workerVerification = finalizeProducedFiles(workerFiles);
+            createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+              content:
+                workerSummary ||
+                `Build completed on Railway worker (${workerFiles.length} files saved live).`,
+              generatedFilesCount: workerFiles.length,
+              latencyMs: Date.now() - pipeStarted,
+              verificationSummary: workerVerification,
+            });
+            return;
+          } catch (workerErr) {
+            if ((workerErr as Error).name === 'AbortError') throw workerErr;
+            handleAppendLog(
+              'AI',
+              'warn',
+              `Railway worker fallback: ${(workerErr as Error).message}`
+            );
+            createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+              content: 'Railway worker unavailable — continuing with on-device build…',
+            });
+          }
+        }
+
+        const producedPipelineFiles: GeneratedFile[] = [];
+        const pipelineRoute = selectSmartRouteTarget({
           providersById,
           configs,
           settings,
           primaryProviderId: selection.providerId,
           primaryModelId: selection.modelId,
-          signal: controller.signal,
-          onUpdateConfig: handleUpdateConfig,
-          onModelAutoSwitched: handleModelAutoSwitched,
-          onBeforeBuildCheckpoint: (label, snapFiles) =>
-            handleSaveCheckpoint(label, snapFiles),
-          onEngineStatus: (patch) => {
-            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
-          },
-          onStepsUpdate: (steps, summaryMd) => {
-            const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'passed').length;
-            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
-              content: expandedEasy
-                ? `${expandedEasy.appTitle} ban raha hai — live preview bas kuch hi second mein ready hoga!`
-                : summaryMd,
-              agentSteps: steps,
-              easyProgress: expandedEasy
-                ? mapAgentStepToFriendlyStage(doneCount, steps.length, false, expandedEasy.appTitle)
-                : undefined,
-            });
-          },
-          onFilesProduced: (produced) => {
-            handleAddFiles(produced);
-          },
-          onCooldownTick: (sec, pName) => {
-            setCooldownSeconds(sec);
-            setCooldownProviderName(pName);
-            if (expandedEasy && targetThreadId) {
-              createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-                content:
-                  sec > 0
-                    ? `Building ${expandedEasy.appTitle}... (Free lane busy — auto-resuming in ${sec}s)`
-                    : `Building ${expandedEasy.appTitle}...`,
-                easyProgress: {
-                  ...mapAgentStepToFriendlyStage(1, 11, false, expandedEasy.appTitle),
-                  label:
-                    sec > 0
-                      ? `Free lane busy (${sec}s) — auto-resuming…`
-                      : 'Idea samajh rahe hain...',
-                },
-              });
-            }
-          },
-          onGitHubPushUpdate: (summary) => {
-            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
-              githubPush: summary,
-            });
+          promptText: trimmedInput,
+          mode: modeToRun,
+          attachedImagesCount: attachedImgs.length,
+        });
+        if (pipelineRoute.routeLabel) {
+          handleAppendLog('AI', 'info', pipelineRoute.routeLabel);
+        }
+
+        const activeSpeedMode: SpeedMode = settings.speedMode || 'auto-pipeline';
+        const useDynamicPipeline =
+          modeToRun === 'agent-pipeline' && activeSpeedMode !== 'standard';
+
+        // Live execution header state (elapsed timer, tool calls, thoughts, status label)
+        createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+          pipelineMeta: {
+            startedAt: pipeStarted,
+            toolCalls: 0,
+            thoughts: 0,
+            statusLabel: useDynamicPipeline
+              ? 'Detecting active agent engines…'
+              : 'Starting 11-agent pipeline…',
+            agentCount: useDynamicPipeline ? 0 : 11,
+            speedMode: activeSpeedMode,
+            finished: false,
           },
         });
 
-        createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-          content: expandedEasy
-            ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
-            : result.summary,
-          agentSteps: result.steps,
-          generatedFilesCount: result.filesProducedCount,
-          githubPush: result.githubPush,
-          usage: result.usage,
-          providerId: result.providerId,
-          providerName: result.providerName,
-          modelId: result.modelId,
-          isFree: result.isFree,
-          switchBadge: result.switchBadge,
-          latencyMs: Date.now() - pipeStarted,
-          easyProgress: expandedEasy
-            ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
-            : undefined,
-        });
+        const sharedStepsUpdate = (steps: AgentStepRecord[], summaryMd: string) => {
+          const doneCount = steps.filter(
+            (s) => s.status === 'done' || s.status === 'passed'
+          ).length;
+          createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+            content: expandedEasy
+              ? `${expandedEasy.appTitle} ban raha hai — live preview bas kuch hi second mein ready hoga!`
+              : summaryMd,
+            agentSteps: steps,
+            easyProgress: expandedEasy
+              ? mapAgentStepToFriendlyStage(doneCount, steps.length, false, expandedEasy.appTitle)
+              : undefined,
+          });
+        };
+
+        const sharedCooldownTick = (sec: number, pName: string) => {
+          setCooldownSeconds(sec);
+          setCooldownProviderName(pName);
+          if (expandedEasy && targetThreadId) {
+            createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+              content:
+                sec > 0
+                  ? `Building ${expandedEasy.appTitle}... (Free lane busy — auto-resuming in ${sec}s)`
+                  : `Building ${expandedEasy.appTitle}...`,
+              easyProgress: {
+                ...mapAgentStepToFriendlyStage(1, 11, false, expandedEasy.appTitle),
+                label:
+                  sec > 0
+                    ? `Free lane busy (${sec}s) — auto-resuming…`
+                    : 'Idea samajh rahe hain...',
+              },
+            });
+          }
+        };
+
+        if (useDynamicPipeline) {
+          const dynamicResult = await runDynamicNAgentPipeline({
+            userPrompt: safePipelinePrompt,
+            mode: modeToRun,
+            targetStack: pipelineStack,
+            existingFiles: liveFiles,
+            projectMemoryMd,
+            imageAttachments: msgImages,
+            buildPrefs: settings.buildPrefs,
+            envVars: activeWorkspace?.envVars,
+            githubConfig,
+            providersById,
+            configs,
+            settings,
+            primaryProviderId: pipelineRoute.providerId,
+            primaryModelId: pipelineRoute.modelId,
+            maxEngines: activeSpeedMode === 'turbo' ? 1 : undefined,
+            signal: controller.signal,
+            onUpdateConfig: handleUpdateConfig,
+            onModelAutoSwitched: handleModelAutoSwitched,
+            onBeforeBuildCheckpoint: (label, snapFiles) =>
+              handleSaveCheckpoint(label, snapFiles),
+            onEngineStatus: (patch) => {
+              createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
+            },
+            onMetaUpdate: (meta) => {
+              createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+                pipelineMeta: meta,
+              });
+            },
+            onStepsUpdate: sharedStepsUpdate,
+            onFilesProduced: (produced) => {
+              producedPipelineFiles.push(...produced);
+              handleAddFiles(produced);
+            },
+            onCooldownTick: sharedCooldownTick,
+            onGitHubPushUpdate: (summary) => {
+              createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+                githubPush: summary,
+              });
+            },
+          });
+
+          const pipelineVerification = finalizeProducedFiles(producedPipelineFiles);
+
+          createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+            content: expandedEasy
+              ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
+              : dynamicResult.summary,
+            agentSteps: dynamicResult.steps,
+            generatedFilesCount: dynamicResult.filesProducedCount,
+            githubPush: dynamicResult.githubPush,
+            usage: dynamicResult.usage,
+            providerId: dynamicResult.providerId,
+            providerName: dynamicResult.providerName,
+            modelId: dynamicResult.modelId,
+            isFree: dynamicResult.isFree,
+            switchBadge: dynamicResult.switchBadge,
+            planOutline: dynamicResult.planOutline,
+            latencyMs: Date.now() - pipeStarted,
+            verificationSummary: pipelineVerification,
+            pipelineMeta: {
+              startedAt: pipeStarted,
+              elapsedMs: Date.now() - pipeStarted,
+              toolCalls: dynamicResult.steps.reduce(
+                (sum, s) => sum + (s.toolCalls || 0) + s.filesProduced.length,
+                0
+              ),
+              thoughts: dynamicResult.steps.filter((s) => (s.thought || '').trim()).length,
+              statusLabel: 'Complete',
+              agentCount: dynamicResult.engines.length,
+              speedMode: activeSpeedMode,
+              finished: true,
+            },
+            easyProgress: expandedEasy
+              ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
+              : undefined,
+          });
+        } else {
+          const result = await runElevenAgentPipeline({
+            userPrompt: safePipelinePrompt,
+            mode: modeToRun,
+            targetStack: pipelineStack,
+            existingFiles: liveFiles,
+            imageAttachments: msgImages,
+            buildPrefs: settings.buildPrefs,
+            envVars: activeWorkspace?.envVars,
+            githubConfig,
+            providersById,
+            configs,
+            settings,
+            projectMemoryMd,
+            primaryProviderId: pipelineRoute.providerId,
+            primaryModelId: pipelineRoute.modelId,
+            signal: controller.signal,
+            onUpdateConfig: handleUpdateConfig,
+            onModelAutoSwitched: handleModelAutoSwitched,
+            onBeforeBuildCheckpoint: (label, snapFiles) =>
+              handleSaveCheckpoint(label, snapFiles),
+            onEngineStatus: (patch) => {
+              createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch);
+            },
+            onStepsUpdate: sharedStepsUpdate,
+            onFilesProduced: (produced) => {
+              producedPipelineFiles.push(...produced);
+              handleAddFiles(produced);
+            },
+            onCooldownTick: sharedCooldownTick,
+            onGitHubPushUpdate: (summary) => {
+              createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+                githubPush: summary,
+              });
+            },
+          });
+
+          const pipelineVerification = finalizeProducedFiles(producedPipelineFiles);
+
+          createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+            content: expandedEasy
+              ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
+              : result.summary,
+            agentSteps: result.steps,
+            generatedFilesCount: result.filesProducedCount,
+            githubPush: result.githubPush,
+            usage: result.usage,
+            providerId: result.providerId,
+            providerName: result.providerName,
+            modelId: result.modelId,
+            isFree: result.isFree,
+            switchBadge: result.switchBadge,
+            latencyMs: Date.now() - pipeStarted,
+            verificationSummary: pipelineVerification,
+            pipelineMeta: {
+              startedAt: pipeStarted,
+              elapsedMs: Date.now() - pipeStarted,
+              toolCalls: result.steps.reduce(
+                (sum, s) => sum + (s.toolCalls || 0) + s.filesProduced.length,
+                0
+              ),
+              thoughts: result.steps.filter((s) => (s.thought || '').trim()).length,
+              statusLabel: 'Complete',
+              agentCount: result.steps.length,
+              speedMode: activeSpeedMode,
+              finished: true,
+            },
+            easyProgress: expandedEasy
+              ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
+              : undefined,
+          });
+        }
       } else {
-        let requestMessages = historyForRequest;
+        const isPlanMode = modeToRun === 'plan';
+        // Replace bloated older turns with compact PROJECT_MEMORY.md context + latest messages.
+        const memoryAwareHistory: ChatMessage[] =
+          historyForRequest.length > 6
+            ? buildMemoryGuidedHistory(
+                historyForRequest,
+                liveFiles,
+                activeWorkspace?.name || 'Workspace',
+                settings.targetStack
+              ).map((m, idx) => ({
+                id: `memory_${idx}_${Date.now()}`,
+                role: m.role as ChatMessage['role'],
+                content: m.content,
+                createdAt: Date.now(),
+                ...(m.imageAttachments?.length ? { imageAttachments: m.imageAttachments } : {}),
+              }))
+            : historyForRequest;
+        let requestMessages = memoryAwareHistory;
         if (settings.buildPrefs.webLookupEnabled) {
           const snippet = await lookupWebDocsSnippet(trimmedInput || trimmed).catch(() => '');
           if (snippet) {
-            requestMessages = historyForRequest.map((m, idx) =>
-              idx === historyForRequest.length - 1
+            requestMessages = memoryAwareHistory.map((m, idx) =>
+              idx === memoryAwareHistory.length - 1
                 ? { ...m, content: `${m.content}\n\n[Live Docs Lookup]\n${snippet}` }
                 : m
             );
@@ -1811,12 +2154,18 @@ export function App({ initialUiMode }: AppProps) {
           content: sanitizePromptAgainstPrivateSpace(m.content, privateEntries),
         }));
         const useDirectQa =
+          !isPlanMode &&
           !isGuideRequest &&
           !askFirstMode &&
           isDirectChatQaPrompt(trimmedInput, modeToRun, hasAttachedMedia || pendingDocs.length > 0);
         const composedSystem = useDirectQa
           ? buildDirectChatQaSystemPrompt(settings.appLanguage, settings.translateRepliesWithAi)
-          : sanitizePromptAgainstPrivateSpace(
+          : isPlanMode
+            ? buildPlanModeSystemPrompt(
+                settings.targetStack,
+                extractProjectMemoryContent(liveFiles)
+              )
+            : sanitizePromptAgainstPrivateSpace(
               composeUnifiedAgentSystemPrompt({
                 baseSystemPrompt: `${isGuideRequest ? buildTutorSystemPrompt() : settings.systemPrompt}${
                   askFirstMode
@@ -1848,7 +2197,7 @@ export function App({ initialUiMode }: AppProps) {
               temperature: Number((settings.temperature * effortCfg.temperatureScale).toFixed(2)),
               maxTokens: Math.max(settings.maxTokens, effortCfg.maxTokensFloor),
             };
-        const routeTarget =
+        const routeTarget: { providerId: string; modelId: string; routeLabel?: string } =
           attachedImgs.length > 0
             ? pickBestVisionProvider({
                 providersById,
@@ -1856,7 +2205,19 @@ export function App({ initialUiMode }: AppProps) {
                 primaryProviderId: selection.providerId,
                 primaryModelId: selection.modelId,
               })
-            : { providerId: selection.providerId, modelId: selection.modelId };
+            : selectSmartRouteTarget({
+                providersById,
+                configs,
+                settings,
+                primaryProviderId: selection.providerId,
+                primaryModelId: selection.modelId,
+                promptText: trimmedInput,
+                mode: modeToRun,
+                attachedImagesCount: attachedImgs.length,
+              });
+        if (routeTarget.routeLabel) {
+          handleAppendLog('AI', 'info', routeTarget.routeLabel);
+        }
 
         const result = await executeWithAutoFailover({
           providersById,
@@ -1898,6 +2259,7 @@ export function App({ initialUiMode }: AppProps) {
           usage: result.usage,
           fallbackNotices: result.fallbackNotices,
           guideSteps: guideSteps && guideSteps.length > 0 ? guideSteps : undefined,
+          planOutline: isPlanMode && result.content.trim() ? result.content : undefined,
         });
       }
     } catch (err) {
@@ -1953,9 +2315,21 @@ export function App({ initialUiMode }: AppProps) {
       return;
     }
     setSpeakingMsgId(msg.id);
-    void speakMessageAloud(msg.content, () => {
-      setSpeakingMsgId((cur) => (cur === msg.id ? null : cur));
-    });
+    const firstKey = (providerId: string) =>
+      configs[providerId]?.keys?.find((k) => k.enabled && k.key.trim())?.key;
+    void speakMessageAloud(
+      msg.content,
+      () => {
+        setSpeakingMsgId((cur) => (cur === msg.id ? null : cur));
+      },
+      {
+        googleApiKey: firstKey('google'),
+        googleOAuthToken: configs.google?.oauthToken,
+        openaiApiKey: firstKey('openai'),
+        elevenLabsApiKey: firstKey('elevenlabs'),
+        appLanguage: settings.appLanguage,
+      }
+    );
   };
 
   const handleComposerSpeaker = () => {
@@ -2067,6 +2441,20 @@ export function App({ initialUiMode }: AppProps) {
     const order: ThinkingLevel[] = ['high', 'normal', 'off'];
     const next = order[(order.indexOf(settings.thinkingLevel) + 1) % order.length];
     setSettings((prev) => ({ ...prev, thinkingLevel: next }));
+  };
+
+  const cycleSpeedMode = () => {
+    const order: SpeedMode[] = ['auto-pipeline', 'standard', 'turbo'];
+    const cur = settings.speedMode || 'auto-pipeline';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    setSettings((prev) => ({ ...prev, speedMode: next }));
+  };
+
+  const cycleThinkingEffort = () => {
+    const order: ThinkingEffort[] = ['low', 'medium', 'high', 'extra-high'];
+    const cur = settings.thinkingEffort || 'high';
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    setSettings((prev) => ({ ...prev, thinkingEffort: next }));
   };
 
   const cycleAgentProfile = () => {
@@ -2433,15 +2821,14 @@ export function App({ initialUiMode }: AppProps) {
             <strong>Clone X Pro v{otaUpdate.latestVersion}</strong> is available!
           </span>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <a
-              href={otaUpdate.apkUrl || otaUpdate.releaseUrl}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
               className="cx-primary-btn"
-              style={{ padding: '4px 10px', fontSize: 11, textDecoration: 'none' }}
+              style={{ padding: '4px 10px', fontSize: 11 }}
+              onClick={() => setOtaModalOpen(true)}
             >
-              Download APK
-            </a>
+              Update Now
+            </button>
             <button
               type="button"
               className="cx-copy-btn"
@@ -2614,6 +3001,10 @@ export function App({ initialUiMode }: AppProps) {
                 setImageStudioInitialPrompt(p);
                 setImageStudioOpen(true);
               }}
+              onBuildPlan={(plan) => {
+                if (isSendingRef.current || streamingMsgId) return;
+                void runPrompt(plan, 'agent-pipeline');
+              }}
             />
           ))
         )}
@@ -2691,6 +3082,14 @@ export function App({ initialUiMode }: AppProps) {
             </button>
             <button
               type="button"
+              className={`cx-chip ${composerMode === 'plan' ? 'active' : ''}`}
+              onClick={() => setComposerMode((m) => (m === 'plan' ? 'chat' : 'plan'))}
+              title="Plan architecture first, then tap Build to execute (/plan)"
+            >
+              <FileCode2 size={11} /> Plan
+            </button>
+            <button
+              type="button"
               className={`cx-chip ${askFirstMode ? 'active' : ''}`}
               onClick={() => setAskFirstMode((v) => !v)}
               title="Clarify requirements before building"
@@ -2728,6 +3127,34 @@ export function App({ initialUiMode }: AppProps) {
               onClick={cycleThinkingLevel}
             >
               Thinking · {settings.thinkingLevel === 'high' ? 'High' : settings.thinkingLevel === 'normal' ? 'Normal' : 'Off'}
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${(settings.speedMode || 'auto-pipeline') !== 'standard' ? 'active' : ''}`}
+              onClick={cycleSpeedMode}
+              title="Turbo = fastest single lane · Standard = classic 11-agent build · Auto = dynamic N-agent collaborative pipeline across all active keys"
+            >
+              <Zap size={11} /> Speed:{' '}
+              {settings.speedMode === 'turbo'
+                ? 'Turbo'
+                : settings.speedMode === 'standard'
+                  ? 'Standard'
+                  : 'Auto N-Agent'}
+            </button>
+            <button
+              type="button"
+              className={`cx-chip ${settings.thinkingEffort && settings.thinkingEffort !== 'medium' ? 'active' : ''}`}
+              onClick={cycleThinkingEffort}
+              title="Reasoning depth each model spends before answering (Low / Medium / High / Extra High)"
+            >
+              <Brain size={11} /> Think:{' '}
+              {settings.thinkingEffort === 'low'
+                ? 'Low'
+                : settings.thinkingEffort === 'medium'
+                  ? 'Medium'
+                  : settings.thinkingEffort === 'extra-high'
+                    ? 'X-High'
+                    : 'High'}
             </button>
             <button
               type="button"
@@ -3414,6 +3841,17 @@ export function App({ initialUiMode }: AppProps) {
         onClose={() => setModelPickerOpen(false)}
         onSelect={handleSwitchActiveEngine}
         onOpenConnect={() => setProvidersOpen(true)}
+      />
+
+      <UpdateModal
+        open={otaModalOpen && Boolean(otaUpdate)}
+        currentVersion="6.7.0"
+        release={otaUpdate}
+        onClose={() => setOtaModalOpen(false)}
+        onDismissForever={() => {
+          setOtaModalOpen(false);
+          setOtaDismissed(true);
+        }}
       />
 
       <LiveFilesDrawer

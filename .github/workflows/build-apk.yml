@@ -78,7 +78,8 @@ jobs:
           mkdir -p "$KS_DIR"
           KS="$KS_DIR/clonex-pro-release.p12"
           if [ -n "${CXP_KEYSTORE_BASE64:-}" ]; then
-            printf '%s' "$CXP_KEYSTORE_BASE64" | base64 --decode > "$KS"
+            echo "Using persistent CXP_KEYSTORE_BASE64 release keystore (alias: ${CXP_KEY_ALIAS:-clonexpro})"
+            printf '%s' "$CXP_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KS"
             {
               echo "CXP_KEYSTORE_PATH=$KS"
               echo "CXP_KEY_ALIAS=${CXP_KEY_ALIAS:-clonexpro}"
@@ -86,6 +87,7 @@ jobs:
               echo "CXP_KEY_PASSWORD=${CXP_KEY_PASSWORD:-$CXP_KEYSTORE_PASSWORD}"
             } >> "$GITHUB_ENV"
           else
+            echo "::warning::CXP_KEYSTORE_BASE64 secret not set — generating ephemeral signing key (updates will require clean reinstall until persistent keystore secrets are added)."
             PASS="$(openssl rand -hex 20)"
             keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias clonexpro \
               -keyalg RSA -keysize 2048 -validity 10000 \

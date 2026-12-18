@@ -374,6 +374,41 @@ export function SettingsModal({
                     }
                   />
                 </div>
+                <input
+                  className="cx-input"
+                  placeholder="Build Worker URL (optional, e.g. https://worker.up.railway.app)"
+                  value={settings.railway.workerOffloadUrl || ''}
+                  onChange={(e) =>
+                    update({ railway: { ...settings.railway, workerOffloadUrl: e.target.value } })
+                  }
+                />
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      Offload Heavy Builds to Railway Worker
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                      Keeps multi-file builds running even when the app is backgrounded
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(settings.railway.offloadBuildsToRailway)}
+                    onChange={(e) =>
+                      update({
+                        railway: { ...settings.railway, offloadBuildsToRailway: e.target.checked },
+                      })
+                    }
+                  />
+                </label>
               </>
             )}
 
@@ -911,6 +946,28 @@ export function SettingsModal({
                 type="checkbox"
                 checked={settings.autoRetryAfterCooldown}
                 onChange={(e) => update({ autoRetryAfterCooldown: e.target.checked })}
+              />
+            </label>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                cursor: 'pointer',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Smart Task Routing</div>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                  Fast chat → Groq instant, complex builds/plans → Gemini / DeepSeek architect
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.smartRoutingEnabled !== false}
+                onChange={(e) => update({ smartRoutingEnabled: e.target.checked })}
               />
             </label>
 
