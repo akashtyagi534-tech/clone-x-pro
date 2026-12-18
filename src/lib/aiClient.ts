@@ -1457,6 +1457,8 @@ export interface SendChatParams {
   messages: ChatMessage[];
   systemPromptOverride?: string;
   directChatQa?: boolean;
+  /** Optional hard cap for this call (used by chunked plan/build steps). */
+  maxTokensOverride?: number;
   signal: AbortSignal;
   onModelAutoSwitched?: (providerId: string, modelId: string) => void;
   onUpdateConfig: (providerId: string, updater: (prev: ProviderConfig) => ProviderConfig) => void;
@@ -1830,6 +1832,7 @@ async function executeWithAutoFailoverInternal(
     messages,
     systemPromptOverride,
     directChatQa,
+    maxTokensOverride,
     signal,
     onModelAutoSwitched,
     onUpdateConfig,
@@ -2047,6 +2050,7 @@ async function executeWithAutoFailoverInternal(
           chatHistory,
           systemPrompt: mergedSystemPrompt,
           settings,
+          maxTokensOverride,
           authToken: token,
           keyLabel: label,
           isFree,
@@ -2303,6 +2307,7 @@ async function executeWithAutoFailoverInternal(
           chatHistory,
           systemPrompt: mergedSystemPrompt,
           settings,
+          maxTokensOverride,
           authToken: keyEntry.key.trim(),
           keyLabel: keyEntry.label || `Key #${triedKeyIds.size}`,
           isFree,
@@ -2550,6 +2555,7 @@ async function streamSingleAttempt(params: {
   chatHistory: MultimodalChatEntry[];
   systemPrompt: string;
   settings: AppSettings;
+  maxTokensOverride?: number;
   authToken?: string;
   keyLabel?: string;
   isFree?: boolean;
@@ -2566,6 +2572,7 @@ async function streamSingleAttempt(params: {
     chatHistory,
     systemPrompt,
     settings,
+    maxTokensOverride,
     authToken,
     keyLabel,
     isFree,
@@ -2594,9 +2601,9 @@ async function streamSingleAttempt(params: {
   const effectiveTemp = turboActive
     ? Math.min(settings.temperature, 0.25)
     : settings.temperature;
-  const effectiveMaxTokens = turboActive
-    ? Math.min(settings.maxTokens, 2048)
-    : settings.maxTokens;
+  const effectiveMaxTokens =
+    maxTokensOverride ??
+    (turboActive ? Math.min(settings.maxTokens, 2048) : settings.maxTokens);
 
   const spec = buildRequestSpec({
     provider,
@@ -2633,8 +2640,9 @@ async function streamSingleAttempt(params: {
     fallbackNotices: [...notices],
   });
 
-  const NETWORK_BACKOFF_DELAYS_MS = [2000, 4000];
+  const NETWORK_BACKOFF_DELAYS_MS = [2000, 5000];
   let retryCount = 0;
+  let rateRetryCount = 0;
   let retriedGeminiWithoutThoughts = false;
 
   while (true) {
@@ -2727,24 +2735,47 @@ async function streamSingleAttempt(params: {
         }
       }
 
-      // Retry the same provider only for genuine connection drops / timeouts.
-      // HTTP 429 / 5xx must rotate keys or fail over to the next provider immediately
-      // instead of waiting here (zero unnecessary delay unless every provider is exhausted).
+      // 429 / busy: retry the same route with 2s → 5s backoff only for SHORT bursts
+      // (Retry-After <= 6s). Long quotas fail over immediately so a healthy fallback is never delayed.
+      const isRateLimited =
+        errStatus === 429 ||
+        errStatus === 402 ||
+        errStatus === 503 ||
+        isRateLimitLikeMessage(combined);
+      const isShortRateBurst =
+        isRateLimited &&
+        resolveFreeCooldownMs(
+          transportErr instanceof HttpStatusError ? transportErr.retryAfter : null,
+          errBody || (transportErr as Error).message,
+          DEFAULT_FAILOVER_COOLDOWN_MS
+        ) <= 6_000;
       const isTransientRetryable =
+        isShortRateBurst ||
         isNetworkConnectionError(transportErr, combined) ||
         transportErr instanceof RequestTimeoutError ||
         errStatus === 408;
 
-      if (!isTransientRetryable || retryCount >= NETWORK_BACKOFF_DELAYS_MS.length) {
+      if (!isTransientRetryable) {
+        throw transportErr;
+      }
+      if (isShortRateBurst) {
+        if (rateRetryCount >= NETWORK_BACKOFF_DELAYS_MS.length) throw transportErr;
+      } else if (retryCount >= NETWORK_BACKOFF_DELAYS_MS.length) {
         throw transportErr;
       }
 
-      const waitMs = NETWORK_BACKOFF_DELAYS_MS[retryCount];
-      retryCount += 1;
+      const waitMs = NETWORK_BACKOFF_DELAYS_MS[
+        isShortRateBurst ? rateRetryCount : retryCount
+      ];
+      const attemptNo = (isShortRateBurst ? rateRetryCount : retryCount) + 1;
+      if (isShortRateBurst) rateRetryCount += 1;
+      else retryCount += 1;
       onProgress({
         content: '',
         reasoning: '',
-        statusPhase: `Reconnecting (${formatShortProviderName(provider.name)} retry ${retryCount}/${NETWORK_BACKOFF_DELAYS_MS.length})…`,
+        statusPhase: `${
+          isShortRateBurst ? 'Provider busy' : 'Reconnecting'
+        } (${formatShortProviderName(provider.name)} retry ${attemptNo}/${NETWORK_BACKOFF_DELAYS_MS.length})…`,
         providerId: provider.id,
         providerName: provider.name,
         modelId,

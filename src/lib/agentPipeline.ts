@@ -1356,8 +1356,9 @@ export async function runDynamicNAgentPipeline(
     userContent: string;
     images?: ImageAttachment[];
     stageKind: AgentStepKind;
+    maxTokensOverride?: number;
   }): Promise<AutoFailoverResult> => {
-    const { engine, stepIndex, phaseLabel, systemPrompt, userContent, images, stageKind } = opts;
+    const { engine, stepIndex, phaseLabel, systemPrompt, userContent, images, stageKind, maxTokensOverride } = opts;
     let attempt = 0;
 
     while (attempt < 3) {
@@ -1370,7 +1371,9 @@ export async function runDynamicNAgentPipeline(
         status: 'running',
         kind: stageKind,
         phaseLabel,
-        name: `Agent ${engine.slot}: ${engine.roleLabel}`,
+        name: steps[stepIndex].name.startsWith('Step')
+          ? steps[stepIndex].name
+          : `Agent ${engine.slot}: ${engine.roleLabel}`,
         providerName: engine.providerName,
         modelId: engine.modelId,
         startedAt: callStarted,
@@ -1396,6 +1399,7 @@ export async function runDynamicNAgentPipeline(
             },
           ],
           systemPromptOverride: systemPrompt,
+          maxTokensOverride,
           signal,
           onUpdateConfig,
           onModelAutoSwitched,
@@ -1535,12 +1539,12 @@ export async function runDynamicNAgentPipeline(
   // ---------------------------------------------------------------- PLAN phase
   const planner = pickEngine(['architect', 'solo', 'coder']);
   const planIdx = pushStep({
-    name: `Agent ${planner.slot}: ${planner.roleLabel}`,
+    name: `Step 1/4 · Plan`,
     role: 'Plan',
     status: 'pending',
     summary: 'Queued',
     kind: 'plan',
-    phaseLabel: 'Planning changes',
+    phaseLabel: 'Step 1/4 · Plan',
     providerName: planner.providerName,
     modelId: planner.modelId,
   });
@@ -1549,6 +1553,7 @@ export async function runDynamicNAgentPipeline(
   const planSystemPrompt = [
     `You are Agent ${planner.slot} (${planner.roleLabel}) inside a ${agentCount}-agent collaborative pipeline.`,
     buildPlanModeSystemPrompt(targetStack, projectMemoryMd || ''),
+    `CHUNKED STEP 1: output ONLY a compact architecture JSON of the form {"stack":"...","files":[{"path":"...","purpose":"..."}],"flow":"...","edgeCases":["..."]} in ≤400 tokens. No full code files yet.`,
     agentCount > 1
       ? `You share this job with ${agentCount - 1} other specialist agent(s); the Coder executes your plan next, so make it precise.`
       : 'You are running solo: after planning you will also build and verify the code yourself.',
@@ -1560,130 +1565,177 @@ export async function runDynamicNAgentPipeline(
   const planRes = await runAgentCall({
     engine: planner,
     stepIndex: planIdx,
-    phaseLabel: 'Planning changes',
+    phaseLabel: 'Step 1/4 · Plan',
     systemPrompt: planSystemPrompt,
     userContent: baseUserContext,
     images: imageAttachments,
     stageKind: 'plan',
+    maxTokensOverride: 900,
   });
   planOutline = planRes.content.trim();
 
-  // --------------------------------------------------------------- BUILD phase
+  // -------------------------------------- CHUNKED BUILD phase (Antigravity-style, 2-3 files/call)
+  // Never ask one call for 10-15 files: split into small batches with trimmed context so even a
+  // single working key never hits 429 on a huge prompt.
   const coder = pickEngine(['coder', 'solo', 'architect', 'reviewer']);
-  const buildIdx = pushStep({
-    name: `Agent ${coder.slot}: ${coder.roleLabel}`,
-    role: 'Build',
-    status: 'pending',
-    summary: 'Queued',
-    kind: 'build',
-    phaseLabel: 'Writing complete code',
-    providerName: coder.providerName,
-    modelId: coder.modelId,
-  });
-  broadcastSteps();
+  const TOTAL_STEPS = 4;
+  const builtFiles: GeneratedFile[] = [];
+  const buildBatchLabels = ['Core Files', 'Features & Logic', 'Remaining Screens & Wiring'];
+  let buildStopReason = '';
 
-  const buildSystemPrompt = [
-    `You are Agent ${coder.slot} (${coder.roleLabel}) executing the approved plan.`,
-    buildStrictBuildSystemPrompt(targetStack, projectMemoryMd || ''),
-    planOutline ? `Approved Plan from Agent ${planner.slot}:\n${planOutline}` : '',
-    'Emit EVERY required file with <<<FILE path="...">>> ... <<<END_FILE>>> markers. Zero placeholders, zero skipped files.',
-    effortDirective,
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  const summarizePlan = (plan: string, max = 900) =>
+    plan.length > max ? `${plan.slice(0, max)}\n…[plan trimmed]` : plan;
 
-  const buildUserContent = [
-    baseUserContext,
-    planOutline ? `\nArchitecture Plan (execute it fully):\n${planOutline}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  const buildRes = await runAgentCall({
-    engine: coder,
-    stepIndex: buildIdx,
-    phaseLabel: 'Writing complete code',
-    systemPrompt: buildSystemPrompt,
-    userContent: buildUserContent,
-    images: imageAttachments,
-    stageKind: 'build',
-  });
-
-  let builtFiles = extractGeneratedFiles(
-    buildRes.content,
-    `Agent ${coder.slot} (${coder.roleLabel})`
-  );
-
-  if (builtFiles.length === 0) {
-    const repairRes = await runAgentCall({
-      engine: coder,
-      stepIndex: buildIdx,
-      phaseLabel: 'Repairing missing file output',
-      systemPrompt: `${buildSystemPrompt}\n\nCRITICAL: Your previous reply contained no file markers. Emit complete runnable files now using <<<FILE path="...">>> ... <<<END_FILE>>>.`,
-      userContent: [
-        baseUserContext,
-        planOutline ? `\nPlan:\n${planOutline}` : '',
-        '\nYour last reply was prose only. Output the complete files with markers now.',
-      ]
-        .filter(Boolean)
-        .join('\n'),
-      images: imageAttachments,
-      stageKind: 'build',
+  for (let batchIdx = 0; batchIdx < buildBatchLabels.length; batchIdx++) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    const batchLabel = buildBatchLabels[batchIdx];
+    const stepLabel = `Step ${batchIdx + 2}/${TOTAL_STEPS} · ${batchLabel}`;
+    const buildIdx = pushStep({
+      name: stepLabel,
+      role: 'Build',
+      status: 'pending',
+      summary: `Queued · ${batchLabel}`,
+      kind: 'build',
+      phaseLabel: stepLabel,
+      providerName: coder.providerName,
+      modelId: coder.modelId,
     });
-    builtFiles = extractGeneratedFiles(
-      repairRes.content,
-      `Agent ${coder.slot} (Repair)`
+    broadcastSteps();
+
+    // Smart context trimming: project summary + file list + only the 1-2 targeted files.
+    const currentFileList = Object.keys(workingFiles).sort();
+    const planLower = planOutline.toLowerCase();
+    const targetFiles = currentFileList
+      .filter((path) => planLower.includes(path.toLowerCase()))
+      .slice(0, 2);
+    const targetSnippets = targetFiles
+      .map((path) => {
+        const file = workingFiles[path];
+        const body =
+          file.content.length > 6000
+            ? `${file.content.slice(0, 6000)}\n…[trimmed]`
+            : file.content;
+        return `<<<FILE path="${path}">>>\n${body}\n<<<END_FILE>>>`;
+      })
+      .join('\n\n');
+
+    const batchSystemPrompt = [
+      `You are Agent ${coder.slot} (${coder.roleLabel}) executing ${stepLabel} of a chunked build.`,
+      buildStrictBuildSystemPrompt(targetStack, projectMemoryMd || ''),
+      `CHUNKED MODE: generate ONLY 2-3 files in this reply (never the whole project).`,
+      batchIdx === 0
+        ? 'Priority: entry point + theme + platform manifest (index.html or pubspec.yaml + lib/main.dart + theme).'
+        : 'Priority: the next missing files (services, screens, widgets, wiring) the plan needs.',
+      currentFileList.length > 0
+        ? `Files already generated (do NOT repeat unless fixing them):\n${currentFileList
+            .slice(0, 40)
+            .join('\n')}`
+        : '',
+      effortDirective,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const batchUserContent = [
+      `User Request:\n${userPrompt}`,
+      planOutline ? `\nProject Summary (from plan):\n${summarizePlan(planOutline)}` : '',
+      targetSnippets ? `\nTarget file(s) to edit if needed:\n${targetSnippets}` : '',
+      `\nEmit 2-3 complete files now with <<<FILE path="...">>> ... <<<END_FILE>>>.`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    let batchRes: AutoFailoverResult;
+    try {
+      batchRes = await runAgentCall({
+        engine: coder,
+        stepIndex: buildIdx,
+        phaseLabel: stepLabel,
+        systemPrompt: batchSystemPrompt,
+        userContent: batchUserContent,
+        images: batchIdx === 0 ? imageAttachments : undefined,
+        stageKind: 'build',
+        maxTokensOverride: Math.min(settings.maxTokens, 6000),
+      });
+    } catch {
+      steps[buildIdx] = {
+        ...steps[buildIdx],
+        status: 'error',
+        summary: 'Batch failed; already generated files are kept.',
+      };
+      broadcastSteps();
+      buildStopReason = `${batchLabel} batch failed`;
+      break;
+    }
+
+    const batchFiles = extractGeneratedFiles(
+      batchRes.content,
+      `Agent ${coder.slot} (${batchLabel})`
     );
-  }
+    if (batchFiles.length === 0) {
+      steps[buildIdx] = {
+        ...steps[buildIdx],
+        status: 'done',
+        summary: 'No file markers returned in this batch.',
+      };
+      broadcastSteps();
+      buildStopReason = 'AI returned no file markers';
+      break;
+    }
 
-  for (const file of builtFiles) {
-    workingFiles[file.path] = file;
-  }
-  if (builtFiles.length > 0) {
-    producedCount += builtFiles.length;
-    onFilesProduced(builtFiles);
-  }
+    let newContentCount = 0;
+    for (const file of batchFiles) {
+      const prev = workingFiles[file.path];
+      if (!prev || prev.content !== file.content) newContentCount += 1;
+      workingFiles[file.path] = file;
+    }
+    builtFiles.push(...batchFiles);
+    producedCount += batchFiles.length;
+    onFilesProduced(batchFiles);
 
-  const fileCardLimit = 14;
-  for (const file of builtFiles.slice(0, fileCardLimit)) {
-    const lineCount = Math.max(1, file.content.split('\n').length);
-    pushStep({
-      name: `Write ${file.path}`,
-      role: 'File',
+    for (const file of batchFiles.slice(0, 6)) {
+      const lineCount = Math.max(1, file.content.split('\n').length);
+      pushStep({
+        name: `Write ${file.path}`,
+        role: 'File',
+        status: 'done',
+        summary: `Wrote ${lineCount} lines`,
+        kind: 'file',
+        phaseLabel: 'Writing files',
+        providerName: lastProviderName,
+        modelId: lastModelId,
+        filePath: file.path,
+        lineStart: 1,
+        lineEnd: lineCount,
+        durationMs: 0,
+        toolCalls: 1,
+        preview: file.content.split('\n').slice(0, 14).join('\n'),
+        filesProduced: [file.path],
+      });
+      toolCalls += 1;
+    }
+
+    steps[buildIdx] = {
+      ...steps[buildIdx],
       status: 'done',
-      summary: `Wrote ${lineCount} lines`,
-      kind: 'file',
-      phaseLabel: 'Writing files',
-      providerName: lastProviderName,
-      modelId: lastModelId,
-      filePath: file.path,
-      lineStart: 1,
-      lineEnd: lineCount,
-      durationMs: 0,
-      toolCalls: 1,
-      preview: file.content.split('\n').slice(0, 14).join('\n'),
-      filesProduced: [file.path],
-    });
-    toolCalls += 1;
+      filesProduced: batchFiles.map((f) => f.path),
+      summary: `${batchLabel}: ${batchFiles.length} file(s) · ${batchFiles
+        .map((f) => f.path)
+        .join(', ')
+        .slice(0, 170)}`,
+    };
+    broadcastSteps();
+    if (newContentCount === 0) {
+      buildStopReason = 'no new content';
+      break;
+    }
   }
-  steps[buildIdx] = {
-    ...steps[buildIdx],
-    filesProduced: builtFiles.map((f) => f.path),
-    summary:
-      builtFiles.length > 0
-        ? `Generated ${builtFiles.length} complete file(s): ${builtFiles
-            .map((f) => f.path)
-            .join(', ')
-            .slice(0, 220)}`
-        : 'No file markers detected in build output.',
-  };
-  broadcastSteps();
 
   // --------------------------------------------------------------- AUDIT phase (4+ engines)
   const auditor = engines.find((e) => e.role === 'auditor');
   if (auditor && builtFiles.length > 0) {
     const auditIdx = pushStep({
-      name: `Agent ${auditor.slot}: ${auditor.roleLabel}`,
+      name: `Extra · Security Audit`,
       role: 'Audit',
       status: 'pending',
       summary: 'Queued',
@@ -1756,12 +1808,12 @@ export async function runDynamicNAgentPipeline(
   // -------------------------------------------------------------- VERIFY phase + auto-fix
   const verifier = pickEngine(['verifier', 'reviewer', 'solo', 'auditor']);
   const verifyIdx = pushStep({
-    name: `Agent ${verifier.slot}: ${verifier.roleLabel}`,
+    name: `Step 4/4 · Verify & Wire`,
     role: 'Verify',
     status: 'pending',
     summary: 'Queued',
     kind: 'verify',
-    phaseLabel: 'Verifying syntax',
+    phaseLabel: 'Step 4/4 · Verify & Wire',
     providerName: verifier.providerName,
     modelId: verifier.modelId,
   });
@@ -1924,6 +1976,9 @@ export async function runDynamicNAgentPipeline(
         ? 'all checks clean'
         : `${finalCheck.issues.length} warning(s) logged`
     }`,
+    buildStopReason && builtFiles.length === 0
+      ? `- **Chunked build note:** stopped early (${buildStopReason})`
+      : '',
     `- **Engine:** ${lastProviderName} · \`${lastModelId}\``,
     gitExtraNote,
   ]

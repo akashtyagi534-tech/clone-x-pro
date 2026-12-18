@@ -123,6 +123,7 @@ interface IdeToolsModalProps {
   onUpdateBuildPrefs: (patch: Partial<BuildPreferences>) => void;
   onSendErrorToFix: (consoleError: string) => void;
   onAutoFixPreviewError?: (consoleError: string) => Promise<boolean>;
+  onRetryPreview?: () => void;
   onClearLogs: () => void;
   onResumeJobQueue: () => void;
   onRailwayLiveUrl: (url: string) => void;
@@ -172,6 +173,7 @@ export function IdeToolsModal({
   onUpdateBuildPrefs,
   onSendErrorToFix,
   onAutoFixPreviewError,
+  onRetryPreview,
   onClearLogs,
   onResumeJobQueue,
   onRailwayLiveUrl,
@@ -196,6 +198,8 @@ export function IdeToolsModal({
   const autoHealedFingerprintsRef = useRef<Set<string>>(new Set());
   const onAutoFixPreviewRef = useRef(onAutoFixPreviewError);
   onAutoFixPreviewRef.current = onAutoFixPreviewError;
+  const onRetryPreviewRef = useRef(onRetryPreview);
+  onRetryPreviewRef.current = onRetryPreview;
 
   const buildFingerprint = useMemo(
     () =>
@@ -289,6 +293,8 @@ export function IdeToolsModal({
               setAutoHealingPreview(false);
             });
         }
+      } else if (ev.data && typeof ev.data === 'object' && ev.data.type === 'cx-preview-retry') {
+        onRetryPreviewRef.current?.();
       } else if (ev.data && typeof ev.data === 'object' && ev.data.type === 'cx-preview-net') {
         setNetworkLogs(
           appendInterceptedRequest({

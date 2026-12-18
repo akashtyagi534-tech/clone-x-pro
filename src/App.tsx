@@ -1028,6 +1028,28 @@ export function App({ initialUiMode }: AppProps) {
     return false;
   };
 
+  // Resume an incomplete generation from the Preview tab: re-run the last user prompt.
+  const handleRetryLastPrompt = () => {
+    if (isSendingRef.current || streamingMsgId) {
+      setVoiceToast('Ek task abhi chal raha hai — complete hone ka wait karein.');
+      setTimeout(() => setVoiceToast(null), 2600);
+      return;
+    }
+    const lastUser = [...(activeThread?.messages || [])]
+      .reverse()
+      .find((m) => m.role === 'user' && m.content.trim());
+    if (!lastUser) {
+      setVoiceToast('Koi pichla prompt nahi mila — chat me app ka idea likhein.');
+      setTimeout(() => setVoiceToast(null), 2800);
+      return;
+    }
+    setIdeWorkbench({ open: false, tab: 'preview' });
+    void runPrompt(
+      lastUser.content,
+      lastUser.mode === 'fix-code' ? 'fix-code' : 'agent-pipeline'
+    );
+  };
+
   const handleUpdateEnvVars = (nextVars: SecretEnvVar[]) => {
     setWorkspaces((prev) =>
       prev.map((ws) => (ws.id === activeWorkspaceId ? { ...ws, envVars: nextVars } : ws))
@@ -4611,6 +4633,7 @@ export function App({ initialUiMode }: AppProps) {
           void runPrompt(fixPrompt, 'fix-code');
         }}
         onAutoFixPreviewError={handleAutoFixPreviewError}
+        onRetryPreview={handleRetryLastPrompt}
         onClearLogs={() => {
           clearActivityLogs();
           setActivityLogs([]);

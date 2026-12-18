@@ -510,6 +510,41 @@ export function buildSandboxedPreviewHtml(
   // Synthesize rich interactive preview for Flutter (`lib/main.dart`) or React (`src/App.tsx`) code
   const mainDart = files['lib/main.dart']?.content || '';
   const appTsx = files['src/App.tsx']?.content || '';
+
+  // Never fake a demo app: if nothing real has been generated yet, show an honest
+  // "incomplete" panel with a Resume / Retry button wired to the chat.
+  if (!mainDart && !appTsx) {
+    return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  ${consoleBridge}
+  <style>
+    body { margin:0; background:#0b0d12; color:#f8fafc; font-family:system-ui,sans-serif; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:18px; box-sizing:border-box; }
+    .panel { max-width:340px; text-align:center; padding:20px 16px; border-radius:14px; background:#12161f; border:1px solid #1e2433; }
+    .emoji { font-size:28px; margin-bottom:8px; }
+    h2 { font-size:15px; margin:0 0 6px; }
+    p { font-size:12px; color:#94a3b8; line-height:1.5; margin:0 0 14px; }
+    button { width:100%; padding:10px 12px; border-radius:10px; border:1px solid rgba(56,189,248,0.45); background:rgba(56,189,248,0.12); color:#7dd3fc; font-weight:700; font-size:12.5px; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="emoji">🛠️</div>
+    <h2>Preview abhi ready nahi hai</h2>
+    <p>Abhi tak koi generated app file (index.html / main.dart / App.tsx) nahi mili. Generation adhura ho sakta hai.</p>
+    <button id="cx-resume">Resume / Retry Build</button>
+  </div>
+  <script>
+    document.getElementById('cx-resume').addEventListener('click', function () {
+      try { window.parent.postMessage({ type: 'cx-preview-retry' }, '*'); } catch (e) {}
+    });
+  </script>
+</body>
+</html>`;
+  }
+
   const sourceCode = mainDart || appTsx;
   const seedFile = files['assets/seed_data.json']?.content || '';
   const stackLabel = mainDart ? 'Flutter Material 3 UI' : appTsx ? 'React + Capacitor UI' : 'Workspace Starter';
