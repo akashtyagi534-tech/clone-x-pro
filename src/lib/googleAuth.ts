@@ -361,7 +361,7 @@ export async function connectFreeGeminiForAccount(params: {
     return {
       connected: true,
       method: 'saved-key',
-      message: 'Gemini Ready ✓ Using your saved Gemini API key.',
+      message: 'Gemini key mila ✓ Saved as active key.',
     };
   }
 
@@ -375,7 +375,7 @@ export async function connectFreeGeminiForAccount(params: {
       return {
         connected: true,
         method: 'oauth',
-        message: `Gemini Ready ✓ Connected via Google OAuth (${account.email}).`,
+        message: `Gemini OAuth connected ✓ (${account.email}).`,
       };
     }
   }

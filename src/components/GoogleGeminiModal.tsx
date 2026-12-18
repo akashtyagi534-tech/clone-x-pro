@@ -75,7 +75,7 @@ export function GoogleGeminiModal({
     }
     onSaveGeminiKey(candidate);
     setKeyDraft('');
-    setPasteNotice('Gemini Ready ✓ Saved and activated.');
+    setPasteNotice('Gemini key saved ✓ Model verify hote hi Ready badge update hoga.');
   };
 
   return (

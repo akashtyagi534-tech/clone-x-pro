@@ -193,6 +193,15 @@ import {
 import { healProviderModelSelection } from './lib/modelHealing';
 import { buildFlutterProjectPrompt } from './lib/flutterScaffold';
 import {
+  abortTermuxRun,
+  isSafeTermuxCommand,
+  loadTermuxConfig,
+  runTermuxCommand,
+  saveTermuxConfig,
+  shouldAskBeforeRun,
+  type TermuxConfig,
+} from './lib/termuxBridge';
+import {
   DEFAULT_FLUTTER_CONFIG,
   createNewWorkspace,
   loadActiveSelection,
@@ -222,7 +231,7 @@ import {
   startVoiceDictation,
   stopSpeakingAloud,
 } from './lib/voice';
-import { APP_VERSION } from './version';
+import { APP_BUILD_NUMBER, APP_FULL_VERSION_LABEL, APP_VERSION } from './version';
 import type {
   ActivityLogEntry,
   AgentProfileMode,
@@ -252,6 +261,7 @@ import type {
   SecretEnvVar,
   SpeedMode,
   TargetStack,
+  TermuxExecCard,
   ThinkingEffort,
   ThinkingLevel,
   UiExperienceMode,
@@ -390,6 +400,7 @@ export function App({ initialUiMode }: AppProps) {
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [flutterBuilderOpen, setFlutterBuilderOpen] = useState(false);
+  const [termuxConfig, setTermuxConfig] = useState<TermuxConfig>(() => loadTermuxConfig());
   const [editorState, setEditorState] = useState<{ open: boolean; path: string | null }>({
     open: false,
     path: null,
@@ -422,6 +433,12 @@ export function App({ initialUiMode }: AppProps) {
     prompt: string;
     assistantMsgId: string;
     threadId: string;
+  } | null>(null);
+  const termuxAbortRef = useRef<AbortController | null>(null);
+  const activeTermuxRunRef = useRef<{
+    runId: string;
+    threadId: string;
+    assistantMsgId: string;
   } | null>(null);
 
   const uiMode: UiExperienceMode = settings.uiMode === 'pro' ? 'pro' : 'easy';
@@ -1199,7 +1216,7 @@ export function App({ initialUiMode }: AppProps) {
           },
         }));
         setSelection({ providerId: 'google', modelId: 'gemini-2.5-flash' });
-        setGoogleAuthMsg(`Signed in as ${res.profile.email} — Gemini Ready ✓`);
+        setGoogleAuthMsg(`Signed in as ${res.profile.email} ✓ Gemini scope connected`);
       } else {
         setGoogleAuthMsg(`Signed in as ${res.profile.email}. Tap "Connect Free Gemini" below.`);
       }
@@ -1326,6 +1343,175 @@ export function App({ initialUiMode }: AppProps) {
       repo: prev.repo.trim() || SELF_UPGRADE_REPO_NAME,
     }));
     handleAppendLog('GitHub', 'success', 'GitHub PAT saved from chat Setup Guide Card.');
+  };
+
+  const handleSaveTermuxConfig = (next: TermuxConfig) => {
+    setTermuxConfig(next);
+    saveTermuxConfig(next);
+  };
+
+  const patchTermuxExec = (
+    threadId: string,
+    assistantMsgId: string,
+    next: TermuxExecCard
+  ) => {
+    createOrUpdateThreadMessage(threadId, assistantMsgId, { termuxExec: next });
+  };
+
+  const runTermuxInCard = async (
+    threadId: string,
+    assistantMsgId: string,
+    command: string,
+    safe = false
+  ) => {
+    const controller = new AbortController();
+    termuxAbortRef.current = controller;
+    const startedAt = Date.now();
+    let output = '';
+    let liveRunId = '';
+    activeTermuxRunRef.current = { runId: '', threadId, assistantMsgId };
+
+    patchTermuxExec(threadId, assistantMsgId, {
+      runId: 'starting',
+      command,
+      status: 'running',
+      output: '',
+      startedAt,
+      safe,
+    });
+
+    try {
+      await runTermuxCommand(
+        termuxConfig,
+        command,
+        (ev) => {
+          if (ev.runId) {
+            liveRunId = ev.runId;
+            activeTermuxRunRef.current = { runId: ev.runId, threadId, assistantMsgId };
+          }
+          if (ev.type === 'stdout' || ev.type === 'stderr') {
+            output = (output + (ev.chunk || '')).slice(-24000);
+            patchTermuxExec(threadId, assistantMsgId, {
+              runId: liveRunId || 'live',
+              command,
+              status: 'running',
+              output,
+              startedAt,
+              safe,
+            });
+          } else if (ev.type === 'done') {
+            patchTermuxExec(threadId, assistantMsgId, {
+              runId: liveRunId || 'done',
+              command,
+              status: 'done',
+              output,
+              exitCode: ev.exitCode,
+              durationMs: ev.durationMs,
+              startedAt,
+              safe,
+            });
+          } else if (ev.type === 'error') {
+            patchTermuxExec(threadId, assistantMsgId, {
+              runId: liveRunId || 'error',
+              command,
+              status: 'error',
+              output: `${output}\n${ev.message || 'Bridge error'}`.trim(),
+              startedAt,
+              safe,
+            });
+          }
+        },
+        { signal: controller.signal }
+      );
+    } catch (err) {
+      const aborted = (err as Error).name === 'AbortError' || controller.signal.aborted;
+      patchTermuxExec(threadId, assistantMsgId, {
+        runId: liveRunId || 'aborted',
+        command,
+        status: aborted ? 'aborted' : 'error',
+        output: `${output}\n${aborted ? '[Stopped by user]' : (err as Error).message}`.trim(),
+        startedAt,
+        safe,
+      });
+    } finally {
+      if (termuxAbortRef.current === controller) termuxAbortRef.current = null;
+      if (activeTermuxRunRef.current?.assistantMsgId === assistantMsgId) {
+        activeTermuxRunRef.current = null;
+      }
+    }
+  };
+
+  const handleTermuxAbort = (message: ChatMessage) => {
+    const active = activeTermuxRunRef.current;
+    termuxAbortRef.current?.abort();
+    if (active?.runId) void abortTermuxRun(termuxConfig, active.runId);
+    const threadId = active?.threadId || activeThreadId;
+    if (threadId && message.termuxExec) {
+      patchTermuxExec(threadId, message.id, {
+        ...message.termuxExec,
+        status: 'aborted',
+        output: `${message.termuxExec.output}\n[Stopped by user]`.trim(),
+        durationMs:
+          message.termuxExec.startedAt > 0
+            ? Date.now() - message.termuxExec.startedAt
+            : message.termuxExec.durationMs,
+      });
+    }
+  };
+
+  const startTermuxPrompt = (command: string) => {
+    const now = Date.now();
+    const threadId = activeThreadId || `t_${now}`;
+    const userMsg: ChatMessage = {
+      id: `m_u_${now}`,
+      role: 'user',
+      content: `$ ${command}`,
+      createdAt: now,
+    };
+    const assistantMsgId = `m_a_${now + 1}`;
+    const ask = shouldAskBeforeRun(command, termuxConfig);
+    const safe = isSafeTermuxCommand(command);
+    const cardMsg: ChatMessage = {
+      id: assistantMsgId,
+      role: 'assistant',
+      content: '',
+      createdAt: now + 1,
+      providerName: 'Termux Bridge',
+      modelId: 'local-shell',
+      termuxExec: {
+        runId: 'pending',
+        command,
+        status: ask ? 'pending' : 'running',
+        output: '',
+        startedAt: ask ? 0 : now,
+        safe,
+      },
+    };
+    const existing = threads.find((t) => t.id === threadId);
+    if (existing) {
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === threadId
+            ? { ...t, updatedAt: now, messages: [...t.messages, userMsg, cardMsg] }
+            : t
+        )
+      );
+    } else {
+      setThreads((prev) => [
+        {
+          id: threadId,
+          title: `Termux: ${command.slice(0, 32)}`,
+          createdAt: now,
+          updatedAt: now,
+          messages: [userMsg, cardMsg],
+        },
+        ...prev,
+      ]);
+      setActiveThreadId(threadId);
+    }
+    if (!ask) {
+      void runTermuxInCard(threadId, assistantMsgId, command, safe);
+    }
   };
 
   // Resume the interrupted self-upgrade as soon as a PAT is saved.
@@ -1514,6 +1700,97 @@ export function App({ initialUiMode }: AppProps) {
     } else if (slashAction.command === 'build') {
       modeToRun = 'agent-pipeline';
     }
+    // Chat-box Termux execution: `$ ls`, `! pnpm test`, `/run …`, `/termux …`
+    const termuxMatch = /^(?:\$|!|\/run|\/termux)\s+([\s\S]+)$/i.exec(trimmedInput);
+    if (termuxMatch && termuxConfig.token.trim() && !isSendingRef.current && !streamingMsgId) {
+      const command = termuxMatch[1].trim();
+      if (command) {
+        setInput('');
+        startTermuxPrompt(command);
+        return;
+      }
+    }
+
+    // AntiGem-style secure token setup: paste a GitHub PAT or Railway token straight in chat.
+    const githubTokenMatch =
+      /(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/.exec(trimmedInput);
+    const uuidMatch =
+      /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i.exec(trimmedInput);
+    const railwayToken =
+      uuidMatch && (/railway/i.test(trimmedInput) || trimmedInput.trim() === uuidMatch[0])
+        ? uuidMatch[0]
+        : null;
+    if ((githubTokenMatch || railwayToken) && !isSendingRef.current && !streamingMsgId) {
+      const maskToken = (tok: string) => `${tok.slice(0, 4)}••••${tok.slice(-4)}`;
+      const nowTok = Date.now();
+      const tid = activeThreadId || `t_${nowTok}`;
+      const savedLines: string[] = [];
+      if (githubTokenMatch) {
+        const pat = githubTokenMatch[1];
+        setGithubConfig((prev) => ({
+          ...prev,
+          token: pat,
+          username: prev.username.trim() || SELF_UPGRADE_REPO_OWNER,
+          repo: prev.repo.trim() || SELF_UPGRADE_REPO_NAME,
+        }));
+        savedLines.push(
+          `- ✅ **GitHub PAT saved** · \`${maskToken(pat)}\` · repo: \`${
+            githubConfig.username.trim() || SELF_UPGRADE_REPO_OWNER
+          }/${githubConfig.repo.trim() || SELF_UPGRADE_REPO_NAME}\``
+        );
+      }
+      if (railwayToken) {
+        setSettings((prev) => ({
+          ...prev,
+          railway: { ...prev.railway, token: railwayToken },
+        }));
+        savedLines.push(`- ✅ **Railway Token saved** · \`${maskToken(railwayToken)}\``);
+      }
+      const userMsg: ChatMessage = {
+        id: `m_u_${nowTok}`,
+        role: 'user',
+        content: `🔑 Token pasted: ${maskToken(githubTokenMatch?.[1] || railwayToken || '')}`,
+        createdAt: nowTok,
+      };
+      const confirmMsg: ChatMessage = {
+        id: `m_a_${nowTok + 1}`,
+        role: 'assistant',
+        content: [
+          '### Secure Token Setup',
+          ...savedLines,
+          '',
+          'Token chat history me **masked** rakha gaya hai. Ab GitHub push/build ya Railway deploy commands chat se chala sakte hain.',
+        ].join('\n'),
+        createdAt: nowTok + 1,
+        providerName: 'Secure Vault',
+        modelId: 'local-storage',
+      };
+      const existingTokThread = threads.find((t) => t.id === tid);
+      if (existingTokThread) {
+        setThreads((prev) =>
+          prev.map((t) =>
+            t.id === tid
+              ? { ...t, updatedAt: nowTok, messages: [...t.messages, userMsg, confirmMsg] }
+              : t
+          )
+        );
+      } else {
+        setThreads((prev) => [
+          {
+            id: tid,
+            title: 'Secure token setup',
+            createdAt: nowTok,
+            updatedAt: nowTok,
+            messages: [userMsg, confirmMsg],
+          },
+          ...prev,
+        ]);
+        setActiveThreadId(tid);
+      }
+      setInput('');
+      return;
+    }
+
     if (modeToRun === 'push-github') {
       await handlePushLiveFilesToGitHub(trimmedInput || undefined);
       return;
@@ -1847,6 +2124,27 @@ export function App({ initialUiMode }: AppProps) {
     setPendingVideos([]);
     setPendingDocs([]);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
+    // A new task starts: stop old speech and clear any stale (stuck) progress card.
+    stopSpeakingAloud();
+    setSpeakingMsgId(null);
+    setThreads((prev) =>
+      prev.map((t) =>
+        t.id === targetThreadId
+          ? {
+              ...t,
+              messages: t.messages.map((m) =>
+                m.id !== assistantMsgId &&
+                m.easyProgress &&
+                !m.easyProgress.done &&
+                !m.error &&
+                !m.cooldownInfo
+                  ? { ...m, easyProgress: undefined }
+                  : m
+              ),
+            }
+          : t
+      )
+    );
     setStreamingMsgId(assistantMsgId);
     setPendingCooldownPrompt(null);
 
@@ -2918,15 +3216,36 @@ export function App({ initialUiMode }: AppProps) {
               </>
             )}
 
+            <span
+              className="cx-mono"
+              style={{
+                fontSize: 9.5,
+                color: 'var(--text-muted)',
+                padding: '2px 5px',
+                border: '1px solid var(--border-subtle)',
+                borderRadius: 6,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+              title={`Installed ${APP_FULL_VERSION_LABEL}`}
+            >
+              v{APP_VERSION}
+              {APP_BUILD_NUMBER !== '0' ? ` · #${APP_BUILD_NUMBER}` : ''}
+            </span>
+
             <button
               type="button"
-              className="cx-icon-btn"
+              className={`cx-chip ${otaUpdate?.hasUpdate ? 'active' : ''}`}
               onClick={() => void handleCheckForUpdates(true)}
               aria-label="Check for updates"
-              title={`Check for updates (current v${APP_VERSION})`}
+              title={`Check for updates (current ${APP_FULL_VERSION_LABEL})`}
               disabled={checkingUpdates}
+              style={{ gap: 4 }}
             >
-              <RefreshCw size={15} className={checkingUpdates ? 'cx-spin' : undefined} />
+              <RefreshCw size={13} className={checkingUpdates ? 'cx-spin' : undefined} />
+              <span style={{ fontSize: 11, fontWeight: 600 }}>
+                {checkingUpdates ? 'Checking…' : otaUpdate?.hasUpdate ? 'Update!' : 'Update'}
+              </span>
             </button>
 
             <button
@@ -3051,6 +3370,7 @@ export function App({ initialUiMode }: AppProps) {
         <div
           style={{
             display: 'flex',
+            flexWrap: 'wrap',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 8,
@@ -3062,8 +3382,27 @@ export function App({ initialUiMode }: AppProps) {
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, color: '#6ee7b7' }}>
             <Download size={14} />
-            <strong>Clone X Pro v{otaUpdate.latestVersion}</strong> is available!
+            <strong>New Update Available: v{otaUpdate.latestVersion}</strong>
           </span>
+          {otaUpdate.releaseNotes && (
+            <span
+              style={{
+                flex: '1 1 100%',
+                order: 3,
+                fontSize: 10.5,
+                color: 'var(--text-secondary)',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {otaUpdate.releaseNotes
+                .replace(/[#*`>_\-]+/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 140)}
+            </span>
+          )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
               type="button"
@@ -3256,6 +3595,17 @@ export function App({ initialUiMode }: AppProps) {
               onSaveGitHubPat={handleSaveGitHubPatFromCard}
               onInstallSelfUpgradeApk={handleInstallSelfUpgradeApk}
               onAutoFixBuildError={(actionsUrl) => void handleAutoFixBuildError(actionsUrl)}
+              onTermuxRun={(msg) => {
+                if (msg.termuxExec && activeThreadId) {
+                  void runTermuxInCard(
+                    activeThreadId,
+                    msg.id,
+                    msg.termuxExec.command,
+                    msg.termuxExec.safe
+                  );
+                }
+              }}
+              onTermuxAbort={handleTermuxAbort}
             />
           ))
         )}
@@ -4359,6 +4709,12 @@ export function App({ initialUiMode }: AppProps) {
             handleVoiceError
           )
         }
+        onCheckForUpdates={() => void handleCheckForUpdates(true)}
+        checkingUpdates={checkingUpdates}
+        appVersionLabel={`v${APP_VERSION}`}
+        appBuildNumber={APP_BUILD_NUMBER}
+        termuxConfig={termuxConfig}
+        onSaveTermuxConfig={handleSaveTermuxConfig}
         onClose={() => {
           setSettingsOpen(false);
           setSettingsFocusSection(null);

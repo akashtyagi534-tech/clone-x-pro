@@ -48,9 +48,30 @@ markedInstance.use({
   },
 });
 
+/** Drops an unmatched trailing `**` per line so bold markers never render as raw stars. */
+function balanceBoldMarkers(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => {
+      const count = (line.match(/\*\*/g) || []).length;
+      return count % 2 === 1 ? line.replace(/\*\*(?![\s\S]*\*\*)/, '') : line;
+    })
+    .join('\n');
+}
+
+/** Strips inline markdown markers for labels/summaries rendered as plain text. */
+export function stripInlineMarkdown(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/^\s*#{1,6}\s+/gm, '');
+}
+
 export function renderMarkdownHtml(markdownText: string): string {
   if (!markdownText) return '';
-  return markedInstance.parse(markdownText) as string;
+  return markedInstance.parse(balanceBoldMarkers(markdownText)) as string;
 }
 
 export function splitThinkingBlocks(raw: string): {

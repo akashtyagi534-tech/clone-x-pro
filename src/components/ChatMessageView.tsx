@@ -30,7 +30,7 @@ import {
 import { EasyProgressCard } from './EasyModeToggle';
 import { VisualGuideCard } from './VisualGuideCard';
 import { formatBytesCompact } from '../lib/mediaAnalyzer';
-import { renderMarkdownHtml } from '../lib/markdown';
+import { renderMarkdownHtml, stripInlineMarkdown } from '../lib/markdown';
 import { formatElapsedDuration } from '../lib/voice';
 import type {
   AgentStepKind,
@@ -39,6 +39,7 @@ import type {
   ClarificationOption,
   GeneratedFile,
   PipelineRunMeta,
+  TermuxExecCard,
 } from '../types/ai';
 
 interface ChatMessageViewProps {
@@ -63,6 +64,8 @@ interface ChatMessageViewProps {
   onSaveGitHubPat?: (token: string) => void;
   onInstallSelfUpgradeApk?: (apkUrl: string) => void;
   onAutoFixBuildError?: (actionsUrl: string) => void;
+  onTermuxRun?: (message: ChatMessage) => void;
+  onTermuxAbort?: (message: ChatMessage) => void;
 }
 
 function StepStatusPill({ step }: { step: AgentStepRecord }) {
@@ -210,6 +213,152 @@ function FlutterBuildTracker({
   );
 }
 
+function TermuxExecCardView({
+  card,
+  onRun,
+  onAbort,
+}: {
+  card: TermuxExecCard;
+  onRun?: () => void;
+  onAbort?: () => void;
+}) {
+  const [open, setOpen] = useState(true);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (card.status !== 'running') return;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [card.status]);
+
+  const elapsedMs =
+    card.durationMs ??
+    (card.status === 'running' && card.startedAt > 0 ? Math.max(0, now - card.startedAt) : 0);
+  const elapsedLabel =
+    elapsedMs < 1000 ? `${Math.round(elapsedMs)}ms` : `${(elapsedMs / 1000).toFixed(1)}s`;
+
+  const statusLabel =
+    card.status === 'pending'
+      ? 'Awaiting approval'
+      : card.status === 'running'
+        ? 'Executing in Termux...'
+        : card.status === 'done'
+          ? card.exitCode === 0
+            ? '✓ Done'
+            : `✗ Exit code ${card.exitCode ?? -1}`
+          : card.status === 'aborted'
+            ? 'Aborted'
+            : 'Bridge error';
+
+  const statusColor =
+    card.status === 'running'
+      ? '#7dd3fc'
+      : card.status === 'done' && card.exitCode === 0
+        ? '#34d399'
+        : card.status === 'pending'
+          ? '#fbbf24'
+          : '#f87171';
+
+  return (
+    <div className="cx-ide-card" style={{ padding: 10, marginBottom: 10 }}>
+      <button
+        type="button"
+        className="cx-ide-card-header"
+        onClick={() => setOpen((v) => !v)}
+        style={{ padding: 0 }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <Terminal size={13} color="#fb923c" />
+          <span style={{ fontWeight: 700, fontSize: 12 }}>Executing in Termux…</span>
+          <span className="cx-mono" style={{ fontSize: 10.5, color: statusColor, fontWeight: 700 }}>
+            {statusLabel}
+          </span>
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span className="cx-mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+            {elapsedLabel}
+          </span>
+          {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </span>
+      </button>
+
+      {open && (
+        <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 7 }}>
+          <div
+            className="cx-mono"
+            style={{
+              padding: '6px 8px',
+              borderRadius: 8,
+              background: 'rgba(8, 10, 15, 0.6)',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 11.5,
+              color: '#fdba74',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+            }}
+          >
+            $ {card.command}
+          </div>
+
+          <pre
+            style={{
+              margin: 0,
+              padding: 8,
+              minHeight: 42,
+              maxHeight: 220,
+              overflowY: 'auto',
+              overflowX: 'hidden',
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              borderRadius: 8,
+              background: '#06090f',
+              border: '1px solid var(--border-subtle)',
+              fontSize: 10.5,
+              lineHeight: 1.45,
+              color: '#cbd5e1',
+            }}
+          >
+            {card.output || (card.status === 'running' ? 'Waiting for output…' : '(no output yet)')}
+          </pre>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {card.status === 'pending' && onRun && (
+              <button
+                type="button"
+                className="cx-primary-btn"
+                style={{ padding: '5px 10px', fontSize: 11.5 }}
+                onClick={onRun}
+              >
+                <Play size={12} /> Run Command
+              </button>
+            )}
+            {(card.status === 'running' || card.status === 'pending') && onAbort && (
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                style={{ padding: '5px 10px', fontSize: 11.5, color: '#f87171' }}
+                onClick={onAbort}
+              >
+                <Square size={11} /> {card.status === 'pending' ? 'Cancel' : 'Stop / Abort'}
+              </button>
+            )}
+            {card.status === 'pending' && (
+              <span style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                Ask-first mode: command approve karein ya cancel.
+              </span>
+            )}
+            {card.safe && (
+              <span className="cx-badge free" style={{ fontSize: 9.5 }}>
+                safe command
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function PipelineLiveHeader({
   meta,
   isStreaming,
@@ -315,6 +464,8 @@ export function ChatMessageView({
   onSaveGitHubPat,
   onInstallSelfUpgradeApk,
   onAutoFixBuildError,
+  onTermuxRun,
+  onTermuxAbort,
 }: ChatMessageViewProps) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
@@ -580,7 +731,12 @@ export function ChatMessageView({
                 {thinkingOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               </div>
             </button>
-            {thinkingOpen && <div className="cx-ide-card-body">{message.reasoning}</div>}
+            {thinkingOpen && (
+              <div
+                className="cx-ide-card-body"
+                dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(message.reasoning) }}
+              />
+            )}
           </div>
         )}
 
@@ -681,7 +837,7 @@ export function ChatMessageView({
                             textOverflow: 'ellipsis',
                           }}
                         >
-                          {step.summary}
+                          {stripInlineMarkdown(step.summary)}
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -760,7 +916,11 @@ export function ChatMessageView({
                             ))}
                           </div>
                         )}
-                        <div>{step.thought || step.summary}</div>
+                        <div
+                          dangerouslySetInnerHTML={{
+                            __html: renderMarkdownHtml(step.thought || step.summary),
+                          }}
+                        />
                       </div>
                     )}
                   </div>
@@ -926,7 +1086,9 @@ export function ChatMessageView({
                 <span className="cx-mono cx-badge connected">{su.stage}</span>
               </div>
 
-              <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{su.stageLabel}</div>
+              <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
+                {stripInlineMarkdown(su.stageLabel)}
+              </div>
 
               {su.stage === 'needs-pat' && (
                 <div
@@ -1181,6 +1343,15 @@ export function ChatMessageView({
             </div>
           );
         })()}
+
+        {/* Termux Bridge live execution card */}
+        {message.termuxExec && (
+          <TermuxExecCardView
+            card={message.termuxExec}
+            onRun={onTermuxRun ? () => onTermuxRun(message) : undefined}
+            onAbort={onTermuxAbort ? () => onTermuxAbort(message) : undefined}
+          />
+        )}
 
         {/* Flutter APK live build tracker */}
         {!message.easyProgress &&

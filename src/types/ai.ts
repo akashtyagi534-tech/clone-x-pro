@@ -441,6 +441,17 @@ export interface SelfUpgradeFileDiff {
   lines: Array<{ type: 'same' | 'add' | 'remove'; text: string }>;
 }
 
+export interface TermuxExecCard {
+  runId: string;
+  command: string;
+  status: 'pending' | 'running' | 'done' | 'error' | 'aborted';
+  output: string;
+  exitCode?: number;
+  durationMs?: number;
+  startedAt: number;
+  safe?: boolean;
+}
+
 export interface SelfUpgradeStatus {
   kind: 'theme' | 'set-bg' | 'reset-theme' | 'code';
   stage: SelfUpgradeStage;
@@ -493,6 +504,7 @@ export interface ChatMessage {
   generatedImages?: GeneratedImageAsset[];
   imageStudioPromptHint?: string;
   selfUpgrade?: SelfUpgradeStatus;
+  termuxExec?: TermuxExecCard;
   clarificationCard?: ClarificationQuestionCard;
   createdAt: number;
   mode?: ComposerMode;

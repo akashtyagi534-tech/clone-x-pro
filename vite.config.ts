@@ -7,6 +7,7 @@ export default defineConfig({
   plugins: [react()],
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
+    __APP_BUILD__: JSON.stringify(process.env.CX_VERSION_CODE || '0'),
   },
   build: {
     outDir: 'dist',

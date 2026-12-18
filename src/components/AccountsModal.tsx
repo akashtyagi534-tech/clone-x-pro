@@ -387,7 +387,7 @@ export function AccountsModal({
                           Today: {dailyUsage[card.id].requests} req · {(dailyUsage[card.id].tokens / 1000).toFixed(1)}k tok
                         </span>
                       )}
-                      {isActive && (
+                      {isActive && ready && (
                         <span className="cx-badge connected">
                           <CheckCircle2 size={10} /> Active
                         </span>

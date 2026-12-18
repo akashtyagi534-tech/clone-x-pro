@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Cloud,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   GitBranch,
@@ -10,8 +12,10 @@ import {
   Lock,
   Palette,
   Plus,
+  RefreshCw,
   Rocket,
   Shield,
+  Terminal,
   Trash2,
   Unlock,
   Wifi,
@@ -19,6 +23,11 @@ import {
   X,
 } from 'lucide-react';
 import { testGitHubConnection } from '../lib/githubClient';
+import {
+  TERMUX_SETUP_COMMAND,
+  testTermuxConnection,
+  type TermuxConfig,
+} from '../lib/termuxBridge';
 import {
   clearPrivateSpaceVault,
   hasPrivateSpaceVault,
@@ -60,6 +69,12 @@ interface SettingsModalProps {
   onUpdateProviderKey?: (providerId: string, apiKey: string) => void;
   onSelectActiveProvider?: (providerId: string, modelId: string) => void;
   onTestVoice?: () => void;
+  onCheckForUpdates?: () => void;
+  checkingUpdates?: boolean;
+  appVersionLabel?: string;
+  appBuildNumber?: string;
+  termuxConfig?: TermuxConfig;
+  onSaveTermuxConfig?: (next: TermuxConfig) => void;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
   onSaveGitHub: (next: GitHubConfig) => void;
@@ -72,36 +87,42 @@ const UNIFIED_API_KEY_ROWS: Array<{
   label: string;
   placeholder: string;
   defaultModel: string;
+  keyUrl: string;
 }> = [
   {
     providerId: 'google',
     label: 'Google Gemini',
     placeholder: 'AIza...',
     defaultModel: RECOMMENDED_DEFAULT_MODELS.google,
+    keyUrl: 'https://aistudio.google.com/apikey',
   },
   {
     providerId: 'deepseek',
     label: 'DeepSeek',
     placeholder: 'sk-...',
     defaultModel: RECOMMENDED_DEFAULT_MODELS.deepseek,
+    keyUrl: 'https://platform.deepseek.com/api_keys',
   },
   {
     providerId: 'openrouter',
     label: 'OpenRouter',
     placeholder: 'sk-or-...',
     defaultModel: RECOMMENDED_DEFAULT_MODELS.openrouter,
+    keyUrl: 'https://openrouter.ai/keys',
   },
   {
     providerId: 'groq',
     label: 'Groq',
     placeholder: 'gsk_...',
     defaultModel: RECOMMENDED_DEFAULT_MODELS.groq,
+    keyUrl: 'https://console.groq.com/keys',
   },
   {
     providerId: 'huggingface',
     label: 'Hugging Face Router',
     placeholder: 'hf_...',
     defaultModel: RECOMMENDED_DEFAULT_MODELS.huggingface,
+    keyUrl: 'https://huggingface.co/settings/tokens',
   },
 ];
 
@@ -120,6 +141,12 @@ export function SettingsModal({
   onUpdateProviderKey,
   onSelectActiveProvider,
   onTestVoice,
+  onCheckForUpdates,
+  checkingUpdates = false,
+  appVersionLabel,
+  appBuildNumber,
+  termuxConfig,
+  onSaveTermuxConfig,
   onClose,
   onSave,
   onSaveGitHub,
@@ -135,6 +162,52 @@ export function SettingsModal({
   const [rwTestMsg, setRwTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
   const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
+  const [saveAllNotice, setSaveAllNotice] = useState<string | null>(null);
+  const [termuxTesting, setTermuxTesting] = useState(false);
+  const [termuxTestMsg, setTermuxTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [termuxCopied, setTermuxCopied] = useState(false);
+
+  const effectiveTermuxConfig: TermuxConfig = termuxConfig || {
+    url: 'http://127.0.0.1:4321',
+    token: '',
+    askFirst: true,
+    autoRunSafe: false,
+  };
+  const patchTermux = (patch: Partial<TermuxConfig>) =>
+    onSaveTermuxConfig?.({ ...effectiveTermuxConfig, ...patch });
+
+  const handleCopyTermuxSetup = async () => {
+    try {
+      await navigator.clipboard.writeText(TERMUX_SETUP_COMMAND);
+      setTermuxCopied(true);
+      setTimeout(() => setTermuxCopied(false), 1600);
+    } catch {
+      setTermuxTestMsg({ ok: false, text: 'Clipboard unavailable' });
+    }
+  };
+
+  const handleTestTermux = async () => {
+    setTermuxTesting(true);
+    setTermuxTestMsg(null);
+    const res = await testTermuxConnection(effectiveTermuxConfig);
+    setTermuxTesting(false);
+    setTermuxTestMsg({ ok: res.ok, text: res.message });
+  };
+
+  const handleSaveAllKeys = () => {
+    const entries = Object.entries(draftKeys);
+    if (entries.length === 0) {
+      setSaveAllNotice('Koi naya key nahi likha gaya.');
+      setTimeout(() => setSaveAllNotice(null), 2200);
+      return;
+    }
+    for (const [providerId, rawKey] of entries) {
+      onUpdateProviderKey?.(providerId, rawKey.trim());
+    }
+    setDraftKeys({});
+    setSaveAllNotice(`${entries.length} provider key(s) trimmed & saved ✓`);
+    setTimeout(() => setSaveAllNotice(null), 2600);
+  };
 
   // Private Space (Encrypted Vault) UI state
   const [vaultPass, setVaultPass] = useState('');
@@ -336,14 +409,17 @@ export function SettingsModal({
             </div>
 
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              {activeDeployMeta.shortNote} (all platform keys are saved separately).
+              {activeDeployMeta.id === 'github-pages' && !githubConfig.token.trim()
+                ? 'PAT Not Set — GitHub token required for Pages deploy'
+                : activeDeployMeta.shortNote}{' '}
+              (all platform keys are saved separately).
             </div>
 
             {deployTargets.activeTarget === 'github-pages' && (
               <div className="cx-badge free" style={{ justifyContent: 'flex-start', padding: '7px 10px' }}>
                 {githubConfig.token.trim() && githubConfig.username.trim() && githubConfig.repo.trim()
                   ? `Ready to deploy to https://${githubConfig.username.trim()}.github.io/${githubConfig.repo.trim()}/`
-                  : 'Uses your GitHub PAT & Repo above — no extra token needed.'}
+                  : 'PAT Not Set — upar GitHub PAT & Repo add karein (ya chat me PAT paste karein).'}
               </div>
             )}
 
@@ -568,7 +644,8 @@ export function SettingsModal({
                   ? draftKeys[row.providerId]
                   : cfg?.keys?.find((k) => k.enabled && k.key.trim())?.key || '';
               const isSaved = savedKey.trim().length > 0;
-              const isActive = activeProviderId === row.providerId;
+              const hasCredential = isSaved || Boolean(cfg?.oauthToken?.trim());
+              const isActive = activeProviderId === row.providerId && hasCredential;
               const modelLabel = cfg?.selectedModelId || row.defaultModel;
               const revealed = Boolean(visibleKeys[row.providerId]);
 
@@ -603,6 +680,8 @@ export function SettingsModal({
                       aria-checked={isActive}
                       className={isActive ? 'cx-primary-btn' : 'cx-secondary-btn'}
                       style={{ padding: '4px 9px', fontSize: 11 }}
+                      disabled={!hasCredential}
+                      title={!hasCredential ? 'Pehle API key save karein' : undefined}
                       onClick={() => onSelectActiveProvider?.(row.providerId, modelLabel)}
                     >
                       {isActive ? (
@@ -624,9 +703,19 @@ export function SettingsModal({
                       onChange={(e) => {
                         const val = e.target.value;
                         setDraftKeys((prev) => ({ ...prev, [row.providerId]: val }));
-                        onUpdateProviderKey?.(row.providerId, val);
                       }}
                     />
+                    <a
+                      href={row.keyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="cx-icon-btn"
+                      aria-label={`Open ${row.label} API key page`}
+                      title={`Get ${row.label} key ↗`}
+                      style={{ width: 32, height: 32, flexShrink: 0, textDecoration: 'none' }}
+                    >
+                      <ExternalLink size={14} />
+                    </a>
                     <button
                       type="button"
                       aria-label={revealed ? `Hide ${row.label} key` : `Show ${row.label} key`}
@@ -642,6 +731,127 @@ export function SettingsModal({
                 </div>
               );
             })}
+
+            <button
+              type="button"
+              className="cx-primary-btn"
+              style={{
+                position: 'sticky',
+                bottom: 0,
+                justifyContent: 'center',
+                padding: '10px 12px',
+                marginTop: 4,
+                zIndex: 2,
+              }}
+              onClick={handleSaveAllKeys}
+            >
+              <KeyRound size={14} /> Save All Keys
+            </button>
+            {saveAllNotice && (
+              <div className="cx-mono" style={{ fontSize: 11, color: '#34d399', textAlign: 'center' }}>
+                {saveAllNotice}
+              </div>
+            )}
+          </div>
+
+          {/* Termux Bridge v2.0 Connection */}
+          <div
+            style={{
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+              <Terminal size={15} color="#fb923c" />
+              <span>Termux Connection (Bridge v2.0)</span>
+            </div>
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Phone ke Termux me bridge daemon chalayein, phir yahan se commands live stream karein.
+            </div>
+            <input
+              className="cx-input cx-mono"
+              placeholder="http://127.0.0.1:4321"
+              value={effectiveTermuxConfig.url}
+              onChange={(e) => patchTermux({ url: e.target.value })}
+            />
+            <input
+              className="cx-input cx-mono"
+              type="password"
+              placeholder="Bridge Token (cxp_…)"
+              value={effectiveTermuxConfig.token}
+              onChange={(e) => patchTermux({ token: e.target.value })}
+            />
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                cursor: 'pointer',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>Ask-first mode</div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Har command chalane se pehle approval maange
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={effectiveTermuxConfig.askFirst}
+                onChange={(e) => patchTermux({ askFirst: e.target.checked })}
+              />
+            </label>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                cursor: 'pointer',
+              }}
+            >
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 600 }}>Auto-run safe commands</div>
+                <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                  Read-only / test commands bina puche chalayein
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={effectiveTermuxConfig.autoRunSafe}
+                onChange={(e) => patchTermux({ autoRunSafe: e.target.checked })}
+              />
+            </label>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                style={{ fontSize: 11.5 }}
+                onClick={() => void handleCopyTermuxSetup()}
+              >
+                <Copy size={13} /> {termuxCopied ? 'Copied ✓' : 'Copy Setup Command'}
+              </button>
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                style={{ fontSize: 11.5 }}
+                disabled={termuxTesting}
+                onClick={() => void handleTestTermux()}
+              >
+                <Wifi size={13} /> {termuxTesting ? 'Testing…' : 'Test Connection'}
+              </button>
+            </div>
+            {termuxTestMsg && (
+              <span className={`cx-badge ${termuxTestMsg.ok ? 'free' : 'danger'}`}>
+                {termuxTestMsg.text}
+              </span>
+            )}
           </div>
 
           {/* 4. Appearance & Theme Studio Launcher */}
@@ -1292,6 +1502,41 @@ export function SettingsModal({
             )}
             {vaultStatus && <div className="cx-badge connected">{vaultStatus}</div>}
           </details>
+
+          {/* System Updates: visible version + manual check */}
+          <div
+            style={{
+              background: 'var(--bg-primary)',
+              border: '1px solid var(--border-subtle)',
+              borderRadius: 12,
+              padding: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+              <Rocket size={15} color="#34d399" />
+              <span>App Updates</span>
+            </div>
+            <div className="cx-mono" style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              Installed: {appVersionLabel || 'v?'}
+              {appBuildNumber ? ` (Build #${appBuildNumber})` : ''}
+            </div>
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              style={{ alignSelf: 'flex-start' }}
+              disabled={checkingUpdates || !onCheckForUpdates}
+              onClick={onCheckForUpdates}
+            >
+              <RefreshCw size={13} className={checkingUpdates ? 'cx-spin' : undefined} />
+              {checkingUpdates ? 'Checking…' : 'Check for Updates'}
+            </button>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+              Naya APK milne par update dialog download progress aur one-tap install ke saath khulega.
+            </div>
+          </div>
 
           <button
             type="button"
