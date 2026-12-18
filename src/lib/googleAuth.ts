@@ -78,15 +78,27 @@ export function isGeminiReady(
   const hasSavedApiKey = Boolean(
     googleConfig?.keys?.some((k) => k.enabled && k.key.trim().length > 0)
   );
-  if (hasSavedApiKey) return true;
-  if (
+  const hasValidOAuth =
     googleConfig?.authMode === 'sign_in' &&
     Boolean(googleConfig.oauthToken?.trim()) &&
-    (!googleAccount?.expiresAt || googleAccount.expiresAt > Date.now() + 10_000)
+    (!googleAccount?.expiresAt || googleAccount.expiresAt > Date.now() + 10_000);
+  if (!hasSavedApiKey && !hasValidOAuth) return false;
+
+  // Never claim "Ready" for a model the app already knows is unavailable/deprecated.
+  if (googleConfig?.lastModelError) return false;
+
+  // If the live model list was fetched, the selected model must actually exist in it.
+  const selected = googleConfig?.selectedModelId;
+  const discovered = googleConfig?.discoveredModels;
+  if (
+    selected &&
+    discovered &&
+    discovered.length > 0 &&
+    !discovered.some((m) => m.id === selected)
   ) {
-    return true;
+    return false;
   }
-  return false;
+  return true;
 }
 
 export async function testGeminiOAuthScope(accessToken: string): Promise<boolean> {

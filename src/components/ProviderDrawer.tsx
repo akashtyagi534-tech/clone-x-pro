@@ -24,6 +24,7 @@ import {
   type ProviderFilterTab,
 } from '../lib/catalog';
 import { testProviderConnection } from '../lib/aiClient';
+import { isModelUnavailableError, pickBestModelFromLiveList } from '../lib/modelHealing';
 import { formatRemainingCooldown } from '../lib/keyRotation';
 import { DEFAULT_POLLINATIONS_MODEL } from '../lib/storage';
 import type {
@@ -238,7 +239,33 @@ export function ProviderDrawer({
     setTesting(false);
     setTestResult({ ok: res.ok, message: res.message });
     if (res.ok && res.models?.length) {
-      updateActiveConfig({ discoveredModels: res.models });
+      // Auto-heal: if the saved model is stale, persist the best live model immediately.
+      const best = pickBestModelFromLiveList({
+        providerId: selectedProvider.id,
+        models: res.models,
+        currentModelId: activeConfig.selectedModelId,
+      });
+      const selectedIsLive =
+        !activeConfig.selectedModelId ||
+        res.models.some((m) => m.id === activeConfig.selectedModelId);
+      updateActiveConfig({
+        discoveredModels: res.models,
+        lastModelError: undefined,
+        ...(best && (!selectedIsLive || !activeConfig.selectedModelId)
+          ? { selectedModelId: best, verifiedModelId: undefined }
+          : {}),
+      });
+      if (best && (!selectedIsLive || !activeConfig.selectedModelId)) {
+        onSelectModel(selectedProvider.id, best);
+      }
+    } else if (!res.ok) {
+      const status = Number(/HTTP (\d{3})/.exec(res.message)?.[1] || 0);
+      if (isModelUnavailableError(status, res.message)) {
+        updateActiveConfig({
+          lastModelError: res.message.slice(0, 240),
+          verifiedModelId: undefined,
+        });
+      }
     }
   };
 
@@ -826,6 +853,10 @@ export function ProviderDrawer({
                                 <span className="cx-badge warn">429 Cooldown {remaining}</span>
                               ) : entry.lastError ? (
                                 <span className="cx-badge danger">Error</span>
+                              ) : activeConfig.lastModelError ? (
+                                <span className="cx-badge warn" title={activeConfig.lastModelError}>
+                                  Model issue
+                                </span>
                               ) : (
                                 <span className="cx-badge free">Ready</span>
                               )}
@@ -879,6 +910,14 @@ export function ProviderDrawer({
                 <Wifi size={14} />
                 {testing ? 'Testing…' : 'Test Connection & Fetch Models'}
               </button>
+              {activeConfig.lastModelError && (
+                <span
+                  className="cx-badge warn"
+                  title="The saved model stopped responding. It will be auto-healed on the next request or Test."
+                >
+                  Model issue · auto-heal pending
+                </span>
+              )}
               {testResult && (
                 <span className={`cx-badge ${testResult.ok ? 'free' : 'danger'}`}>
                   {testResult.message}
@@ -888,8 +927,30 @@ export function ProviderDrawer({
 
             {/* Model Picker inside Provider */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                Models ({combinedModels.length})
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  flexWrap: 'wrap',
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                }}
+              >
+                <span>Models ({combinedModels.length})</span>
+                {activeConfig.verifiedModelId ? (
+                  <span
+                    className="cx-badge free cx-mono"
+                    style={{ fontWeight: 500 }}
+                    title="Last model that answered successfully (persisted working pair)"
+                  >
+                    Verified: {activeConfig.verifiedModelId}
+                  </span>
+                ) : activeConfig.lastModelError ? (
+                  <span className="cx-badge warn" style={{ fontWeight: 500 }}>
+                    Stale selection
+                  </span>
+                ) : null}
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <input

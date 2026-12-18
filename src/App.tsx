@@ -183,6 +183,7 @@ import {
   extractProjectMemoryContent,
   syncProjectMemoryFile,
 } from './lib/projectMemory';
+import { healProviderModelSelection } from './lib/modelHealing';
 import {
   createNewWorkspace,
   loadActiveSelection,
@@ -402,6 +403,8 @@ export function App({ initialUiMode }: AppProps) {
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const healedModelSignaturesRef = useRef<Map<string, string>>(new Map());
+  const modelHealingInFlightRef = useRef<Set<string>>(new Set());
 
   const uiMode: UiExperienceMode = settings.uiMode === 'pro' ? 'pro' : 'easy';
   const isEasyMode = uiMode === 'easy';
@@ -500,6 +503,67 @@ export function App({ initialUiMode }: AppProps) {
     for (const p of allProviders) map[p.id] = p;
     return map;
   }, [allProviders]);
+
+  // Auto-fetch & self-heal: on startup and whenever a key / OAuth token changes, query the
+  // provider's live /models list and persist the best working model. Stale IDs never survive.
+  useEffect(() => {
+    let cancelled = false;
+    const runModelHealing = async () => {
+      for (const provider of allProviders) {
+        if (cancelled) return;
+        const cfg = configs[provider.id];
+        if (!cfg || !isProviderConnected(provider, cfg)) continue;
+        const hasRealAuth =
+          (cfg.keys || []).some((k) => k.enabled && k.key.trim()) ||
+          Boolean(cfg.oauthToken?.trim()) ||
+          cfg.authMode === 'sign_in';
+        if (!hasRealAuth) continue;
+
+        const authSignature = [
+          (cfg.keys || [])
+            .filter((k) => k.enabled && k.key.trim())
+            .map((k) => `${k.id}:${k.key.slice(-8)}`)
+            .join(','),
+          cfg.oauthToken?.slice(-8) || '',
+          cfg.customBaseUrl || '',
+        ].join('|');
+        if (healedModelSignaturesRef.current.get(provider.id) === authSignature) continue;
+        if (modelHealingInFlightRef.current.has(provider.id)) continue;
+
+        modelHealingInFlightRef.current.add(provider.id);
+        try {
+          const heal = await healProviderModelSelection({ provider, config: cfg });
+          healedModelSignaturesRef.current.set(provider.id, authSignature);
+          if (heal.models.length > 0) {
+            handleUpdateConfig(provider.id, (prev) => ({
+              ...prev,
+              discoveredModels: heal.models,
+              ...(heal.changed && heal.modelId
+                ? {
+                    selectedModelId: heal.modelId,
+                    verifiedModelId: undefined,
+                    lastModelError: undefined,
+                  }
+                : {}),
+            }));
+          }
+          if (heal.changed && heal.modelId) {
+            handleModelAutoSwitched(provider.id, heal.modelId);
+            handleAppendLog('AI', 'info', `${provider.name}: ${heal.reason}`);
+          }
+        } catch {
+          // Offline or no /models endpoint: keep the current selection untouched.
+        } finally {
+          modelHealingInFlightRef.current.delete(provider.id);
+        }
+      }
+    };
+    void runModelHealing();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configs, allProviders]);
 
   const activeProvider = providersById[selection.providerId] || allProviders[0];
   const activeConfig = activeProvider ? configs[activeProvider.id] : undefined;
@@ -1125,7 +1189,7 @@ export function App({ initialUiMode }: AppProps) {
   const handleSaveGeminiKeyFromModal = (apiKey: string) => {
     handleUpdateUnifiedApiKey('google', apiKey);
     handleSwitchActiveEngine('google', 'gemini-2.5-flash');
-    setGoogleAuthMsg('Gemini Ready ✓ Saved & switched to gemini-2.5-flash.');
+    setGoogleAuthMsg('Gemini key saved ✓ Auto-validating the best working model…');
   };
 
   const handleUpdateConfig = (

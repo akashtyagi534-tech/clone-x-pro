@@ -268,6 +268,11 @@ export interface ProviderConfig {
   selectedModelId?: string;
   discoveredModels?: CatalogModel[];
   allowKeyless?: boolean;
+  /** Last model that actually answered successfully (persisted working pair). */
+  verifiedModelId?: string;
+  verifiedAt?: number;
+  /** Last "Model Unavailable"-style failure so the Ready badge never lies. */
+  lastModelError?: string;
 }
 
 export interface CustomProviderDefinition {

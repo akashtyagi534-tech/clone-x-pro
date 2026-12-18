@@ -786,7 +786,7 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
     expect(msgSubmittedHtml).toContain('Checkpoint Undo');
   });
 
-  it('handles normal Chat Q&A directly, follows strict cloud failover order (Gemini -> DeepSeek -> OpenRouter -> Groq -> HF -> Pollinations), avoids Gemma 400 systemInstruction, and surfaces Open API Keys on total failure', async () => {
+  it('handles normal Chat Q&A directly, follows strict cloud failover order (Gemini -> Groq -> DeepSeek -> OpenRouter -> HF -> Pollinations), avoids Gemma 400 systemInstruction, and surfaces Open API Keys on total failure', async () => {
     expect(isDirectChatQaPrompt('kal mausam kaisa rahega?', 'chat', false)).toBe(true);
     expect(isDirectChatQaPrompt('Explain closures in Hinglish', 'chat', false)).toBe(true);
     expect(isDirectChatQaPrompt('ek calculator app banao', 'agent-pipeline', false)).toBe(false);
@@ -871,9 +871,9 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
     });
     expect(strictOrder.map((c) => c.provider.id).slice(0, 5)).toEqual([
       'google',
+      'groq',
       'deepseek',
       'openrouter',
-      'groq',
       'huggingface',
     ]);
     expect(strictOrder.some((c) => c.provider.api.includes('127.0.0.1'))).toBe(false);

@@ -15,6 +15,13 @@ import {
 } from './keyRotation';
 import { splitThinkingBlocks } from './markdown';
 import {
+  healProviderModelSelection,
+  isModelUnavailableError,
+  parseModelsPayload,
+  withModelError,
+  withVerifiedModel,
+} from './modelHealing';
+import {
   discoverLivePollinationsModels,
   isInvalidModelError,
   isPollinationsModelInvalid,
@@ -1612,9 +1619,9 @@ export function buildAutoFailoverCandidates(params: {
         }
       : {
           google: 100,
-          deepseek: 90,
-          openrouter: 80,
-          groq: 70,
+          groq: 90,
+          deepseek: 80,
+          openrouter: 70,
           huggingface: 60,
           mistral: 50,
           nvidia: 40,
@@ -1875,6 +1882,7 @@ async function executeWithAutoFailoverInternal(
 
   let lastError: Error | null = null;
   let refreshedLivePollinations = false;
+  const healedProviders = new Set<string>();
   let nonRateLimitFailureCount = 0;
   const rateLimitEntries: Array<{ providerName: string; remainingMs: number }> = [];
   const providerFailureReasons = new Map<string, string>();
@@ -1992,6 +2000,9 @@ async function executeWithAutoFailoverInternal(
         }
 
         recordProviderQuotaUsage(provider.id, result.usage.totalTokens);
+        if (config) {
+          onUpdateConfig(provider.id, (prev) => withVerifiedModel(prev, modelId));
+        }
         if (switchBadge) appendActivityLog('AI', 'warn', switchBadge);
 
         return {
@@ -2057,6 +2068,55 @@ async function executeWithAutoFailoverInternal(
               }
             }
           } else {
+            // Self-heal: the selected model is gone/deprecated. Fetch the provider's live model
+            // list, persist the best working model, and retry the same provider immediately.
+            let healedModelId: string | null = null;
+            if (isModelUnavailableError(errStatus, combinedMsg) && !healedProviders.has(provider.id)) {
+              healedProviders.add(provider.id);
+              try {
+                const heal = await healProviderModelSelection({
+                  provider,
+                  config,
+                  failedModelId: modelId,
+                  forceRefresh: true,
+                });
+                if (heal.modelId && heal.modelId !== modelId) {
+                  healedModelId = heal.modelId;
+                  onUpdateConfig(provider.id, (prev) => ({
+                    ...prev,
+                    selectedModelId: heal.modelId!,
+                    discoveredModels: heal.models.length ? heal.models : prev.discoveredModels,
+                    verifiedModelId: undefined,
+                    lastModelError: undefined,
+                  }));
+                  onModelAutoSwitched?.(provider.id, heal.modelId);
+                  candidates.splice(
+                    ci + 1,
+                    0,
+                    createFailoverCandidate({
+                      provider,
+                      config: config
+                        ? { ...config, selectedModelId: heal.modelId }
+                        : config,
+                      modelId: heal.modelId,
+                      tier: target.tier,
+                    })
+                  );
+                } else if (config) {
+                  onUpdateConfig(provider.id, (prev) =>
+                    withModelError(prev, `Model ${modelId} unavailable`)
+                  );
+                }
+              } catch {
+                // Discovery failed (offline) — fall through to normal failover
+              }
+            }
+            if (healedModelId) {
+              notices.push(
+                `${formatShortProviderName(provider.name)} model ${modelId} → ${healedModelId} (auto-healed)`
+              );
+              continue;
+            }
             markRouteCooldown(
               cooldownKey,
               DEFAULT_FAILOVER_COOLDOWN_MS,
@@ -2138,6 +2198,7 @@ async function executeWithAutoFailoverInternal(
     const triedKeyIds = new Set<string>();
     let currentConfig = config!;
     let providerRateLimitedAllKeys = true;
+    let healedThisProvider = false;
 
     while (triedKeyIds.size < healthyKeys.length) {
       const keySelection = selectNextApiKey(currentConfig, triedKeyIds);
@@ -2171,10 +2232,12 @@ async function executeWithAutoFailoverInternal(
           onProgress,
         });
 
-        onUpdateConfig(provider.id, (prev) => ({
-          ...prev,
-          keys: applyKeySuccess(prev.keys, keyEntry.id),
-        }));
+        onUpdateConfig(provider.id, (prev) =>
+          withVerifiedModel(
+            { ...prev, keys: applyKeySuccess(prev.keys, keyEntry.id) },
+            modelId
+          )
+        );
 
         recordProviderQuotaUsage(provider.id, result.usage.totalTokens);
         if (switchBadge) appendActivityLog('AI', 'warn', switchBadge);
@@ -2229,6 +2292,54 @@ async function executeWithAutoFailoverInternal(
 
         providerRateLimitedAllKeys = false;
         recordProviderFailure(provider.name, summarizeAttemptError(err, errStatus, combinedKeyMsg));
+
+        // Self-heal a dead/deprecated model for keyed providers too: fetch the live list,
+        // persist the best working model, and retry it immediately instead of burning every key.
+        if (
+          isModelUnavailableError(errStatus, combinedKeyMsg) &&
+          !healedProviders.has(provider.id)
+        ) {
+          healedProviders.add(provider.id);
+          try {
+            const heal = await healProviderModelSelection({
+              provider,
+              config: currentConfig,
+              failedModelId: modelId,
+              forceRefresh: true,
+            });
+            if (heal.modelId && heal.modelId !== modelId) {
+              onUpdateConfig(provider.id, (prev) => ({
+                ...prev,
+                selectedModelId: heal.modelId!,
+                discoveredModels: heal.models.length ? heal.models : prev.discoveredModels,
+                verifiedModelId: undefined,
+                lastModelError: undefined,
+              }));
+              onModelAutoSwitched?.(provider.id, heal.modelId);
+              candidates.splice(
+                ci + 1,
+                0,
+                createFailoverCandidate({
+                  provider,
+                  config: { ...currentConfig, selectedModelId: heal.modelId },
+                  modelId: heal.modelId,
+                  tier: target.tier,
+                })
+              );
+              notices.push(
+                `${formatShortProviderName(provider.name)} model ${modelId} → ${heal.modelId} (auto-healed)`
+              );
+              healedThisProvider = true;
+              break;
+            }
+            onUpdateConfig(provider.id, (prev) =>
+              withModelError(prev, `Model ${modelId} unavailable`)
+            );
+          } catch {
+            // Discovery failed (offline) — fall through to normal failover handling
+          }
+        }
+
         onUpdateConfig(provider.id, (prev) => ({
           ...prev,
           keys: prev.keys.map((k) =>
@@ -2268,6 +2379,11 @@ async function executeWithAutoFailoverInternal(
           continue;
         }
       }
+    }
+
+    if (healedThisProvider) {
+      // A healed model candidate was queued right after this provider index; retry it instantly.
+      continue;
     }
 
     if (providerRateLimitedAllKeys) {
@@ -2460,21 +2576,13 @@ async function streamSingleAttempt(params: {
           ? transportErr.responseBody
           : (transportErr as Error).message;
       const combined = `${(transportErr as Error).message} ${errBody}`;
-      const isShortRateBurst =
-        (errStatus === 429 || errStatus === 503 || isRateLimitLikeMessage(combined)) &&
-        resolveFreeCooldownMs(
-          transportErr instanceof HttpStatusError ? transportErr.retryAfter : null,
-          errBody,
-          20_000
-        ) <= 6_000;
-      // Retry the same provider only for genuine connection drops / timeouts
-      // (or a very short rate burst). HTTP 5xx must fail over to the next
-      // provider immediately instead of stalling here with backoff.
+      // Retry the same provider only for genuine connection drops / timeouts.
+      // HTTP 429 / 5xx must rotate keys or fail over to the next provider immediately
+      // instead of waiting here (zero unnecessary delay unless every provider is exhausted).
       const isTransientRetryable =
         isNetworkConnectionError(transportErr, combined) ||
         transportErr instanceof RequestTimeoutError ||
-        errStatus === 408 ||
-        isShortRateBurst;
+        errStatus === 408;
 
       if (!isTransientRetryable || retryCount >= NETWORK_BACKOFF_DELAYS_MS.length) {
         throw transportErr;
@@ -2592,12 +2700,18 @@ export async function testProviderConnection(
       };
     }
 
-    const discovered = extractModelsFromListPayload(payload);
+    const discovered = parseModelsPayload(payload);
+    const selectedMissing =
+      discovered.length > 0 &&
+      Boolean(config?.selectedModelId) &&
+      !discovered.some((m) => m.id === config!.selectedModelId);
     return {
       ok: true,
       latencyMs,
       message: discovered.length
-        ? `Connected (${latencyMs}ms) — found ${discovered.length} live models`
+        ? selectedMissing
+          ? `Connected (${latencyMs}ms) — selected model is stale, ${discovered.length} live models found`
+          : `Connected (${latencyMs}ms) — ${discovered.length} live models`
         : `Connected (${latencyMs}ms)`,
       models: discovered.length ? discovered : undefined,
     };
@@ -2608,39 +2722,4 @@ export async function testProviderConnection(
       message: (err as Error).message || 'Connection failed',
     };
   }
-}
-
-function extractModelsFromListPayload(payload: unknown): CatalogModel[] {
-  if (!payload || typeof payload !== 'object') return [];
-  const obj = payload as {
-    data?: Array<{ id?: string; name?: string; display_name?: string }>;
-    models?: Array<{ name?: string; displayName?: string }>;
-  };
-
-  if (Array.isArray(obj.data)) {
-    return obj.data
-      .filter((m) => typeof m.id === 'string')
-      .slice(0, 200)
-      .map((m) => ({
-        id: m.id!,
-        name: m.display_name || m.name || m.id!,
-        free: m.id!.toLowerCase().includes(':free'),
-      }));
-  }
-
-  if (Array.isArray(obj.models)) {
-    return obj.models
-      .filter((m) => typeof m.name === 'string')
-      .slice(0, 200)
-      .map((m) => {
-        const cleanId = m.name!.replace(/^models\//, '');
-        return {
-          id: cleanId,
-          name: m.displayName || cleanId,
-          free: false,
-        };
-      });
-  }
-
-  return [];
 }

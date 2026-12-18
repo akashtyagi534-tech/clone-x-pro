@@ -1,0 +1,194 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  clearLiveModelsCache,
+  healProviderModelSelection,
+  isChatCapableModelId,
+  isModelUnavailableError,
+  parseModelsPayload,
+  pickBestModelFromLiveList,
+  withModelError,
+  withVerifiedModel,
+} from '../src/lib/modelHealing';
+import { buildAutoFailoverCandidates, clearAllRouteCooldowns } from '../src/lib/aiClient';
+import { DEFAULT_SETTINGS } from '../src/lib/storage';
+import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
+
+function makeProvider(
+  id: string,
+  protocol: CatalogProvider['protocol'] = 'openai',
+  models: string[] = ['default-model']
+): CatalogProvider {
+  return {
+    id,
+    name: `${id} provider`,
+    api: `https://api.${id}.example.com/v1`,
+    protocol,
+    authBadges: ['API key'],
+    authModes: ['key'],
+    env: [],
+    doc: '',
+    freeTier: false,
+    models: models.map((m) => ({ id: m, name: m, free: false })),
+  };
+}
+
+function makeConfig(providerId: string, selectedModelId: string): ProviderConfig {
+  return {
+    providerId,
+    authMode: 'key',
+    keys: [
+      {
+        id: `${providerId}-k1`,
+        label: 'Key 1',
+        key: `sk_${providerId}_live`,
+        enabled: true,
+        requestsCount: 0,
+      },
+    ],
+    rotationMode: 'failover',
+    roundRobinIndex: 0,
+    selectedModelId,
+  };
+}
+
+afterEach(() => {
+  clearLiveModelsCache();
+  clearAllRouteCooldowns();
+});
+
+describe('Model self-healing & live validation', () => {
+  it('parses OpenAI-style and Gemini-style model payloads and filters non-chat models', () => {
+    const openAi = parseModelsPayload({
+      data: [
+        { id: 'llama-3.3-70b-versatile' },
+        { id: 'whisper-large-v3' },
+        { id: 'openai/gpt-4o-mini', name: 'GPT-4o mini' },
+      ],
+    });
+    expect(openAi.map((m) => m.id)).toEqual([
+      'llama-3.3-70b-versatile',
+      'whisper-large-v3',
+      'openai/gpt-4o-mini',
+    ]);
+    expect(isChatCapableModelId('whisper-large-v3')).toBe(false);
+    expect(isChatCapableModelId('text-embedding-004')).toBe(false);
+    expect(isChatCapableModelId('gemini-2.5-flash')).toBe(true);
+
+    const gemini = parseModelsPayload({
+      models: [
+        { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+      ],
+    });
+    expect(gemini.map((m) => m.id)).toEqual(['gemini-2.5-flash']);
+  });
+
+  it('keeps a valid current model, otherwise picks the provider-preferred working model', () => {
+    const live = [
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', free: false },
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', free: false },
+    ];
+    expect(
+      pickBestModelFromLiveList({ providerId: 'google', models: live, currentModelId: 'gemini-2.5-pro' })
+    ).toBe('gemini-2.5-pro');
+    expect(
+      pickBestModelFromLiveList({ providerId: 'google', models: live, currentModelId: 'gemini-0.1-dead' })
+    ).toBe('gemini-2.5-flash');
+    expect(
+      pickBestModelFromLiveList({
+        providerId: 'google',
+        models: live,
+        currentModelId: 'gemini-2.5-flash',
+        excludeModelId: 'gemini-2.5-flash',
+      })
+    ).toBe('gemini-2.5-pro');
+    expect(pickBestModelFromLiveList({ providerId: 'google', models: [] })).toBeNull();
+  });
+
+  it('classifies model-unavailable errors strictly (404 / deprecated), not generic 5xx', () => {
+    expect(isModelUnavailableError(404, 'HTTP 404: model not found')).toBe(true);
+    expect(isModelUnavailableError(400, 'The model `gemini-1.0-pro` is deprecated')).toBe(true);
+    expect(isModelUnavailableError(400, 'unknown model: foo')).toBe(true);
+    expect(isModelUnavailableError(500, 'internal server error')).toBe(false);
+    expect(isModelUnavailableError(400, 'invalid request body')).toBe(false);
+  });
+
+  it('persists verified working pairs and clears them on model errors', () => {
+    const base = makeConfig('google', 'gemini-2.5-flash');
+    const verified = withVerifiedModel(base, 'gemini-2.5-flash');
+    expect(verified.verifiedModelId).toBe('gemini-2.5-flash');
+    expect(verified.verifiedAt).toBeGreaterThan(0);
+    expect(verified.lastModelError).toBeUndefined();
+
+    const broken = withModelError(verified, 'HTTP 404: model not found');
+    expect(broken.lastModelError).toContain('404');
+    expect(broken.verifiedModelId).toBeUndefined();
+  });
+
+  it('heals a stale selected model to the best live model from the provider', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(
+        JSON.stringify({
+          data: [
+            { id: 'gemini-2.5-pro' },
+            { id: 'gemini-2.5-flash' },
+            { id: 'text-embedding-004' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )) as typeof fetch;
+    try {
+      const provider = makeProvider('google', 'openai', ['gemini-2.5-flash']);
+      const heal = await healProviderModelSelection({
+        provider,
+        config: makeConfig('google', 'gemini-1.0-dead'),
+        failedModelId: 'gemini-1.0-dead',
+        forceRefresh: true,
+      });
+      expect(heal.changed).toBe(true);
+      expect(heal.modelId).toBe('gemini-2.5-flash');
+      expect(heal.models.map((m) => m.id)).toContain('gemini-2.5-pro');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('prioritizes configured keyed providers Google → Groq → DeepSeek → OpenRouter → Hugging Face before keyless Pollinations', () => {
+    const ids = ['pollinations', 'google', 'groq', 'deepseek', 'openrouter', 'huggingface'];
+    const providersById: Record<string, CatalogProvider> = {};
+    for (const id of ids) {
+      const p = makeProvider(id, id === 'pollinations' ? 'openai' : 'openai');
+      if (id === 'pollinations') {
+        p.authModes = ['keyless'];
+        p.freeTier = true;
+        p.api = 'https://text.pollinations.ai/openai';
+      }
+      providersById[id] = p;
+    }
+
+    const configs: Record<string, ProviderConfig> = {};
+    for (const id of ['google', 'groq', 'deepseek', 'openrouter', 'huggingface']) {
+      configs[id] = makeConfig(id, `${id}-model`);
+    }
+
+    const chain = buildAutoFailoverCandidates({
+      providersById,
+      configs,
+      settings: DEFAULT_SETTINGS,
+      primaryProviderId: 'pollinations',
+      primaryModelId: 'openai',
+      rankedPollinations: ['openai'],
+      isMobileBuild: false,
+    });
+
+    expect(chain[0].provider.id).toBe('pollinations');
+    expect(chain.slice(1, 6).map((c) => c.provider.id)).toEqual([
+      'google',
+      'groq',
+      'deepseek',
+      'openrouter',
+      'huggingface',
+    ]);
+  });
+});

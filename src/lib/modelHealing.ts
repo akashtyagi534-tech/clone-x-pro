@@ -1,0 +1,367 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { resolveProviderBaseUrl } from './catalog';
+import { selectNextApiKey } from './keyRotation';
+import type { CatalogModel, CatalogProvider, ProviderConfig } from '../types/ai';
+
+const CACHE_KEY = 'clonex_pro_live_provider_models_v1';
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const MODELS_FETCH_TIMEOUT_MS = 8_000;
+
+interface LiveModelsCacheEntry {
+  fetchedAt: number;
+  models: CatalogModel[];
+}
+
+type LiveModelsCache = Record<string, LiveModelsCacheEntry>;
+
+function readCache(): LiveModelsCache {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(CACHE_KEY);
+    return raw ? (JSON.parse(raw) as LiveModelsCache) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCache(cache: LiveModelsCache): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore quota / private mode storage errors
+  }
+}
+
+export function getCachedLiveModels(providerId: string): CatalogModel[] | null {
+  const entry = readCache()[providerId];
+  if (!entry || !Array.isArray(entry.models)) return null;
+  if (Date.now() - entry.fetchedAt > CACHE_TTL_MS * 6) return null;
+  return entry.models;
+}
+
+export function setCachedLiveModels(providerId: string, models: CatalogModel[]): void {
+  if (!providerId || models.length === 0) return;
+  const cache = readCache();
+  cache[providerId] = { fetchedAt: Date.now(), models };
+  writeCache(cache);
+}
+
+export function clearLiveModelsCache(providerId?: string): void {
+  if (!providerId) {
+    writeCache({});
+    return;
+  }
+  const cache = readCache();
+  delete cache[providerId];
+  writeCache(cache);
+}
+
+/** Parses OpenAI-style `{ data: [...] }` and Gemini-style `{ models: [...] }` payloads. */
+export function parseModelsPayload(payload: unknown): CatalogModel[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const obj = payload as {
+    data?: Array<{ id?: string; name?: string; display_name?: string }>;
+    models?: Array<{
+      name?: string;
+      displayName?: string;
+      supportedGenerationMethods?: string[];
+    }>;
+  };
+
+  if (Array.isArray(obj.data)) {
+    return obj.data
+      .filter((m) => typeof m.id === 'string' && m.id.trim().length > 0)
+      .slice(0, 400)
+      .map((m) => ({
+        id: m.id!,
+        name: m.display_name || m.name || m.id!,
+        free: /:free\b/i.test(m.id!),
+      }));
+  }
+
+  if (Array.isArray(obj.models)) {
+    return obj.models
+      .filter((m) => typeof m.name === 'string' && m.name.trim().length > 0)
+      .filter(
+        (m) =>
+          !Array.isArray(m.supportedGenerationMethods) ||
+          m.supportedGenerationMethods.includes('generateContent')
+      )
+      .slice(0, 400)
+      .map((m) => {
+        const cleanId = m.name!.replace(/^models\//, '');
+        return {
+          id: cleanId,
+          name: m.displayName || cleanId,
+          free: false,
+        };
+      });
+  }
+
+  return [];
+}
+
+const NON_CHAT_MODEL_HINTS =
+  /(embedding|embed-|whisper|tts-|text-to-speech|speech-|moderation|dall-e|gpt-image|imagen|stable-diffusion|rerank|guard|aqa|sora)/i;
+
+export function isChatCapableModelId(modelId: string): boolean {
+  return Boolean(modelId && modelId.trim()) && !NON_CHAT_MODEL_HINTS.test(modelId);
+}
+
+/** Best-known chat/coding model per provider, tried in order against the live list. */
+const PREFERRED_CHAT_MODELS: Record<string, string[]> = {
+  google: [
+    'gemini-2.5-flash',
+    'gemini-2.5-pro',
+    'gemini-2.0-flash',
+    'gemini-flash-latest',
+    'gemini-1.5-flash',
+  ],
+  groq: [
+    'llama-3.3-70b-versatile',
+    'llama-3.1-8b-instant',
+    'qwen/qwen3-32b',
+    'moonshotai/kimi-k2-instruct',
+  ],
+  deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  openrouter: [
+    'openrouter/free',
+    'deepseek/deepseek-chat-v3-0324:free',
+    'qwen/qwen3-coder:free',
+    'google/gemini-2.0-flash-exp:free',
+    'meta-llama/llama-3.3-70b-instruct:free',
+  ],
+  huggingface: [
+    'Qwen/Qwen2.5-72B-Instruct:fastest',
+    'Qwen/Qwen2.5-Coder-32B-Instruct:fastest',
+    'meta-llama/Llama-3.3-70B-Instruct:fastest',
+  ],
+  openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+  anthropic: ['claude-sonnet-4-5', 'claude-3-7-sonnet-latest', 'claude-3-5-haiku-latest'],
+};
+
+/**
+ * Picks the healthiest chat model:
+ * 1. Keeps the user's current model when it exists in the live list (and isn't the failed one).
+ * 2. Otherwise uses the provider's preferred coding model.
+ * 3. Otherwise the first chat-capable model.
+ */
+export function pickBestModelFromLiveList(params: {
+  providerId: string;
+  models: CatalogModel[];
+  currentModelId?: string;
+  excludeModelId?: string;
+}): string | null {
+  const { providerId, models, currentModelId, excludeModelId } = params;
+  const usable = models.filter(
+    (m) => m.id && isChatCapableModelId(m.id) && m.id !== excludeModelId
+  );
+  if (usable.length === 0) return null;
+
+  if (currentModelId && currentModelId !== excludeModelId) {
+    const exact = usable.find((m) => m.id === currentModelId);
+    if (exact) return exact.id;
+  }
+
+  const prefs = PREFERRED_CHAT_MODELS[providerId] || [];
+  for (const pref of prefs) {
+    if (pref === excludeModelId) continue;
+    const hit = usable.find(
+      (m) => m.id === pref || m.id.endsWith(`/${pref}`) || m.id.startsWith(pref)
+    );
+    if (hit) return hit.id;
+  }
+
+  const smart = usable.find((m) =>
+    /(chat|instruct|flash|versatile|coder|sonnet|70b|32b|gpt-4o)/i.test(m.id)
+  );
+  return (smart || usable[0]).id;
+}
+
+function collectAuthTokens(config?: ProviderConfig): Array<string | undefined> {
+  if (!config) return [undefined];
+  if (config.authMode === 'sign_in' && config.oauthToken?.trim()) {
+    return [config.oauthToken.trim()];
+  }
+  const enabledKeys = (config.keys || [])
+    .filter((k) => k.enabled && k.key.trim())
+    .sort((a, b) => (a.cooldownUntil || 0) - (b.cooldownUntil || 0))
+    .map((k) => k.key.trim());
+  if (enabledKeys.length > 0) return Array.from(new Set(enabledKeys)).slice(0, 3);
+  const selected = selectNextApiKey(config).entry?.key?.trim();
+  if (selected) return [selected];
+  return [undefined];
+}
+
+/**
+ * Queries a provider's live `/models` endpoint (CapacitorHttp inside the APK, fetch on web)
+ * with a short timeout and persistent cache. Returns [] when the provider has no list endpoint.
+ */
+export async function fetchProviderLiveModels(
+  provider: CatalogProvider,
+  config?: ProviderConfig,
+  forceRefresh = false
+): Promise<CatalogModel[]> {
+  const cached = getCachedLiveModels(provider.id);
+  const cachedEntry = readCache()[provider.id];
+  if (
+    !forceRefresh &&
+    cached &&
+    cachedEntry &&
+    Date.now() - cachedEntry.fetchedAt < CACHE_TTL_MS
+  ) {
+    return cached;
+  }
+
+  const baseUrl = resolveProviderBaseUrl(provider, config);
+  if (!baseUrl) return cached || [];
+
+  const tokens = collectAuthTokens(config);
+  for (const token of tokens) {
+    const headers: Record<string, string> = { ...(config?.customHeaders || {}) };
+    let url = `${baseUrl}/models`;
+
+    if (provider.protocol === 'gemini') {
+      if (config?.authMode === 'sign_in' && token) {
+        headers.Authorization = `Bearer ${token}`;
+        url = `${baseUrl}/models`;
+      } else {
+        url = token ? `${baseUrl}/models?key=${encodeURIComponent(token)}` : `${baseUrl}/models`;
+      }
+    } else if (provider.protocol === 'anthropic') {
+      headers['anthropic-version'] = '2023-06-01';
+      headers['anthropic-dangerous-direct-browser-access'] = 'true';
+      if (token) headers['x-api-key'] = token;
+    } else if (token) {
+      headers.Authorization = token.startsWith('Bearer ') ? token : `Bearer ${token}`;
+    }
+
+    try {
+      let payload: unknown = null;
+
+      if (Capacitor.isNativePlatform()) {
+        const res = await CapacitorHttp.get({
+          url,
+          headers,
+          connectTimeout: MODELS_FETCH_TIMEOUT_MS,
+          readTimeout: MODELS_FETCH_TIMEOUT_MS,
+        });
+        if (res.status >= 400) continue;
+        payload = res.data;
+      } else {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), MODELS_FETCH_TIMEOUT_MS);
+        try {
+          const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+          if (!res.ok) continue;
+          payload = await res.json().catch(() => null);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      const models = parseModelsPayload(payload);
+      if (models.length > 0) {
+        setCachedLiveModels(provider.id, models);
+        return models;
+      }
+    } catch {
+      // Try next key or fall back to cache/catalog
+    }
+  }
+
+  return cached || [];
+}
+
+export interface ModelHealResult {
+  modelId: string | null;
+  changed: boolean;
+  models: CatalogModel[];
+  reason: string;
+}
+
+/**
+ * Self-heals a provider's selected model: fetches the live list, keeps the current model when
+ * valid, otherwise picks the best working one. Callers persist `modelId`/`models` to the config.
+ */
+export async function healProviderModelSelection(params: {
+  provider: CatalogProvider;
+  config?: ProviderConfig;
+  failedModelId?: string;
+  forceRefresh?: boolean;
+}): Promise<ModelHealResult> {
+  const { provider, config, failedModelId, forceRefresh } = params;
+  const current = config?.selectedModelId;
+
+  let models = await fetchProviderLiveModels(provider, config, forceRefresh);
+  let source = 'live';
+  if (models.length === 0) {
+    if (!failedModelId) {
+      return {
+        modelId: current || null,
+        changed: false,
+        models: [],
+        reason: 'live model list unavailable',
+      };
+    }
+    models = provider.models;
+    source = 'catalog';
+  }
+
+  const picked = pickBestModelFromLiveList({
+    providerId: provider.id,
+    models,
+    currentModelId: current,
+    excludeModelId: failedModelId,
+  });
+  const changed = Boolean(picked && picked !== current);
+
+  return {
+    modelId: picked,
+    changed,
+    models,
+    reason: picked
+      ? `${changed ? 'switched' : 'kept'} ${current || 'none'} → ${picked} (${source})`
+      : 'no usable model found',
+  };
+}
+
+/**
+ * Strict check for "model gone" errors (404 / deprecated / unsupported / unknown model).
+ * Unlike the broad Pollinations check, plain 5xx and generic 400s are NOT treated as model errors.
+ */
+export function isModelUnavailableError(status: number, message: string): boolean {
+  const lower = (message || '').toLowerCase();
+  if (
+    /(model[_ ]?not[_ ]?found|unknown model|invalid model|model .* (?:not|un)supported|does not exist|decommissioned|deprecated|no longer available|model [`'"]?[a-z0-9._/-]+[`'"]? not found)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return status === 404;
+}
+
+/** Marks a provider+model pair as known-good in the persisted config. */
+export function withVerifiedModel(
+  config: ProviderConfig,
+  modelId: string
+): ProviderConfig {
+  return {
+    ...config,
+    selectedModelId: modelId,
+    verifiedModelId: modelId,
+    verifiedAt: Date.now(),
+    lastModelError: undefined,
+  };
+}
+
+/** Marks a provider's selected model as known-bad so the Ready badge stays accurate. */
+export function withModelError(config: ProviderConfig, errorMessage: string): ProviderConfig {
+  return {
+    ...config,
+    lastModelError: errorMessage.slice(0, 240),
+    verifiedModelId: undefined,
+  };
+}

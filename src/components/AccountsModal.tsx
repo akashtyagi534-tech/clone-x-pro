@@ -321,7 +321,9 @@ export function AccountsModal({
           {cards.map((card) => {
             const provider = providersById[card.id];
             const cfg = configs[card.id];
-            const ready = provider ? isProviderConnected(provider, cfg) : false;
+            const connected = provider ? isProviderConnected(provider, cfg) : false;
+            const modelIssue = connected && Boolean(cfg?.lastModelError);
+            const ready = connected && !modelIssue;
             const isActive = activeProviderId === card.id;
             const ping = pings[card.id];
 
@@ -361,7 +363,7 @@ export function AccountsModal({
                         height: 10,
                         borderRadius: '50%',
                         border: '2px solid var(--bg-surface)',
-                        background: ready ? '#10b981' : '#ef4444',
+                        background: modelIssue ? '#f59e0b' : ready ? '#10b981' : '#ef4444',
                       }}
                     />
                   </div>
@@ -373,11 +375,11 @@ export function AccountsModal({
                         className="cx-mono"
                         style={{
                           fontSize: 11,
-                          color: ready ? '#34d399' : '#f87171',
+                          color: modelIssue ? '#fbbf24' : ready ? '#34d399' : '#f87171',
                           fontWeight: 600,
                         }}
                       >
-                        • {ready ? 'Ready' : 'Not connected'}
+                        • {modelIssue ? 'Model issue · auto-healing' : ready ? 'Ready' : 'Not connected'}
                       </span>
                       <span className="cx-badge">{card.tierLabel}</span>
                       {dailyUsage[card.id] && (
