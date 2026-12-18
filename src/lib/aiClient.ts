@@ -23,6 +23,7 @@ import {
   withVerifiedModel,
 } from './modelHealing';
 import {
+  clearInvalidPollinationsModels,
   discoverLivePollinationsModels,
   isInvalidModelError,
   isPollinationsModelInvalid,
@@ -1946,6 +1947,7 @@ async function executeWithAutoFailoverInternal(
         refreshedLivePollinations = true;
         const fresh = await discoverLivePollinationsModels(true).catch(() => null);
         if (fresh) {
+          let addedCount = 0;
           for (const m of fresh.rankedCandidates) {
             if (
               m &&
@@ -1960,6 +1962,24 @@ async function executeWithAutoFailoverInternal(
                   tier: 'keyless_preset',
                 })
               );
+              addedCount += 1;
+            }
+          }
+          if (addedCount === 0) {
+            // Every alias was marked bad this session: reset the marks once and give the
+            // top-ranked live aliases a fresh chance instead of declaring "No live model".
+            clearInvalidPollinationsModels();
+            for (const m of fresh.rankedCandidates.slice(0, 2)) {
+              if (m && !candidates.some((c) => c.isPollinationsKeyless && c.modelId === m)) {
+                candidates.push(
+                  createFailoverCandidate({
+                    provider,
+                    config,
+                    modelId: m,
+                    tier: 'keyless_preset',
+                  })
+                );
+              }
             }
           }
         }
@@ -2148,12 +2168,29 @@ async function executeWithAutoFailoverInternal(
                   );
                 } else if (config) {
                   onUpdateConfig(provider.id, (prev) =>
-                    withModelError(prev, `Model ${modelId} unavailable`)
+                    withModelError(
+                      prev,
+                      `${heal.reason || `Model ${modelId} unavailable`}${
+                        errStatus ? ` (HTTP ${errStatus})` : ''
+                      }`
+                    )
                   );
                 }
               } catch {
                 // Discovery failed (offline) — fall through to normal failover
               }
+            }
+            if (
+              isModelUnavailableError(errStatus, combinedMsg) &&
+              healedProviders.has(provider.id)
+            ) {
+              // Healed once already and still unavailable: keep the Ready badge honest.
+              onUpdateConfig(provider.id, (prev) =>
+                withModelError(
+                  prev,
+                  `No working model found${errStatus ? ` (last HTTP ${errStatus})` : ''}`
+                )
+              );
             }
             if (healedModelId) {
               notices.push(
@@ -2339,49 +2376,79 @@ async function executeWithAutoFailoverInternal(
 
         // Self-heal a dead/deprecated model for keyed providers too: fetch the live list,
         // persist the best working model, and retry it immediately instead of burning every key.
-        if (
-          isModelUnavailableError(errStatus, combinedKeyMsg) &&
-          !healedProviders.has(provider.id)
-        ) {
-          healedProviders.add(provider.id);
-          try {
-            const heal = await healProviderModelSelection({
-              provider,
-              config: currentConfig,
-              failedModelId: modelId,
-              forceRefresh: true,
-            });
-            if (heal.modelId && heal.modelId !== modelId) {
-              onUpdateConfig(provider.id, (prev) => ({
-                ...prev,
-                selectedModelId: heal.modelId!,
-                discoveredModels: heal.models.length ? heal.models : prev.discoveredModels,
-                verifiedModelId: undefined,
-                lastModelError: undefined,
-              }));
-              onModelAutoSwitched?.(provider.id, heal.modelId);
-              candidates.splice(
-                ci + 1,
-                0,
-                createFailoverCandidate({
-                  provider,
-                  config: { ...currentConfig, selectedModelId: heal.modelId },
-                  modelId: heal.modelId,
-                  tier: target.tier,
-                })
+        if (isModelUnavailableError(errStatus, combinedKeyMsg)) {
+          let healedAndRequeued = false;
+          const persistModelError = (msg: string) => {
+            onUpdateConfig(provider.id, (prev) => withModelError(prev, msg));
+          };
+          if (!healedProviders.has(provider.id)) {
+            healedProviders.add(provider.id);
+            try {
+              const heal = await healProviderModelSelection({
+                provider,
+                config: currentConfig,
+                failedModelId: modelId,
+                forceRefresh: true,
+              });
+              if (heal.modelId && heal.modelId !== modelId) {
+                onUpdateConfig(provider.id, (prev) => ({
+                  ...prev,
+                  selectedModelId: heal.modelId!,
+                  discoveredModels: heal.models.length ? heal.models : prev.discoveredModels,
+                  verifiedModelId: undefined,
+                  lastModelError: undefined,
+                }));
+                onModelAutoSwitched?.(provider.id, heal.modelId);
+                candidates.splice(
+                  ci + 1,
+                  0,
+                  createFailoverCandidate({
+                    provider,
+                    config: { ...currentConfig, selectedModelId: heal.modelId },
+                    modelId: heal.modelId,
+                    tier: target.tier,
+                  })
+                );
+                notices.push(
+                  `${formatShortProviderName(provider.name)} model ${modelId} → ${heal.modelId} (auto-healed)`
+                );
+                healedAndRequeued = true;
+              } else {
+                persistModelError(
+                  `${heal.reason || `Model ${modelId} unavailable`}${
+                    errStatus ? ` (HTTP ${errStatus})` : ''
+                  }`
+                );
+              }
+            } catch {
+              persistModelError(
+                `Model ${modelId} unavailable${errStatus ? ` (HTTP ${errStatus})` : ''}`
               );
-              notices.push(
-                `${formatShortProviderName(provider.name)} model ${modelId} → ${heal.modelId} (auto-healed)`
-              );
-              healedThisProvider = true;
-              break;
             }
-            onUpdateConfig(provider.id, (prev) =>
-              withModelError(prev, `Model ${modelId} unavailable`)
+          } else {
+            // Already healed once in this request and the replacement failed too: stop
+            // cycling through dead models, persist the failure and fail over to another provider.
+            persistModelError(
+              `No working model found${errStatus ? ` (last HTTP ${errStatus})` : ''}`
             );
-          } catch {
-            // Discovery failed (offline) — fall through to normal failover handling
           }
+
+          if (healedAndRequeued) {
+            healedThisProvider = true;
+            break;
+          }
+
+          markRouteCooldown(
+            cooldownKey,
+            DEFAULT_FAILOVER_COOLDOWN_MS,
+            provider.name,
+            'No working model',
+            'unhealthy'
+          );
+          notices.push(
+            `${formatShortProviderName(provider.name)} model unavailable → switching provider`
+          );
+          break;
         }
 
         onUpdateConfig(provider.id, (prev) => ({

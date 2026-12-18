@@ -10,6 +10,7 @@ import {
   withVerifiedModel,
 } from '../src/lib/modelHealing';
 import { buildAutoFailoverCandidates, clearAllRouteCooldowns } from '../src/lib/aiClient';
+import { isGeminiReady } from '../src/lib/googleAuth';
 import { DEFAULT_SETTINGS } from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
 
@@ -171,6 +172,54 @@ describe('Model self-healing & live validation', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('never pretends to heal from the stale catalog when the live model list fails', async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: 'unavailable' }), { status: 503 })) as typeof fetch;
+    try {
+      const provider = makeProvider('google', 'openai', [
+        'gemini-2.5-flash',
+        'gemini-2.5-pro',
+      ]);
+      const heal = await healProviderModelSelection({
+        provider,
+        config: makeConfig('google', 'gemini-1.0-dead'),
+        failedModelId: 'gemini-1.0-dead',
+        forceRefresh: true,
+      });
+      expect(heal.modelId).toBeNull();
+      expect(heal.changed).toBe(false);
+      expect(heal.models).toEqual([]);
+      expect(heal.reason).toContain('unavailable');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('keeps the Gemini Ready badge honest for stale or known-bad models', () => {
+    const config = makeConfig('google', 'gemini-2.5-flash');
+    expect(isGeminiReady(config, null)).toBe(true);
+    expect(isGeminiReady(withModelError(config, 'Model unavailable (404)'), null)).toBe(false);
+    expect(
+      isGeminiReady(
+        {
+          ...config,
+          discoveredModels: [{ id: 'gemini-2.0-flash', name: 'gemini-2.0-flash', free: true }],
+        },
+        null
+      )
+    ).toBe(false);
+    expect(
+      isGeminiReady(
+        {
+          ...config,
+          discoveredModels: [{ id: 'gemini-2.5-flash', name: 'gemini-2.5-flash', free: true }],
+        },
+        null
+      )
+    ).toBe(true);
   });
 
   it('prioritizes configured keyed providers Google → Groq → DeepSeek → OpenRouter → Hugging Face before keyless Pollinations', () => {

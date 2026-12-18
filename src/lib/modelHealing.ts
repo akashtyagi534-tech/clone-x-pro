@@ -305,8 +305,14 @@ export async function healProviderModelSelection(params: {
         reason: 'live model list unavailable',
       };
     }
-    models = provider.models;
-    source = 'catalog';
+    // The bundled catalog may itself be stale (that is why we are here), so never claim a
+    // "heal" from it. Report the failure so the caller can mark the provider honestly.
+    return {
+      modelId: null,
+      changed: false,
+      models: [],
+      reason: 'live model list unavailable (check API key / network)',
+    };
   }
 
   const picked = pickBestModelFromLiveList({
