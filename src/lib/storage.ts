@@ -7,6 +7,7 @@ import type {
   CustomProviderDefinition,
   CustomToolPlugin,
   DeployTargetsConfig,
+  FlutterProjectConfig,
   GeneratedFile,
   GitHubConfig,
   KeystoreConfig,
@@ -126,6 +127,15 @@ export const DEFAULT_BUILD_PREFS: BuildPreferences = {
   webLookupEnabled: false,
 };
 
+export const DEFAULT_FLUTTER_CONFIG: FlutterProjectConfig = {
+  appName: 'Clone X App',
+  packageId: 'com.clonex.app',
+  iconEmoji: '🚀',
+  iconColor: '#38bdf8',
+  version: '1.0.0+1',
+  presetId: 'blank-material3',
+};
+
 export const DEFAULT_SETTINGS: AppSettings = {
   uiMode: 'easy',
   agentProfile: 'chat',
@@ -143,7 +153,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoRetryAfterCooldown: true,
   turboMode: false,
   thinkingLevel: 'high',
-  targetStack: 'flutter',
+  targetStack: 'html5',
+  flutterConfig: { ...DEFAULT_FLUTTER_CONFIG },
   appLanguage: 'hinglish',
   translateRepliesWithAi: true,
   themePreset: 'obsidian-pro',
@@ -255,6 +266,7 @@ export function loadSettings(): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    flutterConfig: { ...DEFAULT_FLUTTER_CONFIG, ...(stored.flutterConfig || {}) },
     smartRoutingEnabled:
       stored.smartRoutingEnabled !== undefined ? stored.smartRoutingEnabled : true,
     autoRetryAfterCooldown:

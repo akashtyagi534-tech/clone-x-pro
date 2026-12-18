@@ -62,6 +62,7 @@ interface ChatMessageViewProps {
   onBuildPlan?: (plan: string) => void;
   onSaveGitHubPat?: (token: string) => void;
   onInstallSelfUpgradeApk?: (apkUrl: string) => void;
+  onAutoFixBuildError?: (actionsUrl: string) => void;
 }
 
 function StepStatusPill({ step }: { step: AgentStepRecord }) {
@@ -115,6 +116,98 @@ function formatStepDuration(ms?: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
   return `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`;
+}
+
+function FlutterBuildTracker({
+  message,
+  isStreaming,
+}: {
+  message: ChatMessage;
+  isStreaming: boolean;
+}) {
+  const pushed = Boolean(message.githubPush);
+  const ready = Boolean(message.githubPush?.apkUrl);
+  const apkUrl = message.githubPush?.apkUrl;
+
+  const stages: Array<{ label: string; state: 'done' | 'active' | 'pending' }> = [
+    {
+      label: 'Files generated & queued',
+      state: pushed ? 'done' : isStreaming ? 'active' : 'done',
+    },
+    {
+      label: 'Flutter SDK + dependencies installed',
+      state: pushed ? 'done' : 'pending',
+    },
+    {
+      label: 'Building release APK (GitHub Actions)',
+      state: ready ? 'done' : pushed ? 'active' : 'pending',
+    },
+    {
+      label: 'Ready to Download',
+      state: ready ? 'done' : 'pending',
+    },
+  ];
+
+  return (
+    <div
+      className="cx-ide-card"
+      style={{ padding: 10, marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 6 }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          fontSize: 12,
+          fontWeight: 700,
+          color: '#7dd3fc',
+        }}
+      >
+        <RefreshCw size={13} className={!ready && pushed ? 'cx-spin' : undefined} />
+        Live Build Status · Flutter APK
+      </div>
+      {stages.map((stage, idx) => (
+        <div
+          key={stage.label}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 7,
+            fontSize: 11.5,
+            color:
+              stage.state === 'done'
+                ? '#34d399'
+                : stage.state === 'active'
+                  ? 'var(--accent-primary)'
+                  : 'var(--text-muted)',
+            fontWeight: stage.state === 'active' ? 600 : 400,
+          }}
+        >
+          {stage.state === 'done' ? (
+            <Check size={12} color="#10b981" />
+          ) : stage.state === 'active' ? (
+            <RefreshCw size={12} className="cx-spin" />
+          ) : (
+            <Circle size={9} />
+          )}
+          <span>
+            {idx + 1}. {stage.label}
+          </span>
+        </div>
+      ))}
+      {apkUrl && (
+        <a
+          href={apkUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="cx-primary-btn"
+          style={{ textDecoration: 'none', justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
+        >
+          <Download size={13} /> Download APK
+        </a>
+      )}
+    </div>
+  );
 }
 
 function PipelineLiveHeader({
@@ -221,6 +314,7 @@ export function ChatMessageView({
   onBuildPlan,
   onSaveGitHubPat,
   onInstallSelfUpgradeApk,
+  onAutoFixBuildError,
 }: ChatMessageViewProps) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
@@ -686,16 +780,27 @@ export function ChatMessageView({
                     gap: 8,
                   }}
                 >
-                  {onOpenPreviewApp && (
-                    <button
-                      type="button"
-                      className="cx-primary-btn"
-                      onClick={onOpenPreviewApp}
-                      style={{ flex: '1 1 130px', justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
-                    >
-                      <Eye size={13} /> Play / Preview App
-                    </button>
-                  )}
+                  {message.targetStack === 'flutter'
+                    ? onPushApk && (
+                        <button
+                          type="button"
+                          className="cx-primary-btn"
+                          onClick={onPushApk}
+                          style={{ flex: '1 1 130px', justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
+                        >
+                          <GitCommit size={13} /> Push &amp; Build APK
+                        </button>
+                      )
+                    : onOpenPreviewApp && (
+                        <button
+                          type="button"
+                          className="cx-primary-btn"
+                          onClick={onOpenPreviewApp}
+                          style={{ flex: '1 1 130px', justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
+                        >
+                          <Eye size={13} /> Play / Preview App
+                        </button>
+                      )}
                   {onExportZip && (
                     <button
                       type="button"
@@ -1077,6 +1182,13 @@ export function ChatMessageView({
           );
         })()}
 
+        {/* Flutter APK live build tracker */}
+        {!message.easyProgress &&
+          message.targetStack === 'flutter' &&
+          (isStreaming || message.githubPush || (message.agentSteps?.length || 0) > 0) && (
+            <FlutterBuildTracker message={message} isStreaming={isStreaming} />
+          )}
+
         {/* GitHub Push & Auto-Built APK Card */}
         {!message.easyProgress && message.githubPush && (
           <div
@@ -1139,6 +1251,40 @@ export function ChatMessageView({
                 >
                   Download Built APK <ExternalLink size={11} />
                 </a>
+              )}
+              {message.githubPush.apkUrl && (
+                <a
+                  href={`${message.githubPush.apkUrl}.sha256`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cx-badge cx-mono"
+                  style={{ textDecoration: 'none' }}
+                >
+                  SHA-256 <ExternalLink size={11} />
+                </a>
+              )}
+              {message.githubPush.apkUrl && (
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(
+                    `Clone X Pro APK ready: ${message.githubPush.apkUrl}`
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="cx-badge connected"
+                  style={{ textDecoration: 'none' }}
+                >
+                  Share on WhatsApp
+                </a>
+              )}
+              {onAutoFixBuildError && !message.githubPush.apkUrl && (
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ padding: '6px 10px', fontSize: 11.5 }}
+                  onClick={() => onAutoFixBuildError(message.githubPush!.actionsUrl)}
+                >
+                  <RefreshCw size={12} /> Auto-Fix Build Error
+                </button>
               )}
             </div>
           </div>
@@ -1483,7 +1629,7 @@ export function ChatMessageView({
                   onClick={() => onToggleSpeak(message)}
                 >
                   {isSpeaking ? <Square size={11} /> : <Volume2 size={12} />}
-                  <span>{isSpeaking ? 'Stop' : 'Listen'}</span>
+                  <span>{isSpeaking ? 'Speaking…' : 'Listen'}</span>
                 </button>
               )}
               {onRetry && (

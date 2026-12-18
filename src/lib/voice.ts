@@ -7,6 +7,7 @@ interface NativeSpeechPlugin {
     voice?: string;
     rate?: string;
   }): Promise<{ audioBase64: string; mimeType: string; engine: string }>;
+  speakFallback(options: { text: string; language?: string }): Promise<{ spoken?: boolean }>;
   stopSpeaking(): Promise<void>;
   addListener(
     eventName: 'ttsStart' | 'ttsDone',
@@ -459,13 +460,43 @@ export async function synthesizeNeuralSpeechAudio(
   return null;
 }
 
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+let sharedAudioEl: HTMLAudioElement | null = null;
+
+/**
+ * Must be called synchronously inside the user's click handler: a muted silent play()
+ * unlocks later async playback of synthesized neural audio inside Android WebView.
+ */
+function unlockAudioPlayback(): void {
+  if (typeof Audio === 'undefined') return;
+  try {
+    if (!sharedAudioEl) {
+      sharedAudioEl = new Audio();
+      sharedAudioEl.preload = 'auto';
+    }
+    sharedAudioEl.muted = true;
+    sharedAudioEl.src = SILENT_WAV_DATA_URI;
+    const playPromise = sharedAudioEl.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {});
+    }
+  } catch {
+    // Autoplay unlock is best-effort
+  }
+}
+
 function playAudioSource(src: string, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted || typeof Audio === 'undefined') {
       resolve();
       return;
     }
-    const audio = new Audio(src);
+    const audio = sharedAudioEl || new Audio();
+    sharedAudioEl = null;
+    audio.muted = false;
+    audio.src = src;
     activeAudioEl = audio;
     audio.playbackRate = NEURAL_SPEECH_RATE;
     (audio as unknown as { preservesPitch?: boolean }).preservesPitch = true;
@@ -500,16 +531,38 @@ function playAudioSource(src: string, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function speakChunkWebNaturalFallback(chunk: string, signal: AbortSignal): Promise<void> {
+async function speakChunkNativeFallback(chunk: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false;
+  if (!Capacitor.isNativePlatform() || !Capacitor.isPluginAvailable('NativeSpeech')) {
+    return false;
+  }
+  try {
+    await Promise.race([
+      NativeSpeech.speakFallback({
+        text: chunk,
+        language: /[\u0900-\u097F]/.test(chunk) ? 'hi-IN' : 'en-IN',
+      }),
+      new Promise<void>((resolve) => setTimeout(resolve, 30_000)),
+    ]);
+    return !signal.aborted;
+  } catch {
+    return false;
+  }
+}
+
+async function speakChunkWebNaturalFallback(
+  chunk: string,
+  signal: AbortSignal
+): Promise<boolean> {
   if (
     Capacitor.isNativePlatform() ||
     signal.aborted ||
     typeof window === 'undefined' ||
     !('speechSynthesis' in window)
   ) {
-    return;
+    return false;
   }
-  await new Promise<void>((resolve) => {
+  return await new Promise<boolean>((resolve) => {
     const synth = window.speechSynthesis;
     const u = new SpeechSynthesisUtterance(chunk);
     const voices = synth.getVoices?.() || [];
@@ -519,9 +572,12 @@ async function speakChunkWebNaturalFallback(chunk: string, signal: AbortSignal):
     if (naturalVoice) u.voice = naturalVoice;
     u.lang = /[\u0900-\u097F]/.test(chunk) ? 'hi-IN' : 'en-IN';
     u.rate = NEURAL_SPEECH_RATE;
-    const done = () => {
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
       signal.removeEventListener('abort', onAbort);
-      resolve();
+      resolve(ok);
     };
     const onAbort = () => {
       try {
@@ -529,25 +585,33 @@ async function speakChunkWebNaturalFallback(chunk: string, signal: AbortSignal):
       } catch {
         // Ignore
       }
-      done();
+      done(false);
     };
     signal.addEventListener('abort', onAbort, { once: true });
-    u.onend = done;
-    u.onerror = done;
-    synth.speak(u);
+    u.onend = () => done(true);
+    u.onerror = () => done(false);
+    try {
+      synth.speak(u);
+    } catch {
+      done(false);
+    }
   });
 }
 
 export async function speakMessageAloud(
   rawText: string,
   onDone?: () => void,
-  voiceContext: NeuralVoiceContext = {}
+  voiceContext: NeuralVoiceContext = {},
+  onError?: (reason: string) => void
 ): Promise<void> {
   const clean = stripMarkdownForSpeech(rawText);
   if (!clean) {
     onDone?.();
     return;
   }
+
+  // Unlock WebView audio playback synchronously inside the user's tap handler.
+  unlockAudioPlayback();
 
   stopSpeakingAloud();
   const controller = new AbortController();
@@ -558,6 +622,9 @@ export async function speakMessageAloud(
     onDone?.();
     return;
   }
+
+  let spokenChunks = 0;
+  const failureReasons = new Set<string>();
 
   try {
     let prefetched = synthesizeNeuralSpeechAudio(chunks[0], voiceContext, controller.signal);
@@ -573,8 +640,23 @@ export async function speakMessageAloud(
 
       if (currentAudio) {
         await playAudioSource(currentAudio.src, controller.signal);
+        spokenChunks += 1;
       } else {
-        await speakChunkWebNaturalFallback(chunks[i], controller.signal);
+        const nativeOk = await speakChunkNativeFallback(chunks[i], controller.signal);
+        if (nativeOk) {
+          spokenChunks += 1;
+        } else {
+          const webOk = await speakChunkWebNaturalFallback(chunks[i], controller.signal);
+          if (webOk) {
+            spokenChunks += 1;
+          } else {
+            failureReasons.add(
+              Capacitor.isNativePlatform()
+                ? 'neural voice and Android TTS both failed'
+                : 'neural voice and browser speech both failed'
+            );
+          }
+        }
       }
 
       if (i < chunks.length - 1 && !controller.signal.aborted) {
@@ -584,6 +666,13 @@ export async function speakMessageAloud(
   } finally {
     if (activeSpeechAbort === controller) {
       activeSpeechAbort = null;
+    }
+    if (!controller.signal.aborted && spokenChunks === 0) {
+      onError?.(
+        failureReasons.size > 0
+          ? Array.from(failureReasons).join('; ')
+          : 'no speech engine available on this device'
+      );
     }
     onDone?.();
   }

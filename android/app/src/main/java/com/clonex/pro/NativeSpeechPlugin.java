@@ -3,6 +3,8 @@ package com.clonex.pro;
 import android.app.Activity;
 import android.content.Intent;
 import android.speech.RecognizerIntent;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSObject;
@@ -21,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -32,7 +35,8 @@ import javax.net.ssl.SSLSocketFactory;
  * Native Speech & Neural Voice bridge:
  * - Voice Dictation via Android SpeechRecognizer (microphone input)
  * - Human-like Neural Voice synthesis via Microsoft Edge Neural WebSocket TTS
- *   (Robotic Android local TextToSpeech has been completely removed.)
+ * - Last-resort native Android TextToSpeech fallback (only used when neural TTS fails,
+ *   because WebView window.speechSynthesis is often silent on Android)
  */
 @CapacitorPlugin(name = "NativeSpeech")
 public class NativeSpeechPlugin extends Plugin {
@@ -41,6 +45,115 @@ public class NativeSpeechPlugin extends Plugin {
     private static final double WIN_EPOCH_OFFSET_SEC = 11644473600.0;
 
     private final ExecutorService ttsExecutor = Executors.newCachedThreadPool();
+    private TextToSpeech fallbackTts;
+    private volatile boolean fallbackTtsReady = false;
+    private volatile PluginCall pendingFallbackCall;
+
+    @Override
+    public void load() {
+        fallbackTts = new TextToSpeech(getContext(), status -> {
+            fallbackTtsReady = status == TextToSpeech.SUCCESS;
+            if (!fallbackTtsReady || fallbackTts == null) return;
+            fallbackTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override
+                public void onStart(String utteranceId) {
+                }
+
+                @Override
+                public void onDone(String utteranceId) {
+                    resolvePendingFallback();
+                }
+
+                @Override
+                public void onError(String utteranceId) {
+                    rejectPendingFallback("Android TTS playback error");
+                }
+
+                @Override
+                public void onError(String utteranceId, int errorCode) {
+                    rejectPendingFallback("Android TTS error (" + errorCode + ")");
+                }
+            });
+        });
+    }
+
+    private synchronized void resolvePendingFallback() {
+        PluginCall call = pendingFallbackCall;
+        pendingFallbackCall = null;
+        if (call != null) {
+            JSObject ret = new JSObject();
+            ret.put("spoken", true);
+            call.resolve(ret);
+        }
+    }
+
+    private synchronized void rejectPendingFallback(String reason) {
+        PluginCall call = pendingFallbackCall;
+        pendingFallbackCall = null;
+        if (call != null) {
+            call.reject(reason);
+        }
+    }
+
+    /**
+     * Speaks text through the Android system TTS engine. Used only as a fallback when the
+     * neural voice chain cannot produce audio, so the Listen button never silently fails.
+     */
+    @PluginMethod
+    public void speakFallback(PluginCall call) {
+        String rawText = call.getString("text", "");
+        if (rawText == null || rawText.trim().isEmpty()) {
+            call.reject("Empty speech text");
+            return;
+        }
+        if (!fallbackTtsReady || fallbackTts == null) {
+            call.reject("Android TextToSpeech engine is not available on this device");
+            return;
+        }
+
+        String text = rawText.trim();
+        String requestedLang = call.getString("language");
+        if (requestedLang == null || requestedLang.trim().isEmpty()) {
+            requestedLang = text.matches(".*[\\u0900-\\u097F].*") ? "hi-IN" : "en-IN";
+        }
+        Locale locale = Locale.forLanguageTag(requestedLang);
+        int availability = fallbackTts.setLanguage(locale);
+        if (availability == TextToSpeech.LANG_MISSING_DATA
+            || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
+            locale = Locale.US;
+            availability = fallbackTts.setLanguage(locale);
+            if (availability == TextToSpeech.LANG_MISSING_DATA
+                || availability == TextToSpeech.LANG_NOT_SUPPORTED) {
+                call.reject("No usable Android TTS language installed");
+                return;
+            }
+        }
+
+        rejectPendingFallback("Interrupted by a newer speech request");
+        fallbackTts.setSpeechRate(0.92f);
+        fallbackTts.setPitch(1.0f);
+        pendingFallbackCall = call;
+        String utteranceId = "cx_tts_" + System.currentTimeMillis();
+        int speakResult = fallbackTts.speak(text, TextToSpeech.QUEUE_FLUSH, new HashMap<>(), utteranceId);
+        if (speakResult != TextToSpeech.SUCCESS) {
+            rejectPendingFallback("Android TTS rejected the speech request");
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        rejectPendingFallback("Speech stopped");
+        if (fallbackTts != null) {
+            try {
+                fallbackTts.stop();
+                fallbackTts.shutdown();
+            } catch (Exception ignored) {
+            }
+            fallbackTts = null;
+        }
+        fallbackTtsReady = false;
+        super.handleOnDestroy();
+    }
 
     @PluginMethod
     public void startListening(PluginCall call) {
@@ -117,6 +230,13 @@ public class NativeSpeechPlugin extends Plugin {
 
     @PluginMethod
     public void stopSpeaking(PluginCall call) {
+        if (fallbackTts != null) {
+            try {
+                fallbackTts.stop();
+            } catch (Exception ignored) {
+            }
+        }
+        rejectPendingFallback("Speech stopped");
         JSObject ev = new JSObject();
         ev.put("stopped", true);
         notifyListeners("ttsDone", ev);

@@ -49,8 +49,10 @@ function detectLanguage(filePath: string): string {
     md: 'markdown',
     java: 'java',
     kt: 'kotlin',
+    dart: 'dart',
     gradle: 'groovy',
     sh: 'bash',
+    properties: 'properties',
   };
   return map[ext] || '';
 }
@@ -76,6 +78,13 @@ export function LiveFilesDrawer({
   );
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [fileFilter, setFileFilter] = useState('');
+
+  const visibleFiles = useMemo(() => {
+    const query = fileFilter.trim().toLowerCase();
+    if (!query) return fileList;
+    return fileList.filter((f) => f.path.toLowerCase().includes(query));
+  }, [fileList, fileFilter]);
 
   const activeFile = useMemo(() => {
     if (selectedPath && files[selectedPath]) return files[selectedPath];
@@ -235,7 +244,14 @@ export function LiveFilesDrawer({
                 background: 'var(--bg-elevated)',
               }}
             >
-              {fileList.map((file) => {
+              <input
+                className="cx-input"
+                value={fileFilter}
+                onChange={(e) => setFileFilter(e.target.value)}
+                placeholder="Search files…"
+                style={{ minWidth: 130, maxWidth: 180, padding: '5px 8px', fontSize: 11.5 }}
+              />
+              {visibleFiles.map((file) => {
                 const isActive = activeFile?.path === file.path;
                 return (
                   <button

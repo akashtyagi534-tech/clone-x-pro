@@ -50,6 +50,7 @@ import { ChatMessageView } from './components/ChatMessageView';
 import { CloneAppModal } from './components/CloneAppModal';
 import { CodeEditorModal } from './components/CodeEditorModal';
 import { EasyModeToggle, EasyModeVoiceHero } from './components/EasyModeToggle';
+import { FlutterBuilderModal } from './components/FlutterBuilderModal';
 import { GoogleGeminiModal } from './components/GoogleGeminiModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { IdeToolsModal, type IdeWorkbenchTab } from './components/IdeToolsModal';
@@ -93,6 +94,7 @@ import {
 import { RateLimitCooldownError, sanitizeUserFacingError } from './lib/cooldown';
 import {
   checkAppOtaUpdate,
+  fetchFailedActionsJobLogs,
   pushLiveFilesToGitHub,
   type OtaReleaseInfo,
 } from './lib/githubClient';
@@ -189,7 +191,9 @@ import {
   syncProjectMemoryFile,
 } from './lib/projectMemory';
 import { healProviderModelSelection } from './lib/modelHealing';
+import { buildFlutterProjectPrompt } from './lib/flutterScaffold';
 import {
+  DEFAULT_FLUTTER_CONFIG,
   createNewWorkspace,
   loadActiveSelection,
   loadActiveWorkspaceId,
@@ -234,6 +238,7 @@ import type {
   CustomToolPlugin,
   DocumentAttachment,
   EffortLevel,
+  FlutterProjectConfig,
   GeneratedFile,
   GitHubConfig,
   GoogleAccountProfile,
@@ -384,6 +389,7 @@ export function App({ initialUiMode }: AppProps) {
   const [googleAuthErr, setGoogleAuthErr] = useState<string | null>(null);
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
+  const [flutterBuilderOpen, setFlutterBuilderOpen] = useState(false);
   const [editorState, setEditorState] = useState<{ open: boolean; path: string | null }>({
     open: false,
     path: null,
@@ -715,6 +721,32 @@ export function App({ initialUiMode }: AppProps) {
     });
     setOtaDismissed(false);
     setOtaModalOpen(true);
+  };
+
+  // Fetches the failed Actions logs and re-runs the build pipeline with them as context.
+  const handleAutoFixBuildError = async (actionsUrl: string) => {
+    const runId = Number(actionsUrl.match(/\/runs\/(\d+)/)?.[1] || 0);
+    if (!runId) {
+      setVoiceToast('Actions run ID nahi mila — build link khol kar dobara try karein.');
+      setTimeout(() => setVoiceToast(null), 3000);
+      return;
+    }
+    setVoiceToast(`Build logs fetch ho rahe hain (run ${runId})…`);
+    try {
+      const logs = await fetchFailedActionsJobLogs(githubConfig, runId);
+      setVoiceToast(null);
+      await runPrompt(
+        [
+          `GitHub Actions build fail ho gaya (run ${runId}). Neeche failed logs hain.`,
+          `Project files fix karo, phir rebuild ke liye push karo. Har file complete rakho (no // TODO, no skipped files).`,
+          `\n--- FAILED BUILD LOGS ---\n${logs.slice(0, 14_000)}`,
+        ].join('\n'),
+        'agent-pipeline'
+      );
+    } catch (err) {
+      setVoiceToast(`Logs fetch failed: ${(err as Error).message}`);
+      setTimeout(() => setVoiceToast(null), 3200);
+    }
   };
 
   // Startup OTA check against the latest GitHub release (opens the update dialog once)
@@ -1076,6 +1108,21 @@ export function App({ initialUiMode }: AppProps) {
       setCooldownSeconds(0);
       setPendingCooldownPrompt(null);
     }
+  };
+
+  // Starts a Web (instant preview) or Flutter (APK via GitHub Actions) project from the builder card.
+  const handleStartProjectBuild = (
+    config: FlutterProjectConfig,
+    stack: 'html5' | 'flutter'
+  ) => {
+    setSettings((prev) => ({ ...prev, targetStack: stack, flutterConfig: config }));
+    setFlutterBuilderOpen(false);
+    setComposerMode('agent-pipeline');
+    const prompt =
+      stack === 'flutter'
+        ? buildFlutterProjectPrompt(config)
+        : `${config.appName} ke liye ek clean, responsive web app banao (HTML + CSS + vanilla JS, mobile-first, modern dark UI). App name: ${config.appName}.`;
+    void runPrompt(prompt, 'agent-pipeline', { targetStackOverride: stack });
   };
 
   const handleUpdateUnifiedApiKey = (providerId: string, rawKey: string) => {
@@ -1440,6 +1487,7 @@ export function App({ initialUiMode }: AppProps) {
       explicitScreenshot?: ImageAttachment | null;
       skipClarification?: boolean;
       initialAssistantContent?: string;
+      targetStackOverride?: TargetStack;
     }
   ) => {
     const activeBp =
@@ -1928,7 +1976,9 @@ export function App({ initialUiMode }: AppProps) {
       } else if (modeToRun === 'agent-pipeline' || modeToRun === 'clone-app' || modeToRun === 'fix-code') {
         const safePipelinePrompt = sanitizePromptAgainstPrivateSpace(trimmed, privateEntries);
         const pipeStarted = Date.now();
-        const pipelineStack = expandedEasy ? expandedEasy.resolvedStack : settings.targetStack;
+        const pipelineStack =
+          options?.targetStackOverride ||
+          (expandedEasy ? expandedEasy.resolvedStack : settings.targetStack);
         const projectMemoryMd = extractProjectMemoryContent(liveFiles);
         const pipelineGithubRepo =
           githubConfig.username && githubConfig.repo
@@ -2120,6 +2170,7 @@ export function App({ initialUiMode }: AppProps) {
             existingFiles: liveFiles,
             projectMemoryMd,
             imageAttachments: msgImages,
+            flutterConfig: settings.flutterConfig || DEFAULT_FLUTTER_CONFIG,
             buildPrefs: settings.buildPrefs,
             envVars: activeWorkspace?.envVars,
             githubConfig,
@@ -2186,6 +2237,7 @@ export function App({ initialUiMode }: AppProps) {
               speedMode: activeSpeedMode,
               finished: true,
             },
+            targetStack: pipelineStack,
             easyProgress: expandedEasy
               ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
               : undefined,
@@ -2197,6 +2249,7 @@ export function App({ initialUiMode }: AppProps) {
             targetStack: pipelineStack,
             existingFiles: liveFiles,
             imageAttachments: msgImages,
+            flutterConfig: settings.flutterConfig || DEFAULT_FLUTTER_CONFIG,
             buildPrefs: settings.buildPrefs,
             envVars: activeWorkspace?.envVars,
             githubConfig,
@@ -2257,6 +2310,7 @@ export function App({ initialUiMode }: AppProps) {
               speedMode: activeSpeedMode,
               finished: true,
             },
+            targetStack: pipelineStack,
             easyProgress: expandedEasy
               ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
               : undefined,
@@ -2477,6 +2531,23 @@ export function App({ initialUiMode }: AppProps) {
     setStreamingMsgId(null);
   };
 
+  const getNeuralVoiceContext = () => {
+    const firstKey = (providerId: string) =>
+      configs[providerId]?.keys?.find((k) => k.enabled && k.key.trim())?.key;
+    return {
+      googleApiKey: firstKey('google'),
+      googleOAuthToken: configs.google?.oauthToken,
+      openaiApiKey: firstKey('openai'),
+      elevenLabsApiKey: firstKey('elevenlabs'),
+      appLanguage: settings.appLanguage,
+    };
+  };
+
+  const handleVoiceError = (reason: string) => {
+    setVoiceToast(`Voice failed: ${reason}`);
+    setTimeout(() => setVoiceToast(null), 3200);
+  };
+
   const handleToggleSpeak = (msg: ChatMessage) => {
     if (speakingMsgId === msg.id) {
       stopSpeakingAloud();
@@ -2484,20 +2555,13 @@ export function App({ initialUiMode }: AppProps) {
       return;
     }
     setSpeakingMsgId(msg.id);
-    const firstKey = (providerId: string) =>
-      configs[providerId]?.keys?.find((k) => k.enabled && k.key.trim())?.key;
     void speakMessageAloud(
       msg.content,
       () => {
         setSpeakingMsgId((cur) => (cur === msg.id ? null : cur));
       },
-      {
-        googleApiKey: firstKey('google'),
-        googleOAuthToken: configs.google?.oauthToken,
-        openaiApiKey: firstKey('openai'),
-        elevenLabsApiKey: firstKey('elevenlabs'),
-        appLanguage: settings.appLanguage,
-      }
+      getNeuralVoiceContext(),
+      handleVoiceError
     );
   };
 
@@ -3191,6 +3255,7 @@ export function App({ initialUiMode }: AppProps) {
               }}
               onSaveGitHubPat={handleSaveGitHubPatFromCard}
               onInstallSelfUpgradeApk={handleInstallSelfUpgradeApk}
+              onAutoFixBuildError={(actionsUrl) => void handleAutoFixBuildError(actionsUrl)}
             />
           ))
         )}
@@ -3241,6 +3306,13 @@ export function App({ initialUiMode }: AppProps) {
               <button
                 type="button"
                 className="cx-chip"
+                onClick={() => setFlutterBuilderOpen(true)}
+              >
+                <Layers size={11} /> Web / Flutter
+              </button>
+              <button
+                type="button"
+                className="cx-chip"
                 onClick={() => setCloneModalOpen(true)}
               >
                 <CopyPlus size={11} /> Clone App
@@ -3265,6 +3337,14 @@ export function App({ initialUiMode }: AppProps) {
               }
             >
               <Cpu size={11} /> Build
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              onClick={() => setFlutterBuilderOpen(true)}
+              title="New App Builder: choose Web/HTML (instant preview) or Flutter (Android APK)"
+            >
+              <Sparkles size={11} /> New App
             </button>
             <button
               type="button"
@@ -4099,6 +4179,13 @@ export function App({ initialUiMode }: AppProps) {
         }}
       />
 
+      <FlutterBuilderModal
+        open={flutterBuilderOpen}
+        initialConfig={settings.flutterConfig || DEFAULT_FLUTTER_CONFIG}
+        onClose={() => setFlutterBuilderOpen(false)}
+        onStart={handleStartProjectBuild}
+      />
+
       <CodeEditorModal
         open={editorState.open}
         files={liveFiles}
@@ -4264,6 +4351,14 @@ export function App({ initialUiMode }: AppProps) {
         onOpenMcpTools={() => setIdeWorkbench({ open: true, tab: 'mcp-tools' })}
         onUpdateProviderKey={handleUpdateUnifiedApiKey}
         onSelectActiveProvider={handleSwitchActiveEngine}
+        onTestVoice={() =>
+          void speakMessageAloud(
+            'Namaste! Main Clone X Pro hoon. Aapki awaaz ab natural neural voice me sunai degi.',
+            undefined,
+            getNeuralVoiceContext(),
+            handleVoiceError
+          )
+        }
         onClose={() => {
           setSettingsOpen(false);
           setSettingsFocusSection(null);

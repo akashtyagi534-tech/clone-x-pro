@@ -100,6 +100,17 @@ export interface AppBlueprint {
 
 export type TargetStack = 'flutter' | 'capacitor' | 'html5';
 
+/** Flutter APK generation config set from the composer's Flutter mode card. */
+export interface FlutterProjectConfig {
+  appName: string;
+  packageId: string;
+  iconEmoji: string;
+  iconColor: string;
+  /** Flutter build number format: `1.0.0+1` (versionName+versionCode). */
+  version: string;
+  presetId: string;
+}
+
 export type ThinkingLevel = 'high' | 'normal' | 'off';
 
 export type AgentProfileMode = 'chat' | 'coder' | 'architect' | 'reviewer' | 'autonomous';
@@ -485,6 +496,7 @@ export interface ChatMessage {
   clarificationCard?: ClarificationQuestionCard;
   createdAt: number;
   mode?: ComposerMode;
+  targetStack?: TargetStack;
   providerId?: string;
   providerName?: string;
   modelId?: string;
@@ -684,6 +696,7 @@ export interface AppSettings {
   turboMode: boolean;
   thinkingLevel: ThinkingLevel;
   targetStack: TargetStack;
+  flutterConfig?: FlutterProjectConfig;
   themePreset: ThemePreset;
   customTheme?: CustomThemeConfig;
   railway: RailwayConfig;

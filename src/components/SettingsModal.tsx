@@ -59,6 +59,7 @@ interface SettingsModalProps {
   onOpenMcpTools?: () => void;
   onUpdateProviderKey?: (providerId: string, apiKey: string) => void;
   onSelectActiveProvider?: (providerId: string, modelId: string) => void;
+  onTestVoice?: () => void;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
   onSaveGitHub: (next: GitHubConfig) => void;
@@ -118,6 +119,7 @@ export function SettingsModal({
   onOpenMcpTools,
   onUpdateProviderKey,
   onSelectActiveProvider,
+  onTestVoice,
   onClose,
   onSave,
   onSaveGitHub,
@@ -743,6 +745,15 @@ export function SettingsModal({
                 onChange={(e) => update({ translateRepliesWithAi: e.target.checked })}
               />
             </label>
+            <button
+              type="button"
+              className="cx-secondary-btn"
+              style={{ alignSelf: 'flex-start', fontSize: 12, padding: '6px 10px' }}
+              onClick={onTestVoice}
+              disabled={!onTestVoice}
+            >
+              🔊 Test Voice
+            </button>
           </div>
 
           {/* Signed Release Keystore Manager */}

@@ -9,6 +9,7 @@ import {
 } from './aiClient';
 import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from './cooldown';
 import { buildPlanModeSystemPrompt, buildStrictBuildSystemPrompt } from './codeVerifier';
+import { applyFlutterScaffold } from './flutterScaffold';
 import { isChatCapableModelId } from './modelHealing';
 import {
   generateEnvExampleFile,
@@ -29,6 +30,7 @@ import type {
   AppSettings,
   BuildPreferences,
   CatalogProvider,
+  FlutterProjectConfig,
   GeneratedFile,
   GitHubConfig,
   GitHubPushSummary,
@@ -403,6 +405,7 @@ export interface RunPipelineParams {
   targetStack: TargetStack;
   existingFiles: Record<string, GeneratedFile>;
   projectMemoryMd?: string;
+  flutterConfig?: FlutterProjectConfig;
   imageAttachments?: ImageAttachment[];
   buildPrefs?: BuildPreferences;
   envVars?: SecretEnvVar[];
@@ -447,6 +450,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
     targetStack,
     existingFiles,
     projectMemoryMd,
+    flutterConfig,
     imageAttachments,
     buildPrefs,
     envVars,
@@ -744,6 +748,15 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       }
     }
     onFilesProduced(addons);
+  }
+
+  // Deterministic Flutter build scaffolding (APK CI workflow, manifest, gradle signing, lint config)
+  if (targetStack === 'flutter' && flutterConfig) {
+    const flutterFiles = applyFlutterScaffold(workingFiles, flutterConfig);
+    if (flutterFiles.length > 0) {
+      totalProduced += flutterFiles.length;
+      onFilesProduced(flutterFiles);
+    }
   }
 
   // Automated syntax & completeness validator + 1 automatic targeted self-fix pass
@@ -1154,6 +1167,7 @@ export interface RunDynamicPipelineParams {
   targetStack: TargetStack;
   existingFiles: Record<string, GeneratedFile>;
   projectMemoryMd?: string;
+  flutterConfig?: FlutterProjectConfig;
   imageAttachments?: ImageAttachment[];
   buildPrefs?: BuildPreferences;
   envVars?: SecretEnvVar[];
@@ -1212,6 +1226,7 @@ export async function runDynamicNAgentPipeline(
     targetStack,
     existingFiles,
     projectMemoryMd,
+    flutterConfig,
     imageAttachments,
     githubConfig,
     providersById,
@@ -1828,6 +1843,15 @@ export async function runDynamicNAgentPipeline(
     filesProduced: verifyPatchedPaths,
   };
   broadcastSteps();
+
+  // Deterministic Flutter build scaffolding so the pushed APK CI is always production-ready.
+  if (targetStack === 'flutter' && flutterConfig) {
+    const flutterFiles = applyFlutterScaffold(workingFiles, flutterConfig);
+    if (flutterFiles.length > 0) {
+      producedCount += flutterFiles.length;
+      onFilesProduced(flutterFiles);
+    }
+  }
 
   // ------------------------------------------------------------------- GitHub push
   let githubPush: GitHubPushSummary | undefined;
