@@ -155,7 +155,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   thinkingLevel: 'high',
   targetStack: 'html5',
   flutterConfig: { ...DEFAULT_FLUTTER_CONFIG },
-  selfUpgradeRepo: 'akashtyagi534-tech/clone-x-pro',
+  selfUpgradeRepo: '',
   voiceGender: 'female',
   voiceSpeed: 0.96,
   appLanguage: 'hinglish',
@@ -195,8 +195,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
 };
 
 export const DEFAULT_GITHUB_CONFIG: GitHubConfig = {
-  username: 'akashtyagi534-tech',
-  repo: 'clone-x-pro-generated',
+  username: '',
+  repo: '',
   branch: 'main',
   token: '',
 };

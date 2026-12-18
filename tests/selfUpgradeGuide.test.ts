@@ -16,10 +16,13 @@ import type { GitHubConfig } from '../src/types/ai';
 const EMPTY_GITHUB: GitHubConfig = { username: '', repo: '', branch: 'main', token: '' };
 
 describe('Self-upgrading AI app setup guide', () => {
-  it('defaults the self-upgrade target repo to akashtyagi534-tech/clone-x-pro', () => {
-    expect(resolveSelfUpgradeTargetRepo(EMPTY_GITHUB).slug).toBe(
-      'akashtyagi534-tech/clone-x-pro'
-    );
+  it('never pre-fills a personal GitHub repo by default', () => {
+    expect(resolveSelfUpgradeTargetRepo(EMPTY_GITHUB).slug).toBe('');
+    // A user's own project repo is used when configured.
+    expect(
+      resolveSelfUpgradeTargetRepo({ ...EMPTY_GITHUB, username: 'clientuser', repo: 'my-app' })
+        .slug
+    ).toBe('clientuser/my-app');
     expect(
       resolveSelfUpgradeTargetRepo({ ...EMPTY_GITHUB, repo: 'my-fork/clone-x-pro' }).slug
     ).toBe('my-fork/clone-x-pro');
@@ -87,7 +90,7 @@ describe('Self-upgrading AI app setup guide', () => {
     });
     expect(status.stage).toBe('needs-pat');
     expect(status.kind).toBe('code');
-    expect(status.repoSlug).toBe('akashtyagi534-tech/clone-x-pro');
+    expect(status.repoSlug).toBe('');
   });
 
   it('renders the interactive Setup Guide Card with token link, 3 steps and PAT input', () => {

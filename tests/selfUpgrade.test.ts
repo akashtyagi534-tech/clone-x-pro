@@ -345,7 +345,7 @@ FILE: src/App.tsx
         branch: 'main',
         token: '',
       }).slug
-    ).toBe('akashtyagi534-tech/clone-x-pro');
+    ).toBe('');
     expect(
       resolveSelfUpgradeTargetRepo({
         username: 'forkuser',

@@ -64,6 +64,41 @@ export async function testGitHubConnection(
   }
 }
 
+/**
+ * One-click GitHub connect: validates the PAT and returns the account login so the app can
+ * fill the username automatically (zero manual typing). Repo creation happens on first push.
+ */
+export async function connectGitHubAccount(token: string): Promise<{
+  ok: boolean;
+  username?: string;
+  message: string;
+}> {
+  const clean = token.trim();
+  if (!clean) {
+    return {
+      ok: false,
+      message:
+        'GitHub PAT paste karein (repo + workflow scopes) ya github.com/settings/tokens se naya token banayein.',
+    };
+  }
+  try {
+    const userRes = await ghRequest<{ login?: string; message?: string }>('/user', clean);
+    if (userRes.status >= 400 || !userRes.data.login) {
+      return {
+        ok: false,
+        message: userRes.data.message || `GitHub login failed (HTTP ${userRes.status})`,
+      };
+    }
+    return {
+      ok: true,
+      username: userRes.data.login,
+      message: `Connected as @${userRes.data.login} ✓`,
+    };
+  } catch (err) {
+    return { ok: false, message: (err as Error).message || 'GitHub connection failed' };
+  }
+}
+
 export async function pushLiveFilesToGitHub(params: {
   config: GitHubConfig;
   files: Record<string, GeneratedFile>;

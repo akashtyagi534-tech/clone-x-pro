@@ -25,8 +25,6 @@ import type {
   SelfUpgradeStatus,
 } from '../types/ai';
 
-export const SELF_UPGRADE_REPO_OWNER = 'akashtyagi534-tech';
-export const SELF_UPGRADE_REPO_NAME = 'clone-x-pro';
 export const NORMAL_USER_NO_PAT_MESSAGE =
   'Code upgrade aur naya APK build karne ke liye Settings → GitHub Auto-Push mein apna khud ka GitHub PAT aur apna forked repo (`owner/repo`) jodein. Theme aur background aap bina PAT ke yahin badal ya delete kar sakte hain.';
 
@@ -491,10 +489,9 @@ export function resolveSelfUpgradeTargetRepo(
     }
   }
 
-  const owner = rawUser || SELF_UPGRADE_REPO_OWNER;
-  const repo =
-    rawRepo && rawRepo !== 'clone-x-pro-generated' ? rawRepo : SELF_UPGRADE_REPO_NAME;
-  return { owner, repo, slug: `${owner}/${repo}` };
+  const owner = rawUser;
+  const repo = rawRepo && rawRepo !== 'clone-x-pro-generated' ? rawRepo : '';
+  return { owner, repo, slug: owner && repo ? `${owner}/${repo}` : '' };
 }
 
 export interface SearchReplacePatchBlock {
@@ -1031,6 +1028,20 @@ export async function runChatSelfUpgradePipeline(
     };
     emitStatus(noPatStatus, NORMAL_USER_NO_PAT_MESSAGE);
     return noPatStatus;
+  }
+
+  if (!owner || !repo) {
+    const missingRepoStatus: SelfUpgradeStatus = {
+      kind: 'code',
+      stage: 'error',
+      stageLabel: 'Self-Upgrade target repo set nahi hai',
+      repoSlug: '',
+    };
+    emitStatus(
+      missingRepoStatus,
+      'Settings → GitHub section me **Developer / Advanced** kholo aur **Self-Upgrade Target Repo** (`owner/repo`) set karo (ya GitHub account connect karke apna project repo configure karo), phir dobara try karein.'
+    );
+    return missingRepoStatus;
   }
 
   log('info', `Pre-flight check on ${repoSlug}…`);

@@ -94,6 +94,7 @@ import {
 import { RateLimitCooldownError, sanitizeUserFacingError } from './lib/cooldown';
 import {
   checkAppOtaUpdate,
+  connectGitHubAccount,
   fetchFailedActionsJobLogs,
   pushLiveFilesToGitHub,
   type OtaReleaseInfo,
@@ -155,8 +156,6 @@ import {
 } from './lib/pollinationsDiscovery';
 import {
   NORMAL_USER_NO_PAT_MESSAGE,
-  SELF_UPGRADE_REPO_NAME,
-  SELF_UPGRADE_REPO_OWNER,
   detectSelfUpgradeIntent,
   extractCustomThemeFromPrompt,
   maskSecretTokens,
@@ -1386,13 +1385,21 @@ export function App({ initialUiMode }: AppProps) {
   const handleSaveGitHubPatFromCard = (token: string) => {
     const clean = token.trim();
     if (!clean) return;
-    setGithubConfig((prev) => ({
-      ...prev,
-      token: clean,
-      username: prev.username.trim() || SELF_UPGRADE_REPO_OWNER,
-      repo: prev.repo.trim() || SELF_UPGRADE_REPO_NAME,
-    }));
-    handleAppendLog('GitHub', 'success', 'GitHub PAT saved from chat Setup Guide Card.');
+    void (async () => {
+      const account = await connectGitHubAccount(clean).catch(() => null);
+      setGithubConfig((prev) => ({
+        ...prev,
+        token: clean,
+        ...(account?.ok && account.username ? { username: account.username } : {}),
+      }));
+      handleAppendLog(
+        'GitHub',
+        'success',
+        account?.ok && account.username
+          ? `GitHub PAT saved · connected as @${account.username}.`
+          : 'GitHub PAT saved from chat Setup Guide Card.'
+      );
+    })();
   };
 
   const handleSaveTermuxConfig = (next: TermuxConfig) => {
@@ -1654,9 +1661,21 @@ export function App({ initialUiMode }: AppProps) {
       setLiveFilesOpen(true);
       return;
     }
-    if (!githubConfig.token.trim() || !githubConfig.username.trim() || !githubConfig.repo.trim()) {
+    const derivedRepo =
+      githubConfig.repo.trim() ||
+      (activeWorkspace?.name || 'clone-x-app')
+        .toLowerCase()
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '') ||
+      'clone-x-app';
+    if (!githubConfig.token.trim() || !githubConfig.username.trim()) {
       setSettingsOpen(true);
       return;
+    }
+    const effectiveGithub = { ...githubConfig, repo: derivedRepo };
+    if (!githubConfig.repo.trim()) {
+      // Auto-name the repo from the workspace so the first push creates it in the user's account.
+      setGithubConfig((prev) => ({ ...prev, repo: derivedRepo }));
     }
     setPushingGitHub(true);
     setPushGitHubStatus('Connecting to GitHub REST API…');
@@ -1667,7 +1686,7 @@ export function App({ initialUiMode }: AppProps) {
     const statusMsg: ChatMessage = {
       id: msgId,
       role: 'assistant',
-      content: `Pushing ${liveFilesCount} generated files to \`${githubConfig.username}/${githubConfig.repo}\` (${githubConfig.branch})…`,
+      content: `Pushing ${liveFilesCount} generated files to \`${effectiveGithub.username}/${effectiveGithub.repo}\` (${effectiveGithub.branch})…`,
       createdAt: now,
       providerName: 'Git & CI/CD Engineer',
       modelId: 'github-rest-v3',
@@ -1678,7 +1697,7 @@ export function App({ initialUiMode }: AppProps) {
       setThreads((prev) => [
         {
           id: targetThreadId!,
-          title: `Push ${githubConfig.repo}`,
+          title: `Push ${effectiveGithub.repo}`,
           createdAt: now,
           updatedAt: now,
           messages: [statusMsg],
@@ -1698,7 +1717,7 @@ export function App({ initialUiMode }: AppProps) {
 
     try {
       const summary = await pushLiveFilesToGitHub({
-        config: githubConfig,
+        config: effectiveGithub,
         files: liveFiles,
         commitMessage:
           customCommitMsg || `feat: push ${liveFilesCount} generated files via Clone X Pro`,
@@ -1820,16 +1839,15 @@ export function App({ initialUiMode }: AppProps) {
       const savedLines: string[] = [];
       if (githubTokenMatch) {
         const pat = githubTokenMatch[1];
-        setGithubConfig((prev) => ({
-          ...prev,
-          token: pat,
-          username: prev.username.trim() || SELF_UPGRADE_REPO_OWNER,
-          repo: prev.repo.trim() || SELF_UPGRADE_REPO_NAME,
-        }));
+        setGithubConfig((prev) => ({ ...prev, token: pat }));
+        const ghAccount = await connectGitHubAccount(pat).catch(() => null);
+        if (ghAccount?.ok && ghAccount.username) {
+          setGithubConfig((prev) => ({ ...prev, username: ghAccount.username! }));
+        }
         savedLines.push(
-          `- ✅ **GitHub PAT saved** · \`${maskToken(pat)}\` · repo: \`${
-            githubConfig.username.trim() || SELF_UPGRADE_REPO_OWNER
-          }/${githubConfig.repo.trim() || SELF_UPGRADE_REPO_NAME}\``
+          `- ✅ **GitHub PAT saved** · \`${maskToken(pat)}\`${
+            ghAccount?.username ? ` · connected as @${ghAccount.username}` : ''
+          }`
         );
       }
       if (railwayToken) {

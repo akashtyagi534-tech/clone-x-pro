@@ -22,7 +22,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { testGitHubConnection } from '../lib/githubClient';
+import { connectGitHubAccount, testGitHubConnection } from '../lib/githubClient';
 import {
   TERMUX_SETUP_COMMAND,
   testTermuxConnection,
@@ -158,6 +158,7 @@ export function SettingsModal({
   const [newModel, setNewModel] = useState('');
   const [ghTesting, setGhTesting] = useState(false);
   const [ghTestMsg, setGhTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [advancedSelfUpgradeOpen, setAdvancedSelfUpgradeOpen] = useState(false);
   const [rwTesting, setRwTesting] = useState(false);
   const [rwTestMsg, setRwTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
@@ -273,6 +274,25 @@ export function SettingsModal({
     setGhTestMsg({ ok: res.ok, text: res.message });
   };
 
+  // One-click connect: validates the PAT and fills the username automatically.
+  const handleConnectGitHub = async () => {
+    setGhTesting(true);
+    setGhTestMsg(null);
+    const res = await connectGitHubAccount(githubConfig.token);
+    setGhTesting(false);
+    if (res.ok && res.username) {
+      updateGh({ username: res.username });
+      setGhTestMsg({ ok: true, text: res.message });
+    } else {
+      setGhTestMsg({ ok: false, text: res.message });
+    }
+  };
+
+  const handleDisconnectGitHub = () => {
+    onSaveGitHub({ username: '', repo: '', branch: 'main', token: '' });
+    setGhTestMsg(null);
+  };
+
   const handleTestDeployTarget = async () => {
     setRwTesting(true);
     setRwTestMsg(null);
@@ -322,13 +342,55 @@ export function SettingsModal({
               gap: 9,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, flexWrap: 'wrap' }}>
               <GitBranch size={15} color="#38bdf8" />
               <span>GitHub Push &amp; CI/CD Integration</span>
+              {githubConfig.username.trim() ? (
+                <span className="cx-badge free">@{githubConfig.username.trim()}</span>
+              ) : (
+                <span className="cx-badge">Not connected</span>
+              )}
             </div>
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
               Stored locally on your device only. Used for <strong>Push to GitHub</strong>, APK CI builds, and zero-key GitHub Pages deploy.
             </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="cx-primary-btn"
+                style={{ fontSize: 12, padding: '6px 10px' }}
+                onClick={() => void handleConnectGitHub()}
+                disabled={ghTesting}
+              >
+                <GitBranch size={13} />
+                {ghTesting
+                  ? 'Connecting…'
+                  : githubConfig.username.trim()
+                    ? 'Reconnect GitHub'
+                    : 'Connect GitHub →'}
+              </button>
+              <a
+                href="https://github.com/settings/tokens"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="cx-secondary-btn"
+                style={{ fontSize: 12, padding: '6px 10px', textDecoration: 'none' }}
+              >
+                Get PAT ↗
+              </a>
+              {(githubConfig.token.trim() || githubConfig.username.trim()) && (
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ fontSize: 12, padding: '6px 10px', color: '#f87171' }}
+                  onClick={handleDisconnectGitHub}
+                >
+                  Disconnect GitHub
+                </button>
+              )}
+            </div>
+
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
               <input
                 className="cx-input"
@@ -343,7 +405,7 @@ export function SettingsModal({
                 onChange={(e) => updateGh({ repo: e.target.value })}
               />
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
               <input
                 className="cx-input"
                 placeholder="Branch (main)"
@@ -358,21 +420,39 @@ export function SettingsModal({
                 onChange={(e) => updateGh({ token: e.target.value })}
               />
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
-                Self-Upgrade Target Repo (chat se Clone X Pro khud ko patch karta hai)
-              </label>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+                cursor: 'pointer',
+                fontSize: 11.5,
+                color: 'var(--text-secondary)',
+              }}
+            >
               <input
-                className="cx-input cx-mono"
-                placeholder="akashtyagi534-tech/clone-x-pro"
-                value={settings.selfUpgradeRepo || ''}
-                onChange={(e) => update({ selfUpgradeRepo: e.target.value.trim() })}
+                type="checkbox"
+                checked={advancedSelfUpgradeOpen}
+                onChange={(e) => setAdvancedSelfUpgradeOpen(e.target.checked)}
               />
-              <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                Default: akashtyagi534-tech/clone-x-pro · same GitHub PAT reuse hota hai · push se pehle
-                chat me Confirm button aata hai.
+              <span>Developer / Advanced · Self-Upgrade Target Repo</span>
+            </label>
+            {advancedSelfUpgradeOpen && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <input
+                  className="cx-input cx-mono"
+                  placeholder="Target Repo: owner/repo"
+                  value={settings.selfUpgradeRepo || ''}
+                  onChange={(e) => update({ selfUpgradeRepo: e.target.value.trim() })}
+                />
+                <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                  Optional. Set karne par chat se self-upgrade is repo par patch karega (same GitHub
+                  PAT). Push se pehle chat me Confirm button aata hai.
+                </div>
               </div>
-            </div>
+            )}
+
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
