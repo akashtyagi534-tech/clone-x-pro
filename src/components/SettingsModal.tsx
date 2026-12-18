@@ -195,17 +195,25 @@ export function SettingsModal({
   };
 
   const handleSaveAllKeys = () => {
-    const entries = Object.entries(draftKeys);
-    if (entries.length === 0) {
+    let savedCount = 0;
+    for (const row of UNIFIED_API_KEY_ROWS) {
+      const savedKey =
+        configs[row.providerId]?.keys?.find((k) => k.enabled && k.key.trim())?.key || '';
+      const draft = draftKeys[row.providerId];
+      const value = (draft !== undefined ? draft : savedKey).trim();
+      if (!value) continue;
+      if (value !== savedKey || draft !== undefined) {
+        onUpdateProviderKey?.(row.providerId, value);
+        savedCount += 1;
+      }
+    }
+    if (savedCount === 0) {
       setSaveAllNotice('Koi naya key nahi likha gaya.');
       setTimeout(() => setSaveAllNotice(null), 2200);
       return;
     }
-    for (const [providerId, rawKey] of entries) {
-      onUpdateProviderKey?.(providerId, rawKey.trim());
-    }
     setDraftKeys({});
-    setSaveAllNotice(`${entries.length} provider key(s) trimmed & saved ✓`);
+    setSaveAllNotice(`${savedCount} provider key(s) trimmed & saved ✓`);
     setTimeout(() => setSaveAllNotice(null), 2600);
   };
 
@@ -321,7 +329,7 @@ export function SettingsModal({
             <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
               Stored locally on your device only. Used for <strong>Push to GitHub</strong>, APK CI builds, and zero-key GitHub Pages deploy.
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
               <input
                 className="cx-input"
                 placeholder="GitHub Username"
@@ -434,7 +442,7 @@ export function SettingsModal({
                     update({ railway: { ...settings.railway, token: e.target.value } })
                   }
                 />
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
                   <input
                     className="cx-input"
                     placeholder="Railway Project ID"
@@ -499,7 +507,7 @@ export function SettingsModal({
                   value={deployTargets.renderApiKey}
                   onChange={(e) => updateDeployTargets({ renderApiKey: e.target.value })}
                 />
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
                   <input
                     className="cx-input"
                     placeholder="Render Service ID (srv-...)"
@@ -525,7 +533,7 @@ export function SettingsModal({
                   value={deployTargets.vercelToken}
                   onChange={(e) => updateDeployTargets({ vercelToken: e.target.value })}
                 />
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
                   <input
                     className="cx-input"
                     placeholder="Vercel Project Name / ID"
@@ -551,7 +559,7 @@ export function SettingsModal({
                   value={deployTargets.netlifyToken}
                   onChange={(e) => updateDeployTargets({ netlifyToken: e.target.value })}
                 />
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: 8 }}>
                   <input
                     className="cx-input"
                     placeholder="Netlify Site ID"
@@ -994,7 +1002,13 @@ export function SettingsModal({
                 update({ keystore: { ...settings.keystore, keystoreBase64: e.target.value } })
               }
             />
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+                gap: 6,
+              }}
+            >
               <input
                 className="cx-input"
                 placeholder="Key Alias"
@@ -1049,7 +1063,7 @@ export function SettingsModal({
           </div>
 
           {/* Sampling parameters */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
             <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12.5 }}>
               <span>Temperature ({settings.temperature.toFixed(1)})</span>
               <input

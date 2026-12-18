@@ -1262,7 +1262,10 @@ export function App({ initialUiMode }: AppProps) {
       googleConfig: configs.google,
       onActivateExistingKey: () => {
         clearRouteCooldown('provider:google');
-        setSelection({ providerId: 'google', modelId: 'gemini-2.5-flash' });
+        setSelection({
+          providerId: 'google',
+          modelId: configs.google?.selectedModelId || 'gemini-2.5-flash',
+        });
       },
       onActivateOAuthToken: (accessToken) => {
         clearRouteCooldown('provider:google');
@@ -1278,10 +1281,13 @@ export function App({ initialUiMode }: AppProps) {
             providerId: 'google',
             authMode: 'sign_in' as const,
             oauthToken: accessToken,
-            selectedModelId: 'gemini-2.5-flash',
+            selectedModelId: configs.google?.selectedModelId || 'gemini-2.5-flash',
           },
         }));
-        setSelection({ providerId: 'google', modelId: 'gemini-2.5-flash' });
+        setSelection({
+          providerId: 'google',
+          modelId: configs.google?.selectedModelId || 'gemini-2.5-flash',
+        });
       },
     });
     setGoogleAuthMsg(res.message);
@@ -1296,7 +1302,10 @@ export function App({ initialUiMode }: AppProps) {
 
   const handleSaveGeminiKeyFromModal = (apiKey: string) => {
     handleUpdateUnifiedApiKey('google', apiKey);
-    handleSwitchActiveEngine('google', 'gemini-2.5-flash');
+    handleSwitchActiveEngine(
+      'google',
+      configs.google?.selectedModelId || 'gemini-2.5-flash'
+    );
     setGoogleAuthMsg('Gemini key saved ✓ Auto-validating the best working model…');
   };
 
@@ -3314,23 +3323,6 @@ export function App({ initialUiMode }: AppProps) {
 
               <button
                 type="button"
-                className={`cx-badge ${geminiReady ? 'free' : 'warn'}`}
-                onClick={() => void handleConnectFreeGemini()}
-                style={{
-                  cursor: 'pointer',
-                  border: geminiReady
-                    ? '1px solid rgba(16, 185, 129, 0.45)'
-                    : '1px solid rgba(245, 158, 11, 0.45)',
-                  gap: 4,
-                }}
-                title={geminiReady ? 'Switch to Gemini 2.5 Flash' : '1-Tap Free Gemini Connect'}
-              >
-                {geminiReady ? <CheckCircle2 size={11} /> : <Sparkles size={11} />}
-                <span>{geminiReady ? 'Gemini Ready ✓' : 'Connect Gemini'}</span>
-              </button>
-
-              <button
-                type="button"
                 className="cx-copy-btn"
                 onClick={handleSignOutGoogle}
                 style={{ padding: '2px 7px', fontSize: 10.5 }}
@@ -3351,17 +3343,30 @@ export function App({ initialUiMode }: AppProps) {
                 <LogIn size={11} color="#38bdf8" />
                 <span>{googleSigningIn ? 'Signing in…' : 'Sign in with Gmail'}</span>
               </button>
-              <button
-                type="button"
-                className={`cx-badge ${geminiReady ? 'free' : 'connected'}`}
-                onClick={() => void handleConnectFreeGemini()}
-                style={{ cursor: 'pointer', border: '1px solid var(--accent-soft-border)', gap: 4 }}
-              >
-                {geminiReady ? <CheckCircle2 size={11} /> : <Sparkles size={11} />}
-                <span>{geminiReady ? 'Gemini Ready ✓' : 'Connect Gemini'}</span>
-              </button>
             </div>
           )}
+
+          {/* Single source of truth: ONE Gemini status indicator for the whole header */}
+          <button
+            type="button"
+            className={`cx-badge ${geminiReady ? 'free' : 'warn'}`}
+            onClick={() => void handleConnectFreeGemini()}
+            style={{
+              cursor: 'pointer',
+              gap: 4,
+              border: geminiReady
+                ? '1px solid rgba(16, 185, 129, 0.45)'
+                : '1px solid rgba(245, 158, 11, 0.45)',
+            }}
+            title={
+              geminiReady
+                ? 'Gemini connected · tap to switch/verify model'
+                : '1-Tap Free Gemini Connect'
+            }
+          >
+            {geminiReady ? <CheckCircle2 size={11} /> : <Sparkles size={11} />}
+            <span>{geminiReady ? 'Gemini Ready ✓' : 'Connect Gemini'}</span>
+          </button>
         </div>
       </header>
 
