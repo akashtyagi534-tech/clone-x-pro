@@ -95,6 +95,9 @@ export function detectSelfUpgradeIntent(
     /\b(modify|upgrade|update|fix|patch|customize|change)\s+yourself\b/,
     /\byour\s+own\s+(ui|code|theme|colors|features|interface|app)\b/,
     /\bclone\s*x\s*pro\s+(ke\s+andar|mein|ko)\b/,
+    /\bclone\s*x\s*pro\s+(me|par|ke\s+liye)\b/,
+    /khud\s+(ko\s+)?(update|upgrade|modify|fix|change|improve)/,
+    /\b(add|implement|new)\b.*\b(feature|screen|setting)\b.*\b(to|in)\b.*\b(clone\s*x\s*pro|yourself)\b/,
     /\bself[- ]?upgrade\b/,
   ];
 
@@ -462,11 +465,22 @@ export function resetAppThemeAndBackground(
   };
 }
 
-export function resolveSelfUpgradeTargetRepo(githubConfig: GitHubConfig): {
+export function resolveSelfUpgradeTargetRepo(
+  githubConfig: GitHubConfig,
+  selfRepo?: string
+): {
   owner: string;
   repo: string;
   slug: string;
 } {
+  const rawSelf = (selfRepo || '').trim();
+  if (rawSelf.includes('/')) {
+    const [selfOwner, selfName] = rawSelf.split('/').map((s) => s.trim());
+    if (selfOwner && selfName) {
+      return { owner: selfOwner, repo: selfName, slug: `${selfOwner}/${selfName}` };
+    }
+  }
+
   const rawUser = githubConfig.username.trim();
   const rawRepo = githubConfig.repo.trim();
 
@@ -650,6 +664,13 @@ export interface SelfUpgradeRunParams {
   onSaveCheckpoint?: (label: string, filesSnapshot: Record<string, GeneratedFile>) => void;
   onLog?: (level: 'info' | 'success' | 'warn' | 'error', msg: string) => void;
   onStatusUpdate: (status: SelfUpgradeStatus, contentMd?: string) => void;
+  /** Optional human-in-the-loop gate before any commit/push happens. */
+  requestPushConfirmation?: (info: {
+    repoSlug: string;
+    branchName: string;
+    changedFiles: string[];
+    summaryMarkdown: string;
+  }) => Promise<boolean>;
 }
 
 export async function verifySelfUpgradePreFlight(params: {
@@ -956,9 +977,13 @@ export async function runChatSelfUpgradePipeline(
     onSaveCheckpoint,
     onLog,
     onStatusUpdate,
+    requestPushConfirmation,
   } = params;
 
-  const { owner, repo, slug: repoSlug } = resolveSelfUpgradeTargetRepo(githubConfig);
+  const { owner, repo, slug: repoSlug } = resolveSelfUpgradeTargetRepo(
+    githubConfig,
+    settings.selfUpgradeRepo
+  );
   const token = githubConfig.token.trim();
 
   const log = (level: 'info' | 'success' | 'warn' | 'error', msg: string) => {
@@ -1102,8 +1127,57 @@ export async function runChatSelfUpgradePipeline(
   });
   let currentFiles: Record<string, string> = { ...updatedFiles };
 
-  // 4. Create isolated temp branch self-upgrade/<timestamp> from main
+  let changedOnly: Record<string, string> = {};
+  for (const [p, content] of Object.entries(currentFiles)) {
+    if (originalFiles[p] !== content) changedOnly[p] = content;
+  }
+
+  // 4. Human confirmation gate: show changed files before any commit/push.
   const branchName = `self-upgrade/${Date.now()}`;
+  if (requestPushConfirmation) {
+    emitStatus({
+      kind: 'code',
+      stage: 'awaiting-confirm',
+      stageLabel: 'Ready to push: review the changed files and confirm',
+      repoSlug,
+      branchName,
+      selectedFiles: targetPaths,
+      checkpointNote,
+      diffs,
+    });
+    const changedFiles = Object.keys(changedOnly);
+    const summaryMarkdown = [
+      ...diffs.map(
+        (d) =>
+          `- \`${d.path}\` (+${d.lines.filter((l) => l.type === 'add').length} / -${
+            d.lines.filter((l) => l.type === 'remove').length
+          })`
+      ),
+      `**${changedFiles.length} file(s) changed** → \`${repoSlug}\` (${branchName})`,
+    ].join('\n');
+    const approved = await requestPushConfirmation({
+      repoSlug,
+      branchName,
+      changedFiles,
+      summaryMarkdown,
+    });
+    if (!approved) {
+      const cancelled: SelfUpgradeStatus = {
+        kind: 'code',
+        stage: 'cancelled',
+        stageLabel: 'Push cancelled by user — nothing was changed on GitHub',
+        repoSlug,
+        branchName,
+        selectedFiles: targetPaths,
+        checkpointNote,
+        diffs,
+      };
+      emitStatus(cancelled);
+      return cancelled;
+    }
+  }
+
+  // 5. Create isolated temp branch self-upgrade/<timestamp> from main
   emitStatus({
     kind: 'code',
     stage: 'branch',
@@ -1131,11 +1205,6 @@ export async function runChatSelfUpgradePipeline(
     throw new Error(
       `Failed to create branch ${branchName}: ${createRefRes.data.message || `HTTP ${createRefRes.status}`}`
     );
-  }
-
-  let changedOnly: Record<string, string> = {};
-  for (const [p, content] of Object.entries(currentFiles)) {
-    if (originalFiles[p] !== content) changedOnly[p] = content;
   }
 
   let committed = await commitPatchedFilesToBranch({

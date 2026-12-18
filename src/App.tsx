@@ -136,6 +136,7 @@ import {
   buildTutorSystemPrompt,
   buildVideoTimelinePromptAddon,
   detectAmbiguousBuildPrompt,
+  detectPipelineChooser,
   expandBeginnerIdeaToBuildPrompt,
   extractVideoKeyFrames,
   fileToImageAttachment,
@@ -192,6 +193,7 @@ import {
 } from './lib/projectMemory';
 import { healProviderModelSelection } from './lib/modelHealing';
 import { buildFlutterProjectPrompt } from './lib/flutterScaffold';
+import { truncateAtWord } from './lib/textUtils';
 import {
   abortTermuxRun,
   isSafeTermuxCommand,
@@ -434,6 +436,7 @@ export function App({ initialUiMode }: AppProps) {
     assistantMsgId: string;
     threadId: string;
   } | null>(null);
+  const selfUpgradeConfirmRef = useRef<((approved: boolean) => void) | null>(null);
   const termuxAbortRef = useRef<AbortController | null>(null);
   const activeTermuxRunRef = useRef<{
     runId: string;
@@ -1560,6 +1563,13 @@ export function App({ initialUiMode }: AppProps) {
     }
   };
 
+  // Resolves the human-in-the-loop gate before a self-upgrade pushes to GitHub.
+  const handleConfirmSelfUpgradePush = (confirmed: boolean) => {
+    const resolver = selfUpgradeConfirmRef.current;
+    selfUpgradeConfirmRef.current = null;
+    resolver?.(confirmed);
+  };
+
   // Resume the interrupted self-upgrade as soon as a PAT is saved.
   useEffect(() => {
     const pending = pendingSelfUpgradeRef.current;
@@ -1746,6 +1756,42 @@ export function App({ initialUiMode }: AppProps) {
     } else if (slashAction.command === 'build') {
       modeToRun = 'agent-pipeline';
     }
+
+    // Typed follow-up to an unanswered Web/Flutter/Guide choice card ("ha flutter me banao").
+    let followUpContextPrompt = '';
+    if (!options?.replaceAssistantMsgId && activeThread) {
+      const pendingChoiceMsg = [...activeThread.messages]
+        .reverse()
+        .find((m) => m.clarificationCard && !m.clarificationCard.selectedOptionId);
+      if (pendingChoiceMsg?.clarificationCard) {
+        const lowerInput = trimmedInput.toLowerCase();
+        const wantsFlutter = /\b(flutter|apk|android app|dart)\b/.test(lowerInput);
+        const wantsWeb = /\b(web|html|browser|preview)\b/.test(lowerInput);
+        const wantsGuide =
+          !wantsFlutter && !wantsWeb && /\b(guide|steps?|samjha|explain|sirf|code only|plan)\b/.test(lowerInput);
+        if (wantsFlutter || wantsWeb || wantsGuide) {
+          followUpContextPrompt = pendingChoiceMsg.clarificationCard.originalPrompt;
+          modeToRun = wantsGuide ? 'chat' : 'agent-pipeline';
+          options = {
+            ...(options || {}),
+            replaceAssistantMsgId: pendingChoiceMsg.id,
+            skipClarification: true,
+            targetStackOverride: wantsFlutter ? 'flutter' : 'html5',
+          };
+          createOrUpdateThreadMessage(activeThread.id, pendingChoiceMsg.id, {
+            clarificationCard: {
+              ...pendingChoiceMsg.clarificationCard,
+              selectedOptionId: wantsFlutter ? 'route:flutter' : wantsWeb ? 'route:web' : 'route:guide',
+              selectedLabel: wantsFlutter
+                ? 'Flutter App (typed)'
+                : wantsWeb
+                  ? 'Web App (typed)'
+                  : 'Step Guide (typed)',
+            },
+          });
+        }
+      }
+    }
     // Chat-box Termux execution: `$ ls`, `! pnpm test`, `/run …`, `/termux …`
     const termuxMatch = /^(?:\$|!|\/run|\/termux)\s+([\s\S]+)$/i.exec(trimmedInput);
     if (termuxMatch && termuxConfig.token.trim() && !isSendingRef.current && !streamingMsgId) {
@@ -1879,7 +1925,7 @@ export function App({ initialUiMode }: AppProps) {
       !selfIntent.isSelfUpgrade &&
       !hasAttachedMedia &&
       (modeToRun === 'agent-pipeline' || (!easyGuideIntent && looksLikeAppBuildRequest(trimmedInput)))
-        ? detectAmbiguousBuildPrompt(trimmedInput, askFirstMode)
+        ? detectPipelineChooser(trimmedInput) || detectAmbiguousBuildPrompt(trimmedInput, askFirstMode)
         : null;
 
     if (clarificationCard && !isSendingRef.current && !streamingMsgId) {
@@ -1896,7 +1942,7 @@ export function App({ initialUiMode }: AppProps) {
       const qAssistantMsg: ChatMessage = {
         id: `m_a_${qNow + 1}`,
         role: 'assistant',
-        content: 'Bas ek option choose karein — select karte hi 11-Agent Builder turant app banana shuru kar dega!',
+        content: 'Bas ek option choose karein — select karte hi build turant shuru ho jayega!',
         createdAt: qNow + 1,
         mode: 'agent-pipeline',
         providerId: selection.providerId,
@@ -1917,7 +1963,7 @@ export function App({ initialUiMode }: AppProps) {
         setThreads((prev) => [
           {
             id: targetTid,
-            title: trimmedInput.slice(0, 48),
+            title: truncateAtWord(trimmedInput, 48),
             createdAt: qNow,
             updatedAt: qNow,
             messages: [qUserMsg, qAssistantMsg],
@@ -1958,7 +2004,7 @@ export function App({ initialUiMode }: AppProps) {
           ? `${createScreenshotClonePrompt(activeShot.name, trimmedInput, settings.targetStack)}${videoAddon}${docsAddon}`
           : expandedEasy
             ? `${expandedEasy.expandedPrompt}${videoAddon}${docsAddon}`
-            : `${trimmedInput}${hasAttachedMedia && !trimmedInput ? 'Please analyze the attached media carefully and provide clear fixes or next steps.' : ''}${videoAddon}${docsAddon}`;
+            : `${followUpContextPrompt ? `${followUpContextPrompt}\n\nFollow-up: ` : ''}${trimmedInput}${hasAttachedMedia && !trimmedInput ? 'Please analyze the attached media carefully and provide clear fixes or next steps.' : ''}${videoAddon}${docsAddon}`;
 
     const trimmed = effectiveUserPrompt.trim();
     if (!trimmed || isSendingRef.current || streamingMsgId) return;
@@ -2106,12 +2152,12 @@ export function App({ initialUiMode }: AppProps) {
         id: targetThreadId,
         title:
           modeToRun === 'clone-app'
-            ? `Clone: ${(cloneBlueprint?.appName || trimmedInput || 'App').slice(0, 36)}`
+            ? `Clone: ${truncateAtWord(cloneBlueprint?.appName || trimmedInput || 'App', 36)}`
             : modeToRun === 'agent-pipeline'
-              ? `11-Agent: ${trimmed.slice(0, 36)}`
+              ? `Build: ${truncateAtWord(trimmed, 40)}`
               : modeToRun === 'fix-code'
-                ? `Fix: ${trimmed.slice(0, 40)}`
-                : trimmed.slice(0, 48),
+                ? `Fix: ${truncateAtWord(trimmed, 40)}`
+                : truncateAtWord(trimmed, 48),
         createdAt: now,
         updatedAt: now,
         messages: [userMsg, placeholderAssistant],
@@ -2156,7 +2202,7 @@ export function App({ initialUiMode }: AppProps) {
             ? {
                 ...t,
                 updatedAt: now,
-                title: t.messages.length === 0 ? displayUserContent.slice(0, 48) : t.title,
+                title: t.messages.length === 0 ? truncateAtWord(displayUserContent, 48) : t.title,
                 messages: [...t.messages, userMsg, placeholderAssistant],
               }
             : t
@@ -2204,7 +2250,10 @@ export function App({ initialUiMode }: AppProps) {
       }
 
       if (selfIntent.isSelfUpgrade) {
-        const targetRepoSlug = resolveSelfUpgradeTargetRepo(githubConfig).slug;
+        const targetRepoSlug = resolveSelfUpgradeTargetRepo(
+          githubConfig,
+          settings.selfUpgradeRepo
+        ).slug;
         if (selfIntent.kind === 'set-bg' && attachedImgs.length > 0) {
           const targetImg = attachedImgs[0];
           const bgRes = await setAppBackgroundFromImage({
@@ -2300,7 +2349,42 @@ export function App({ initialUiMode }: AppProps) {
             onModelAutoSwitched: handleModelAutoSwitched,
             onSaveCheckpoint: (label, snapFiles) => handleSaveCheckpoint(label, snapFiles),
             onLog: (level, msg) => handleAppendLog('GitHub', level, msg),
+            requestPushConfirmation: (info) =>
+              new Promise<boolean>((resolve) => {
+                let settled = false;
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                const onAbort = () => finish(false);
+                const finish = (approved: boolean) => {
+                  if (settled) return;
+                  settled = true;
+                  if (timer) clearTimeout(timer);
+                  controller.signal.removeEventListener('abort', onAbort);
+                  if (selfUpgradeConfirmRef.current === finish) {
+                    selfUpgradeConfirmRef.current = null;
+                  }
+                  resolve(approved);
+                };
+                timer = setTimeout(() => finish(false), 5 * 60_000);
+                selfUpgradeConfirmRef.current = finish;
+                controller.signal.addEventListener('abort', onAbort, { once: true });
+                handleAppendLog(
+                  'GitHub',
+                  'info',
+                  `Confirm push: ${info.changedFiles.length} file(s) → ${info.repoSlug} (${info.branchName})`
+                );
+              }),
             onStatusUpdate: (selfUpgrade, contentMd) => {
+              if (selfUpgrade.apkDownloadUrl && selfUpgrade.stage === 'done') {
+                setOtaUpdate({
+                  hasUpdate: true,
+                  latestVersion: `v${APP_VERSION} (self-upgrade)`,
+                  releaseUrl: selfUpgrade.ciRunUrl || selfUpgrade.apkDownloadUrl,
+                  apkUrl: selfUpgrade.apkDownloadUrl,
+                  releaseNotes:
+                    'Clone X Pro self-upgrade build ready. Tap Update to install in place.',
+                });
+                setOtaDismissed(false);
+              }
               createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
                 selfUpgrade,
                 ...(contentMd ? { content: contentMd } : {}),
@@ -2853,7 +2937,7 @@ export function App({ initialUiMode }: AppProps) {
             stage: 'needs-pat',
             stageLabel:
               'GitHub PAT invalid ya permissions missing hain — neeche naya token paste karke Save karein',
-            repoSlug: resolveSelfUpgradeTargetRepo(githubConfig).slug,
+            repoSlug: resolveSelfUpgradeTargetRepo(githubConfig, settings.selfUpgradeRepo).slug,
           },
         });
       } else {
@@ -3616,10 +3700,20 @@ export function App({ initialUiMode }: AppProps) {
                 );
                 if (!buildPrompt) return;
                 setThreads(nextThreads);
-                void runPrompt(buildPrompt, 'agent-pipeline', {
+                const isGuide = option.id === 'route:guide';
+                const stackOverride: TargetStack | undefined =
+                  option.id === 'route:flutter'
+                    ? 'flutter'
+                    : option.id === 'route:web'
+                      ? 'html5'
+                      : undefined;
+                void runPrompt(buildPrompt, isGuide ? 'chat' : 'agent-pipeline', {
                   replaceAssistantMsgId: messageId,
                   skipClarification: true,
-                  initialAssistantContent: `Building ${option.title}...`,
+                  targetStackOverride: stackOverride,
+                  initialAssistantContent: isGuide
+                    ? `Preparing guide: ${option.title}...`
+                    : `Building ${option.title}...`,
                 });
               }}
               onInjectGeneratedImage={(file) => {
@@ -3639,6 +3733,7 @@ export function App({ initialUiMode }: AppProps) {
               onInstallSelfUpgradeApk={handleInstallSelfUpgradeApk}
               onAutoFixBuildError={(actionsUrl) => void handleAutoFixBuildError(actionsUrl)}
               onResumePipeline={handleResumePipeline}
+              onConfirmSelfUpgradePush={handleConfirmSelfUpgradePush}
               onTermuxRun={(msg) => {
                 if (msg.termuxExec && activeThreadId) {
                   void runTermuxInCard(

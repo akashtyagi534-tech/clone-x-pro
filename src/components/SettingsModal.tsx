@@ -358,6 +358,21 @@ export function SettingsModal({
                 onChange={(e) => updateGh({ token: e.target.value })}
               />
             </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <label style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                Self-Upgrade Target Repo (chat se Clone X Pro khud ko patch karta hai)
+              </label>
+              <input
+                className="cx-input cx-mono"
+                placeholder="akashtyagi534-tech/clone-x-pro"
+                value={settings.selfUpgradeRepo || ''}
+                onChange={(e) => update({ selfUpgradeRepo: e.target.value.trim() })}
+              />
+              <div style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                Default: akashtyagi534-tech/clone-x-pro · same GitHub PAT reuse hota hai · push se pehle
+                chat me Confirm button aata hai.
+              </div>
+            </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"

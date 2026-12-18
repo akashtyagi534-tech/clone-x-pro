@@ -425,11 +425,13 @@ export type SelfUpgradeStage =
   | 'preflight'
   | 'tree'
   | 'patching'
+  | 'awaiting-confirm'
   | 'branch'
   | 'ci'
   | 'healing'
   | 'merging'
   | 'done'
+  | 'cancelled'
   | 'theme-applied'
   | 'bg-applied'
   | 'theme-reset'
@@ -711,6 +713,8 @@ export interface AppSettings {
   thinkingLevel: ThinkingLevel;
   targetStack: TargetStack;
   flutterConfig?: FlutterProjectConfig;
+  /** Repo that chat-driven self-upgrade patches (defaults to Clone X Pro itself). */
+  selfUpgradeRepo?: string;
   themePreset: ThemePreset;
   customTheme?: CustomThemeConfig;
   railway: RailwayConfig;

@@ -3,7 +3,10 @@ import { createElement } from 'react';
 import { renderToString } from 'react-dom/server';
 import { ChatMessageView } from '../src/components/ChatMessageView';
 import { composeUnifiedAgentSystemPrompt } from '../src/lib/aiTeams';
+import { detectPipelineChooser } from '../src/lib/mediaAnalyzer';
+import { truncateAtWord } from '../src/lib/textUtils';
 import {
+  detectSelfUpgradeIntent,
   resolveSelfUpgradeTargetRepo,
   runChatSelfUpgradePipeline,
 } from '../src/lib/selfUpgrade';
@@ -20,6 +23,53 @@ describe('Self-upgrading AI app setup guide', () => {
     expect(
       resolveSelfUpgradeTargetRepo({ ...EMPTY_GITHUB, repo: 'my-fork/clone-x-pro' }).slug
     ).toBe('my-fork/clone-x-pro');
+    // Explicit self-upgrade repo setting wins over the push repo.
+    expect(
+      resolveSelfUpgradeTargetRepo(
+        { ...EMPTY_GITHUB, username: 'pushowner', repo: 'pushrepo' },
+        'selfowner/selfrepo'
+      ).slug
+    ).toBe('selfowner/selfrepo');
+  });
+
+  it('detects self-upgrade intent for natural Hinglish and English phrasings', () => {
+    expect(detectSelfUpgradeIntent('app ko khud upgrade karo').isSelfUpgrade).toBe(true);
+    expect(detectSelfUpgradeIntent('add a new feature to Clone X Pro').isSelfUpgrade).toBe(true);
+    expect(detectSelfUpgradeIntent('Clone X Pro me ek setting add karo').isSelfUpgrade).toBe(true);
+    expect(detectSelfUpgradeIntent('khud ko improve karo').isSelfUpgrade).toBe(true);
+    expect(detectSelfUpgradeIntent('weather app banao').isSelfUpgrade).toBe(false);
+    expect(detectSelfUpgradeIntent('hello kaise ho').isSelfUpgrade).toBe(false);
+  });
+
+  it('shows the Web / Flutter / Guide choice card only for ambiguous build ideas', () => {
+    const gameCard = detectPipelineChooser('koi mini game banao');
+    expect(gameCard).not.toBeNull();
+    expect(gameCard!.options.map((o) => o.id)).toEqual(['route:web', 'route:flutter', 'route:guide']);
+    expect(gameCard!.options[0].title).toContain('Web App');
+    expect(gameCard!.options[1].title).toContain('Flutter App');
+    expect(gameCard!.options[2].title).toContain('Step Guide');
+
+    const ideaCard = detectPipelineChooser('ek app idea');
+    expect(ideaCard).not.toBeNull();
+
+    // Specific domains or long descriptions skip the chooser.
+    expect(detectPipelineChooser('weather app banao')).toBeNull();
+    expect(
+      detectPipelineChooser(
+        'ek dark theme security guard app banao jisme incident list aur filters hon'
+      )
+    ).toBeNull();
+    expect(detectPipelineChooser('hello kaise ho')).toBeNull();
+  });
+
+  it('truncates thread titles at word boundaries instead of cutting mid-word', () => {
+    const title = truncateAtWord('Ek clean dark-theme Security Guard app banao with alerts', 28);
+    expect(title.endsWith('…')).toBe(true);
+    expect(title).not.toMatch(/\s…$/);
+    expect('Ek clean dark-theme Security Guard'.startsWith(title.replace('…', '').trimEnd())).toBe(
+      true
+    );
+    expect(truncateAtWord('Short title', 48)).toBe('Short title');
   });
 
   it('returns a needs-pat status (no raw error) when no GitHub PAT is configured', async () => {

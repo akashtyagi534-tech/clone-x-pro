@@ -477,6 +477,13 @@ export function looksLikeAppBuildRequest(text: string): boolean {
   );
 }
 
+const SPECIFIC_APP_DOMAIN_RE =
+  /\b(calculator|racing|car|bike|shooter|space|snake|ludo|chess|sudoku|2048|flappy|runner|puzzle|quiz|flashcard|dukan|bill|billing|khata|gst|invoice|expense|budget|todo|notes|timer|pomodoro|weather|chat|music|player|camera|scanner|clone|crm|store|shop|fitness|habit)\b/i;
+
+function hasSpecificAppDomain(lower: string): boolean {
+  return SPECIFIC_APP_DOMAIN_RE.test(lower);
+}
+
 /**
  * Returns an interactive 3-option Clarification Card when an app/game build request is too vague
  * (e.g., "mini game bamo", "app banao", "game banao"), or when Ask-First mode is enabled.
@@ -490,10 +497,7 @@ export function detectAmbiguousBuildPrompt(
   if (!clean || !looksLikeAppBuildRequest(clean)) return null;
 
   // Specific nouns/mechanics already indicate what the user wants — skip clarification unless forced
-  const hasSpecificDomain =
-    /\b(calculator|racing|car|bike|shooter|space|snake|ludo|chess|sudoku|2048|flappy|runner|puzzle|quiz|flashcard|dukan|bill|billing|khata|gst|invoice|expense|budget|todo|notes|timer|pomodoro|weather|chat|music|player|camera|scanner|clone|crm|store|shop|fitness|habit)\b/i.test(
-      lower
-    );
+  const hasSpecificDomain = hasSpecificAppDomain(lower);
   const words = lower.split(/\s+/).filter(Boolean);
   if (!forceAskFirst && (hasSpecificDomain || words.length >= 6)) {
     return null;
@@ -557,6 +561,43 @@ export function detectAmbiguousBuildPrompt(
         subtitle: 'Timed MCQs, live score & answer review',
         expandedPromptDetail:
           'App Type: Interactive Quiz & Study app with countdown timer per question, progress bar, instant explanation feedback, high score tracking, and Play Again.',
+      },
+    ],
+  };
+}
+
+/**
+ * Interactive Smart-Router choice card for short/ambiguous build ideas:
+ * lets the user pick Web (instant preview), Flutter (APK) or a text-only guide.
+ */
+export function detectPipelineChooser(promptText: string): ClarificationQuestionCard | null {
+  const clean = promptText.trim();
+  if (!clean || !looksLikeAppBuildRequest(clean)) return null;
+  const lower = clean.toLowerCase();
+  const words = lower.split(/\s+/).filter(Boolean);
+  if (hasSpecificAppDomain(lower) || words.length >= 7) return null;
+
+  return {
+    question: `"${clean}" ke liye kya banayein? Ek option chunein:`,
+    originalPrompt: clean,
+    options: [
+      {
+        id: 'route:web',
+        title: '🌐 Web App (Instant Preview)',
+        subtitle: 'HTML + CSS + JS · turant in-app preview',
+        expandedPromptDetail: `Build a polished, responsive Web/HTML app for: ${clean}. Produce a complete index.html (plus styles.css/app.js if useful), mobile-first dark UI, working interactions, zero placeholder code.`,
+      },
+      {
+        id: 'route:flutter',
+        title: '📱 Flutter App (Android APK)',
+        subtitle: 'Material 3 Dart app · GitHub Actions APK',
+        expandedPromptDetail: `Build a complete Flutter Material 3 Android app for: ${clean}. Include pubspec.yaml, lib/main.dart, theme, screens/widgets/services, AndroidManifest with INTERNET permission and a Flutter APK workflow.`,
+      },
+      {
+        id: 'route:guide',
+        title: '📖 Sirf Step Guide / Code',
+        subtitle: 'No build · concise explanation + snippets',
+        expandedPromptDetail: `Give a concise step-by-step implementation guide with key code snippets (no full project) for: ${clean}.`,
       },
     ],
   };

@@ -65,6 +65,7 @@ interface ChatMessageViewProps {
   onInstallSelfUpgradeApk?: (apkUrl: string) => void;
   onAutoFixBuildError?: (actionsUrl: string) => void;
   onResumePipeline?: (message: ChatMessage, stepNumber: number) => void;
+  onConfirmSelfUpgradePush?: (confirmed: boolean) => void;
   onTermuxRun?: (message: ChatMessage) => void;
   onTermuxAbort?: (message: ChatMessage) => void;
 }
@@ -466,6 +467,7 @@ export function ChatMessageView({
   onInstallSelfUpgradeApk,
   onAutoFixBuildError,
   onResumePipeline,
+  onConfirmSelfUpgradePush,
   onTermuxRun,
   onTermuxAbort,
 }: ChatMessageViewProps) {
@@ -1027,9 +1029,13 @@ export function ChatMessageView({
             su.stage === 'theme-applied' ||
             su.stage === 'bg-applied' ||
             su.stage === 'theme-reset';
-          const isWarnStage = su.stage === 'needs-pat';
+          const isWarnStage =
+            su.stage === 'needs-pat' ||
+            su.stage === 'awaiting-confirm' ||
+            su.stage === 'cancelled';
           const isErrStage = su.stage === 'error';
-          const showSevenStages = su.kind === 'code' && su.stage !== 'needs-pat';
+          const showSevenStages =
+            su.kind === 'code' && su.stage !== 'needs-pat' && su.stage !== 'cancelled';
 
           const pipelineSteps: Array<{ key: string; label: string }> = [
             { key: 'preflight', label: 'Pre-flight (PAT & repo check)' },
@@ -1045,6 +1051,7 @@ export function ChatMessageView({
             preflight: 0,
             tree: 1,
             patching: 2,
+            'awaiting-confirm': 3,
             branch: 3,
             ci: 4,
             healing: 5,
@@ -1336,6 +1343,43 @@ export function ChatMessageView({
                       </div>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {su.stage === 'awaiting-confirm' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: 9,
+                    borderRadius: 9,
+                    background: 'rgba(245, 158, 11, 0.08)',
+                    border: '1px solid rgba(245, 158, 11, 0.3)',
+                  }}
+                >
+                  <span style={{ fontSize: 11.5, color: '#fbbf24', flex: '1 1 150px' }}>
+                    Review the diff above. Confirm karne par hi GitHub par push hoga.
+                  </span>
+                  <button
+                    type="button"
+                    className="cx-primary-btn"
+                    style={{ padding: '6px 12px', fontSize: 12 }}
+                    disabled={!onConfirmSelfUpgradePush}
+                    onClick={() => onConfirmSelfUpgradePush?.(true)}
+                  >
+                    <GitCommit size={13} /> Confirm Push to GitHub
+                  </button>
+                  <button
+                    type="button"
+                    className="cx-secondary-btn"
+                    style={{ padding: '6px 12px', fontSize: 12 }}
+                    disabled={!onConfirmSelfUpgradePush}
+                    onClick={() => onConfirmSelfUpgradePush?.(false)}
+                  >
+                    Cancel
+                  </button>
                 </div>
               )}
 

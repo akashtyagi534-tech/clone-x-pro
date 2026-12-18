@@ -155,6 +155,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   thinkingLevel: 'high',
   targetStack: 'html5',
   flutterConfig: { ...DEFAULT_FLUTTER_CONFIG },
+  selfUpgradeRepo: 'akashtyagi534-tech/clone-x-pro',
   appLanguage: 'hinglish',
   translateRepliesWithAi: true,
   themePreset: 'obsidian-pro',
