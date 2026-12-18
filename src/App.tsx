@@ -1050,8 +1050,23 @@ export function App({ initialUiMode }: AppProps) {
     );
   };
 
-  const handleUpdateEnvVars = (nextVars: SecretEnvVar[]) => {
-    setWorkspaces((prev) =>
+  // Resume a failed pipeline: generated files are already in the workspace, so the rerun
+  // skips them and continues from the step that stopped.
+  const handleResumePipeline = (msg: ChatMessage, stepNumber: number) => {
+    if (isSendingRef.current || streamingMsgId) return;
+    const prompt = msg.pipelinePrompt?.trim();
+    if (!prompt) return;
+    handleAppendLog('AI', 'info', `Resuming pipeline from step ${stepNumber}…`);
+    void runPrompt(
+      prompt,
+      msg.mode && ['agent-pipeline', 'clone-app', 'fix-code'].includes(msg.mode)
+        ? msg.mode
+        : 'agent-pipeline',
+      { replaceAssistantMsgId: msg.id, skipClarification: true }
+    );
+  };
+
+  const handleUpdateEnvVars = (nextVars: SecretEnvVar[]) => {    setWorkspaces((prev) =>
       prev.map((ws) => (ws.id === activeWorkspaceId ? { ...ws, envVars: nextVars } : ws))
     );
   };
@@ -2443,6 +2458,7 @@ export function App({ initialUiMode }: AppProps) {
 
         // Live execution header state (elapsed timer, tool calls, thoughts, status label)
         createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+          pipelinePrompt: safePipelinePrompt,
           pipelineMeta: {
             startedAt: pipeStarted,
             toolCalls: 0,
@@ -3622,6 +3638,7 @@ export function App({ initialUiMode }: AppProps) {
               onSaveGitHubPat={handleSaveGitHubPatFromCard}
               onInstallSelfUpgradeApk={handleInstallSelfUpgradeApk}
               onAutoFixBuildError={(actionsUrl) => void handleAutoFixBuildError(actionsUrl)}
+              onResumePipeline={handleResumePipeline}
               onTermuxRun={(msg) => {
                 if (msg.termuxExec && activeThreadId) {
                   void runTermuxInCard(

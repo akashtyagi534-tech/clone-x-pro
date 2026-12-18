@@ -64,6 +64,7 @@ interface ChatMessageViewProps {
   onSaveGitHubPat?: (token: string) => void;
   onInstallSelfUpgradeApk?: (apkUrl: string) => void;
   onAutoFixBuildError?: (actionsUrl: string) => void;
+  onResumePipeline?: (message: ChatMessage, stepNumber: number) => void;
   onTermuxRun?: (message: ChatMessage) => void;
   onTermuxAbort?: (message: ChatMessage) => void;
 }
@@ -464,6 +465,7 @@ export function ChatMessageView({
   onSaveGitHubPat,
   onInstallSelfUpgradeApk,
   onAutoFixBuildError,
+  onResumePipeline,
   onTermuxRun,
   onTermuxAbort,
 }: ChatMessageViewProps) {
@@ -927,6 +929,37 @@ export function ChatMessageView({
                 );
               })}
             </div>
+
+            {!isStreaming && onResumePipeline && message.pipelinePrompt && (() => {
+              const erroredIdx = message.agentSteps.findIndex((s) => s.status === 'error');
+              if (erroredIdx === -1) return null;
+              return (
+                <div
+                  style={{
+                    marginTop: 8,
+                    paddingTop: 8,
+                    borderTop: '1px solid var(--border-subtle)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <span style={{ fontSize: 11.5, color: '#fbbf24' }}>
+                    ⚠ Step {erroredIdx + 1} failed — generated files safe hain.
+                  </span>
+                  <button
+                    type="button"
+                    className="cx-primary-btn"
+                    style={{ fontSize: 12, padding: '6px 10px' }}
+                    onClick={() => onResumePipeline(message, erroredIdx + 1)}
+                  >
+                    <RotateCcw size={12} /> Resume from Step {erroredIdx + 1}
+                  </button>
+                </div>
+              );
+            })()}
 
             {!isStreaming &&
               message.agentSteps.some((s) => s.status === 'done' || s.status === 'passed') && (

@@ -1632,9 +1632,9 @@ export function buildAutoFailoverCandidates(params: {
         }
       : {
           google: 100,
-          groq: 90,
-          deepseek: 80,
-          openrouter: 70,
+          openrouter: 90,
+          groq: 80,
+          deepseek: 70,
           huggingface: 60,
           mistral: 50,
           nvidia: 40,

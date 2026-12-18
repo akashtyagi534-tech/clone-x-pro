@@ -229,7 +229,7 @@ describe('Model self-healing & live validation', () => {
     ).toBe(true);
   });
 
-  it('prioritizes configured keyed providers Google → Groq → DeepSeek → OpenRouter → Hugging Face before keyless Pollinations', () => {
+  it('prioritizes configured keyed providers Google → OpenRouter → Groq → DeepSeek → Hugging Face before keyless Pollinations', () => {
     const ids = ['pollinations', 'google', 'groq', 'deepseek', 'openrouter', 'huggingface'];
     const providersById: Record<string, CatalogProvider> = {};
     for (const id of ids) {
@@ -260,9 +260,9 @@ describe('Model self-healing & live validation', () => {
     expect(chain[0].provider.id).toBe('pollinations');
     expect(chain.slice(1, 6).map((c) => c.provider.id)).toEqual([
       'google',
+      'openrouter',
       'groq',
       'deepseek',
-      'openrouter',
       'huggingface',
     ]);
   });

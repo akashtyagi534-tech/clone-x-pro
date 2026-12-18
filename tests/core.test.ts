@@ -1522,8 +1522,8 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
     ).toBe(false);
     expect(cands.map((c) => c.provider.id).slice(0, 4)).toEqual([
       'google',
-      'groq',
       'openrouter',
+      'groq',
       'huggingface',
     ]);
 
@@ -1592,8 +1592,8 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
       expect(calledUrls.some((u) => u.includes('127.0.0.1') || u.includes('localhost'))).toBe(false);
       const chatCalls = calledUrls.filter((u) => !u.endsWith('/models'));
       expect(chatCalls[0]).toContain('generativelanguage.googleapis.com');
-      expect(chatCalls[1]).toContain('groq.com');
-      expect(chatCalls[2]).toContain('openrouter.ai');
+      expect(chatCalls[1]).toContain('openrouter.ai');
+      expect(chatCalls[2]).toContain('groq.com');
       expect(chatCalls[3]).toContain('router.huggingface.co');
       expect(chatCalls[4]).toContain('text.pollinations.ai');
 

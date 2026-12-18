@@ -99,6 +99,7 @@ describe('Antigravity-style chunked generation engine', () => {
       settings: DEFAULT_SETTINGS,
       primaryProviderId: 'testai',
       primaryModelId: 'test-model',
+      pacingDelayMs: 0,
       signal: new AbortController().signal,
       onUpdateConfig: () => {},
       onStepsUpdate: (steps) => {
@@ -119,18 +120,19 @@ describe('Antigravity-style chunked generation engine', () => {
     expect(stepNames.some((n) => n.includes('Step 1/4 · Plan'))).toBe(true);
     expect(stepNames.some((n) => n.includes('Step 2/4 · Core Files'))).toBe(true);
     expect(stepNames.some((n) => n.includes('Step 3/4 · Features & Logic'))).toBe(true);
-    expect(stepNames.some((n) => n.includes('Step 4/4 · Verify & Wire'))).toBe(true);
+    expect(stepNames.some((n) => n.includes('Done · Verify & Repair'))).toBe(true);
 
     // Step 1 is capped to a compact plan budget.
     const planPayload = JSON.parse(chatBodies[0]);
     expect(planPayload.max_tokens).toBe(900);
 
-    // Build batches are capped (2-3 files per call) and never resend full old file content.
-    const secondBatchPayload = JSON.parse(chatBodies[2]);
-    const secondBatchText = JSON.stringify(secondBatchPayload);
-    expect(secondBatchText).not.toContain('UNIQUE_MARKER_2');
-    expect(secondBatchText).toContain('batch2.html');
-    expect(secondBatchPayload.max_tokens).toBeLessThanOrEqual(6000);
+    // Build batches are capped (1-2 files per call) and never resend the whole codebase:
+    // the last call may include at most 2 previously written file contents as edit targets.
+    const lastPayload = JSON.parse(chatBodies[chatBodies.length - 1]);
+    const lastText = JSON.stringify(lastPayload);
+    const markerMatches = lastText.match(/UNIQUE_MARKER_\d+/g) || [];
+    expect(new Set(markerMatches).size).toBeLessThanOrEqual(2);
+    expect(lastPayload.max_tokens).toBeLessThanOrEqual(2600);
   });
 
   it('preview never fakes a demo app and offers Resume/Retry when generation is incomplete', () => {

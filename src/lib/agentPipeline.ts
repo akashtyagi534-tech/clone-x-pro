@@ -10,6 +10,10 @@ import {
 import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from './cooldown';
 import { buildPlanModeSystemPrompt, buildStrictBuildSystemPrompt } from './codeVerifier';
 import { applyFlutterScaffold } from './flutterScaffold';
+import {
+  applySurgicalSearchReplacePatches,
+  parseSearchReplaceBlocks,
+} from './selfUpgrade';
 import { isChatCapableModelId } from './modelHealing';
 import {
   generateEnvExampleFile,
@@ -1178,6 +1182,8 @@ export interface RunDynamicPipelineParams {
   primaryProviderId: string;
   primaryModelId: string;
   maxEngines?: number;
+  /** Override the 800-1500ms inter-call pacing (tests use 0). */
+  pacingDelayMs?: number;
   signal: AbortSignal;
   onUpdateConfig: SendChatParams['onUpdateConfig'];
   onStepsUpdate: (steps: AgentStepRecord[], summaryMarkdown: string) => void;
@@ -1235,6 +1241,7 @@ export async function runDynamicNAgentPipeline(
     primaryProviderId,
     primaryModelId,
     maxEngines,
+    pacingDelayMs,
     signal,
     onUpdateConfig,
     onStepsUpdate,
@@ -1574,22 +1581,42 @@ export async function runDynamicNAgentPipeline(
   });
   planOutline = planRes.content.trim();
 
-  // -------------------------------------- CHUNKED BUILD phase (Antigravity-style, 2-3 files/call)
-  // Never ask one call for 10-15 files: split into small batches with trimmed context so even a
-  // single working key never hits 429 on a huge prompt.
+  // --------------------- MICRO-CHUNKED AGENT LOOP (1-2 files/call, paced, patch-aware)
+  // Antigravity / AI Studio style: every call is tiny, the context is trimmed to a short
+  // summary + path list + the 1-2 files being edited, and calls are paced so a single Gemini
+  // key never trips the per-minute rate limit.
   const coder = pickEngine(['coder', 'solo', 'architect', 'reviewer']);
   const TOTAL_STEPS = 4;
   const builtFiles: GeneratedFile[] = [];
-  const buildBatchLabels = ['Core Files', 'Features & Logic', 'Remaining Screens & Wiring'];
+  const batchLabels = [
+    'Core Files',
+    'Features & Logic',
+    'Screens & Wiring',
+    'Polish & Edge Cases',
+    'Continuation',
+  ];
   let buildStopReason = '';
 
-  const summarizePlan = (plan: string, max = 900) =>
+  const summarizePlan = (plan: string, max = 700) =>
     plan.length > max ? `${plan.slice(0, max)}\n…[plan trimmed]` : plan;
 
-  for (let batchIdx = 0; batchIdx < buildBatchLabels.length; batchIdx++) {
+  const paceBetweenCalls = async (callIndex: number) => {
+    if (callIndex === 0) return;
+    // 800ms-1.5s pacing keeps per-minute quotas calm on single-key setups.
+    const delay = pacingDelayMs ?? 800 + Math.round(Math.random() * 700);
+    await sleepWithAbort(delay, signal);
+  };
+
+  for (let batchIdx = 0; batchIdx < batchLabels.length; batchIdx++) {
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    const batchLabel = buildBatchLabels[batchIdx];
-    const stepLabel = `Step ${batchIdx + 2}/${TOTAL_STEPS} · ${batchLabel}`;
+    const batchLabel = batchLabels[batchIdx];
+    const stepLabel =
+      batchIdx < 3
+        ? `Step ${batchIdx + 2}/${TOTAL_STEPS} · ${batchLabel}`
+        : `Extra · ${batchLabel} ${batchIdx - 2}`;
+
+    await paceBetweenCalls(batchIdx);
+
     const buildIdx = pushStep({
       name: stepLabel,
       role: 'Build',
@@ -1602,35 +1629,39 @@ export async function runDynamicNAgentPipeline(
     });
     broadcastSteps();
 
-    // Smart context trimming: project summary + file list + only the 1-2 targeted files.
+    // Minimal context window: summary + path list + only the 1-2 files being edited.
     const currentFileList = Object.keys(workingFiles).sort();
     const planLower = planOutline.toLowerCase();
-    const targetFiles = currentFileList
+    const planTargets = currentFileList
       .filter((path) => planLower.includes(path.toLowerCase()))
       .slice(0, 2);
-    const targetSnippets = targetFiles
+    const editTargets =
+      planTargets.length > 0
+        ? planTargets
+        : builtFiles
+            .slice(-2)
+            .map((f) => f.path)
+            .filter((path) => workingFiles[path]);
+    const hasExistingTargets = editTargets.length > 0;
+    const targetSnippets = editTargets
       .map((path) => {
         const file = workingFiles[path];
         const body =
-          file.content.length > 6000
-            ? `${file.content.slice(0, 6000)}\n…[trimmed]`
+          file.content.length > 5000
+            ? `${file.content.slice(0, 5000)}\n…[trimmed]`
             : file.content;
         return `<<<FILE path="${path}">>>\n${body}\n<<<END_FILE>>>`;
       })
       .join('\n\n');
 
     const batchSystemPrompt = [
-      `You are Agent ${coder.slot} (${coder.roleLabel}) executing ${stepLabel} of a chunked build.`,
+      `You are Agent ${coder.slot} (${coder.roleLabel}) executing ${stepLabel} of a micro-chunked build.`,
       buildStrictBuildSystemPrompt(targetStack, projectMemoryMd || ''),
-      `CHUNKED MODE: generate ONLY 2-3 files in this reply (never the whole project).`,
-      batchIdx === 0
-        ? 'Priority: entry point + theme + platform manifest (index.html or pubspec.yaml + lib/main.dart + theme).'
-        : 'Priority: the next missing files (services, screens, widgets, wiring) the plan needs.',
-      currentFileList.length > 0
-        ? `Files already generated (do NOT repeat unless fixing them):\n${currentFileList
-            .slice(0, 40)
-            .join('\n')}`
-        : '',
+      `MICRO-CHUNK MODE: output ONLY 1-2 files in this reply (never the whole project).`,
+      hasExistingTargets
+        ? `For files that already exist, return ONLY minimal patch blocks:\nFILE: <path>\n<<<<<<< SEARCH\n<exact old lines>\n=======\n<new lines>\n>>>>>>> REPLACE`
+        : `Emit NEW complete files with <<<FILE path="...">>> ... <<<END_FILE>>>.`,
+      `Keep the reply around 300-1200 tokens. Do not repeat files you are not changing.`,
       effortDirective,
     ]
       .filter(Boolean)
@@ -1639,8 +1670,9 @@ export async function runDynamicNAgentPipeline(
     const batchUserContent = [
       `User Request:\n${userPrompt}`,
       planOutline ? `\nProject Summary (from plan):\n${summarizePlan(planOutline)}` : '',
-      targetSnippets ? `\nTarget file(s) to edit if needed:\n${targetSnippets}` : '',
-      `\nEmit 2-3 complete files now with <<<FILE path="...">>> ... <<<END_FILE>>>.`,
+      `\nFile list (paths only):\n${currentFileList.slice(0, 40).join('\n') || '(empty)'}`,
+      targetSnippets ? `\nEditing target file(s):\n${targetSnippets}` : '',
+      `\nReturn 1-2 files only now.`,
     ]
       .filter(Boolean)
       .join('\n');
@@ -1655,28 +1687,78 @@ export async function runDynamicNAgentPipeline(
         userContent: batchUserContent,
         images: batchIdx === 0 ? imageAttachments : undefined,
         stageKind: 'build',
-        maxTokensOverride: Math.min(settings.maxTokens, 6000),
+        maxTokensOverride: Math.min(settings.maxTokens, 2600),
       });
     } catch {
       steps[buildIdx] = {
         ...steps[buildIdx],
         status: 'error',
-        summary: 'Batch failed; already generated files are kept.',
+        summary: 'Batch failed; generated files are kept — tap Resume from this step.',
       };
       broadcastSteps();
       buildStopReason = `${batchLabel} batch failed`;
       break;
     }
 
-    const batchFiles = extractGeneratedFiles(
+    const extractedFiles = extractGeneratedFiles(
       batchRes.content,
       `Agent ${coder.slot} (${batchLabel})`
     );
+
+    // Patch-style follow-ups: apply SEARCH / REPLACE blocks instead of rewriting whole files.
+    const patchBlocks = parseSearchReplaceBlocks(batchRes.content);
+    const patchedFiles: GeneratedFile[] = [];
+    if (patchBlocks.length > 0) {
+      try {
+        const originalMap: Record<string, string> = {};
+        for (const [path, file] of Object.entries(workingFiles)) originalMap[path] = file.content;
+        const { updatedFiles, diffs } = applySurgicalSearchReplacePatches({
+          originalFiles: originalMap,
+          blocks: patchBlocks,
+        });
+        for (const [path, content] of Object.entries(updatedFiles)) {
+          if (content !== originalMap[path]) {
+            patchedFiles.push({
+              path,
+              content,
+              updatedAt: Date.now(),
+              agentName: `Agent ${coder.slot} (Patch)`,
+            });
+          }
+        }
+        for (const diff of diffs.slice(0, 3)) {
+          steps.push({
+            id: nextStepId++,
+            filesProduced: [diff.path],
+            name: `Patch ${diff.path}`,
+            role: 'File',
+            status: 'done',
+            summary: `${diff.lines.filter((l) => l.type === 'add').length} added · ${
+              diff.lines.filter((l) => l.type === 'remove').length
+            } removed`,
+            kind: 'file',
+            phaseLabel: 'Diff patch',
+            filePath: diff.path,
+            preview: diff.lines
+              .slice(0, 18)
+              .map((l) => `${l.type === 'add' ? '+' : l.type === 'remove' ? '-' : ' '}${l.text}`)
+              .join('\n'),
+          });
+        }
+      } catch {
+        // Patch mismatch: keep full-file output only.
+      }
+    }
+
+    const batchFiles = [...extractedFiles, ...patchedFiles];
     if (batchFiles.length === 0) {
       steps[buildIdx] = {
         ...steps[buildIdx],
         status: 'done',
-        summary: 'No file markers returned in this batch.',
+        summary:
+          patchBlocks.length > 0
+            ? 'Patch blocks could not be applied; no files changed.'
+            : 'No file markers returned in this batch.',
       };
       broadcastSteps();
       buildStopReason = 'AI returned no file markers';
@@ -1693,7 +1775,7 @@ export async function runDynamicNAgentPipeline(
     producedCount += batchFiles.length;
     onFilesProduced(batchFiles);
 
-    for (const file of batchFiles.slice(0, 6)) {
+    for (const file of batchFiles.slice(0, 2)) {
       const lineCount = Math.max(1, file.content.split('\n').length);
       pushStep({
         name: `Write ${file.path}`,
@@ -1808,12 +1890,12 @@ export async function runDynamicNAgentPipeline(
   // -------------------------------------------------------------- VERIFY phase + auto-fix
   const verifier = pickEngine(['verifier', 'reviewer', 'solo', 'auditor']);
   const verifyIdx = pushStep({
-    name: `Step 4/4 · Verify & Wire`,
+    name: `Done · Verify & Repair`,
     role: 'Verify',
     status: 'pending',
     summary: 'Queued',
     kind: 'verify',
-    phaseLabel: 'Step 4/4 · Verify & Wire',
+    phaseLabel: 'Done · Verify & Repair',
     providerName: verifier.providerName,
     modelId: verifier.modelId,
   });
@@ -1821,64 +1903,87 @@ export async function runDynamicNAgentPipeline(
 
   let finalCheck = validateGeneratedProjectSyntax(workingFiles);
   let autoFixCount = 0;
-  let verifyPatchedPaths: string[] = [];
+  const verifyPatchedPaths: string[] = [];
+  const repairTargets = finalCheck.targetPaths.slice(0, 2);
 
-  const shouldAiReview =
-    agentCount >= 2 && (finalCheck.issues.length > 0 || agentCount >= 3);
+  for (let r = 0; r < repairTargets.length; r++) {
+    const targetPath = repairTargets[r];
+    const file = workingFiles[targetPath];
+    if (!file) continue;
+    await paceBetweenCalls(r + 1);
 
-  if (shouldAiReview) {
-    const brokenPaths = finalCheck.targetPaths.slice(0, 4);
-    const brokenSnippets =
-      brokenPaths.length > 0
-        ? brokenPaths
-            .map(
-              (p) =>
-                `<<<FILE path="${p}">>>\n${(workingFiles[p]?.content || '').slice(0, 8000)}\n<<<END_FILE>>>`
-            )
-            .join('\n\n')
-        : Object.values(workingFiles)
-            .slice(0, 3)
-            .map(
-              (f) =>
-                `<<<FILE path="${f.path}">>>\n${f.content.slice(0, 6000)}\n<<<END_FILE>>>`
-            )
-            .join('\n\n');
-
-    const verifyRes = await runAgentCall({
-      engine: verifier,
-      stepIndex: verifyIdx,
-      phaseLabel:
-        finalCheck.issues.length > 0 ? 'Fixing syntax issues' : 'Reviewing final result',
-      systemPrompt: [
-        `You are Agent ${verifier.slot} (${verifier.roleLabel}) performing the final merge review.`,
-        'Check imports, braces, truncated files, placeholders and logic edge cases.',
-        'Emit ONLY complete corrected files with <<<FILE path="...">>> ... <<<END_FILE>>>. Never emit partial diffs.',
-        effortDirective,
-      ]
-        .filter(Boolean)
-        .join('\n'),
-      userContent: [
-        `User Request:\n${userPrompt}`,
-        planOutline ? `\nApproved Plan:\n${planOutline}` : '',
-        finalCheck.issues.length > 0
-          ? `\nDetected Issues:\n- ${finalCheck.issues.slice(0, 10).join('\n- ')}`
-          : '\nLocal syntax scan is clean. Do a final logic/edge-case review and emit patches only if truly needed.',
-        `\nFiles:\n${brokenSnippets}`,
-      ]
-        .filter(Boolean)
-        .join('\n'),
-      stageKind: 'verify',
+    const repairIdx = pushStep({
+      name: `Repair ${targetPath}`,
+      role: 'Verify',
+      status: 'running',
+      summary: 'Fixing syntax / missing imports…',
+      kind: 'verify',
+      phaseLabel: `Repair ${targetPath}`,
+      providerName: verifier.providerName,
+      modelId: verifier.modelId,
+      filePath: targetPath,
+      lineStart: 1,
+      lineEnd: Math.max(1, file.content.split('\n').length),
     });
+    broadcastSteps();
 
-    const verifyPatches = extractGeneratedFiles(verifyRes.content, 'Verifier');
-    if (verifyPatches.length > 0) {
-      for (const patch of verifyPatches) workingFiles[patch.path] = patch;
-      autoFixCount = verifyPatches.length;
-      verifyPatchedPaths = verifyPatches.map((f) => f.path);
-      producedCount += verifyPatches.length;
-      onFilesProduced(verifyPatches);
+    const fileIssues = finalCheck.issues
+      .filter((issue) => issue.includes(targetPath))
+      .slice(0, 6);
+    try {
+      const repairRes = await runAgentCall({
+        engine: verifier,
+        stepIndex: repairIdx,
+        phaseLabel: `Repair ${targetPath}`,
+        systemPrompt: [
+          `You are Agent ${verifier.slot} (${verifier.roleLabel}) repairing exactly ONE file.`,
+          'Fix only syntax errors, unclosed tags/braces, missing imports and placeholders in this file.',
+          `Emit the COMPLETE corrected file as <<<FILE path="${targetPath}">>> ... <<<END_FILE>>>. Never touch other files.`,
+          effortDirective,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        userContent: [
+          `User Request:\n${userPrompt}`,
+          `\nFile to repair: ${targetPath}`,
+          `\nDetected issues:\n- ${(fileIssues.length
+            ? fileIssues
+            : ['syntax/import verification failed']
+          ).join('\n- ')}`,
+          `\nCurrent content:\n<<<FILE path="${targetPath}">>>\n${file.content.slice(
+            0,
+            12000
+          )}\n<<<END_FILE>>>`,
+        ].join('\n'),
+        stageKind: 'verify',
+        maxTokensOverride: 2600,
+      });
+      const repaired = extractGeneratedFiles(repairRes.content, 'Repairer').filter(
+        (f) => f.path === targetPath
+      );
+      if (repaired.length > 0) {
+        workingFiles[targetPath] = repaired[0];
+        autoFixCount += 1;
+        verifyPatchedPaths.push(targetPath);
+        onFilesProduced(repaired);
+      }
+      steps[repairIdx] = {
+        ...steps[repairIdx],
+        status: repaired.length > 0 ? 'passed' : 'error',
+        summary:
+          repaired.length > 0
+            ? `Repaired ${targetPath}.`
+            : `AI did not return a corrected ${targetPath}.`,
+      };
+    } catch {
+      steps[repairIdx] = {
+        ...steps[repairIdx],
+        status: 'error',
+        summary: `Repair call failed for ${targetPath}.`,
+      };
     }
     finalCheck = validateGeneratedProjectSyntax(workingFiles);
+    broadcastSteps();
   }
 
   steps[verifyIdx] = {
@@ -1887,10 +1992,10 @@ export async function runDynamicNAgentPipeline(
     cooldownRemainingSec: undefined,
     summary: finalCheck.ok
       ? `Verified ${Object.keys(workingFiles).length} workspace file(s) — all checks clean${
-          autoFixCount > 0 ? ` after auto-fixing ${autoFixCount}` : ''
+          autoFixCount > 0 ? ` after repairing ${autoFixCount}` : ''
         }.`
       : `Verification finished with ${finalCheck.issues.length} warning(s)${
-          autoFixCount > 0 ? ` (auto-fixed ${autoFixCount} file(s))` : ''
+          autoFixCount > 0 ? ` (repaired ${autoFixCount} file(s))` : ''
         }.`,
     filesProduced: verifyPatchedPaths,
   };

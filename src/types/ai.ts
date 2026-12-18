@@ -509,6 +509,8 @@ export interface ChatMessage {
   createdAt: number;
   mode?: ComposerMode;
   targetStack?: TargetStack;
+  /** Original prompt kept so a failed pipeline can resume without losing generated files. */
+  pipelinePrompt?: string;
   providerId?: string;
   providerName?: string;
   modelId?: string;
