@@ -2,6 +2,7 @@ package com.clonex.pro;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Bundle;
 import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
@@ -23,7 +24,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -134,7 +134,12 @@ public class NativeSpeechPlugin extends Plugin {
         fallbackTts.setPitch(1.0f);
         pendingFallbackCall = call;
         String utteranceId = "cx_tts_" + System.currentTimeMillis();
-        int speakResult = fallbackTts.speak(text, TextToSpeech.QUEUE_FLUSH, new HashMap<>(), utteranceId);
+        int speakResult = fallbackTts.speak(
+            text,
+            TextToSpeech.QUEUE_FLUSH,
+            new Bundle(),
+            utteranceId
+        );
         if (speakResult != TextToSpeech.SUCCESS) {
             rejectPendingFallback("Android TTS rejected the speech request");
         }
