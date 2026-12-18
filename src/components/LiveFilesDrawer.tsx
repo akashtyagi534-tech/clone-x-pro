@@ -145,7 +145,7 @@ export function LiveFilesDrawer({
 
   return (
     <div className="cx-backdrop" onClick={onClose}>
-      <div className="cx-sheet" onClick={(e) => e.stopPropagation()}>
+      <div className="cx-sheet cx-sheet--full" onClick={(e) => e.stopPropagation()}>
         <div className="cx-sheet-handle" />
         <div className="cx-sheet-header">
           <div>

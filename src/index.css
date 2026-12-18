@@ -1439,8 +1439,13 @@ body,
 }
 
 .cx-mode-row {
-  flex-wrap: wrap;
-  overflow-x: hidden;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.cx-mode-row > * {
+  flex-shrink: 0;
 }
 
 .cx-header-row {
@@ -1451,4 +1456,53 @@ body,
 .cx-sheet-header,
 .cx-header-account-bar {
   flex-wrap: wrap;
+}
+
+/* ------------------------- Antigravity-style spacious full-width layout ------------------------- */
+.cx-chat-scroll {
+  padding: 10px 8px 16px;
+  gap: 10px;
+}
+
+.cx-msg-row {
+  max-width: 1100px;
+}
+
+.cx-composer-inner {
+  max-width: 1100px;
+}
+
+/* Assistant replies render on a clean full-width canvas (no heavy bubble). */
+.cx-msg-row.assistant .cx-assistant-wrap {
+  background: transparent;
+  border-color: transparent;
+  padding: 2px 0 6px;
+}
+
+.cx-assistant-meta {
+  margin-bottom: 6px;
+}
+
+.cx-markdown pre,
+.cx-markdown table,
+.cx-ide-card {
+  max-width: 100%;
+}
+
+.cx-composer-textarea {
+  max-height: 200px;
+}
+
+/* Full-height Preview / Files workbench sheets instead of compact popups. */
+.cx-sheet.cx-sheet--full {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+  border: none;
+}
+
+.cx-mode-row .cx-chip {
+  white-space: nowrap;
 }

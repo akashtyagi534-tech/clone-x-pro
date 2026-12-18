@@ -402,6 +402,7 @@ export function App({ initialUiMode }: AppProps) {
   const [liveFilesOpen, setLiveFilesOpen] = useState(false);
   const [cloneModalOpen, setCloneModalOpen] = useState(false);
   const [flutterBuilderOpen, setFlutterBuilderOpen] = useState(false);
+  const [headerToolsOpen, setHeaderToolsOpen] = useState(false);
   const [termuxConfig, setTermuxConfig] = useState<TermuxConfig>(() => loadTermuxConfig());
   const [editorState, setEditorState] = useState<{ open: boolean; path: string | null }>({
     open: false,
@@ -3228,7 +3229,7 @@ export function App({ initialUiMode }: AppProps) {
                 setSettings((prev) => ({ ...prev, uiMode: nextMode }))
               }
             />
-            {!isEasyMode && (
+            {!isEasyMode && headerToolsOpen && (
               <button
                 type="button"
                 className="cx-icon-btn"
@@ -3276,7 +3277,23 @@ export function App({ initialUiMode }: AppProps) {
           </button>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-            {!isEasyMode && (
+            <button
+              type="button"
+              className={`cx-icon-btn ${headerToolsOpen ? 'active-cyan' : ''}`}
+              onClick={() => setHeaderToolsOpen((v) => !v)}
+              aria-label={headerToolsOpen ? 'Hide extra tools' : 'Show extra tools'}
+              title={headerToolsOpen ? 'Hide extra tools' : 'More tools'}
+            >
+              <ChevronDown
+                size={15}
+                style={{
+                  transform: headerToolsOpen ? 'rotate(180deg)' : undefined,
+                  transition: 'transform 0.15s ease',
+                }}
+              />
+            </button>
+
+            {!isEasyMode && headerToolsOpen && (
               <button
                 type="button"
                 className={`cx-icon-btn ${composerMode === 'clone-app' ? 'active-cyan' : ''}`}
@@ -3315,7 +3332,7 @@ export function App({ initialUiMode }: AppProps) {
               </span>
             </button>
 
-            {!isEasyMode && (
+            {!isEasyMode && headerToolsOpen && (
               <>
                 <button
                   type="button"
@@ -3445,15 +3462,17 @@ export function App({ initialUiMode }: AppProps) {
                 </span>
               </button>
 
-              <button
-                type="button"
-                className="cx-copy-btn"
-                onClick={handleSignOutGoogle}
-                style={{ padding: '2px 7px', fontSize: 10.5 }}
-                title="Sign Out"
-              >
-                <LogOut size={10} /> Sign Out
-              </button>
+              {headerToolsOpen && (
+                <button
+                  type="button"
+                  className="cx-copy-btn"
+                  onClick={handleSignOutGoogle}
+                  style={{ padding: '2px 7px', fontSize: 10.5 }}
+                  title="Sign Out"
+                >
+                  <LogOut size={10} /> Sign Out
+                </button>
+              )}
             </div>
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -4401,7 +4420,7 @@ export function App({ initialUiMode }: AppProps) {
               onChange={(e) => {
                 setInput(e.target.value);
                 e.target.style.height = 'auto';
-                e.target.style.height = `${Math.min(e.target.scrollHeight, 140)}px`;
+                e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`;
               }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {

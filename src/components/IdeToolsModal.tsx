@@ -469,7 +469,7 @@ export function IdeToolsModal({
   return (
     <div className="cx-backdrop" onClick={onClose}>
       <div
-        className="cx-sheet"
+        className="cx-sheet cx-sheet--full"
         style={{ height: 'min(92dvh, 840px)', maxWidth: 820 }}
         onClick={(e) => e.stopPropagation()}
       >
