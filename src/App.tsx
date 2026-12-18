@@ -28,6 +28,7 @@ import {
   Palette,
   Play,
   Plug,
+  RefreshCw,
   Send,
   Settings,
   Sparkles,
@@ -213,6 +214,7 @@ import {
   startVoiceDictation,
   stopSpeakingAloud,
 } from './lib/voice';
+import { APP_VERSION } from './version';
 import type {
   ActivityLogEntry,
   AgentProfileMode,
@@ -336,6 +338,7 @@ export function App({ initialUiMode }: AppProps) {
   const [otaUpdate, setOtaUpdate] = useState<OtaReleaseInfo | null>(null);
   const [otaDismissed, setOtaDismissed] = useState(false);
   const [otaModalOpen, setOtaModalOpen] = useState(false);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
 
   const [selection, setSelection] = useState(() => loadActiveSelection());
   const [composerMode, setComposerMode] = useState<ComposerMode>('chat');
@@ -668,15 +671,33 @@ export function App({ initialUiMode }: AppProps) {
     saveWorkspaces(workspaces);
   }, [workspaces]);
 
-  // Startup OTA check against latest GitHub release
+  const handleCheckForUpdates = async (manual = false) => {
+    if (checkingUpdates) return;
+    setCheckingUpdates(true);
+    try {
+      const res = await checkAppOtaUpdate(APP_VERSION);
+      if (res?.hasUpdate) {
+        setOtaUpdate(res);
+        setOtaDismissed(false);
+        setOtaModalOpen(true);
+      } else if (manual) {
+        setVoiceToast(`You're on the latest version (v${APP_VERSION}).`);
+        setTimeout(() => setVoiceToast(null), 2600);
+      }
+    } catch {
+      if (manual) {
+        setVoiceToast('Update check failed — check your internet connection.');
+        setTimeout(() => setVoiceToast(null), 2600);
+      }
+    } finally {
+      setCheckingUpdates(false);
+    }
+  };
+
+  // Startup OTA check against the latest GitHub release (opens the update dialog once)
   useEffect(() => {
-    checkAppOtaUpdate('6.7.0')
-      .then((res) => {
-        if (res?.hasUpdate) setOtaUpdate(res);
-      })
-      .catch(() => {
-        // Offline or API rate limit ignored cleanly
-      });
+    void handleCheckForUpdates(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Resume pending offline jobs when connectivity returns
@@ -2752,6 +2773,17 @@ export function App({ initialUiMode }: AppProps) {
             <button
               type="button"
               className="cx-icon-btn"
+              onClick={() => void handleCheckForUpdates(true)}
+              aria-label="Check for updates"
+              title={`Check for updates (current v${APP_VERSION})`}
+              disabled={checkingUpdates}
+            >
+              <RefreshCw size={15} className={checkingUpdates ? 'cx-spin' : undefined} />
+            </button>
+
+            <button
+              type="button"
+              className="cx-icon-btn"
               onClick={() => setSettingsOpen(true)}
               aria-label="Settings"
             >
@@ -2933,7 +2965,7 @@ export function App({ initialUiMode }: AppProps) {
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-              <h1 className="cx-hero-title">Clone X Pro v6.7.0 IDE</h1>
+              <h1 className="cx-hero-title">{`Clone X Pro v${APP_VERSION} IDE`}</h1>
               {activeIsKeyless ? (
                 <span className="cx-free-glow">
                   <Zap size={11} /> FREE • No Key Needed Active ({selection.modelId})
@@ -3913,7 +3945,7 @@ export function App({ initialUiMode }: AppProps) {
 
       <UpdateModal
         open={otaModalOpen && Boolean(otaUpdate)}
-        currentVersion="6.7.0"
+        currentVersion={APP_VERSION}
         release={otaUpdate}
         onClose={() => setOtaModalOpen(false)}
         onDismissForever={() => {

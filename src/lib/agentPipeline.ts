@@ -22,6 +22,7 @@ import {
   pushLiveFilesToGitHub,
 } from './githubClient';
 import { appendActivityLog } from './jobQueue';
+import { APP_VERSION } from '../version';
 import type {
   AgentStepKind,
   AgentStepRecord,
@@ -854,7 +855,7 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       githubPush = await pushLiveFilesToGitHub({
         config: githubConfig,
         files: workingFiles,
-        commitMessage: `feat: autonomous ${stackLabel} build via Clone X Pro v6.7.0`,
+        commitMessage: `feat: autonomous ${stackLabel} build via Clone X Pro v${APP_VERSION}`,
         onStatus: (msg) => {
           appendActivityLog('GitHub', 'info', msg);
           onStepsUpdate([...steps], buildProgressMarkdown(steps.length - 1, msg));

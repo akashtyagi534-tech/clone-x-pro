@@ -14,19 +14,32 @@ Antigravity-inspired dark-themed multi-AI aggregator, autonomous 11-agent mobile
 - **Plan → Build → Verify Loop:** `/plan` or the Plan chip produces an architecture plan with a one-tap **Build This Plan** button, `/build` executes it, and every generated workspace is re-checked for placeholders, missing imports, truncated HTML and syntax errors (with an automatic targeted self-fix pass).
 - **Project Memory & One-Tap Undo:** A token-efficient `PROJECT_MEMORY.md` per workspace (stack, file tree, build command, conventions, recent changes) replaces bloated chat history, and every build auto-saves a checkpoint so `/undo` or **Checkpoint Undo** instantly rolls back.
 - **Background-Safe Builds:** Foreground service + WakeLock/WifiLock (`AiKeepAliveService`) keep streams alive when switching apps, `onResume` clears stale route cooldowns and resumes queued jobs, and heavy builds can be offloaded to a Railway worker.
-- **Human-Like Neural Voice (`src/lib/voice.ts`):** Natural neural TTS with 0.92× rate and natural clause pauses (Google Neural2 `hi-IN-Neural2-A/B` → ElevenLabs → OpenAI TTS → keyless Edge Neural via native WebSocket → Web Speech fallback), replacing robotic local TTS.
-- **Signed Updates & In-App Auto-Update:** Persistent release signing via `CXP_KEYSTORE_BASE64` secrets, plus an on-launch GitHub Releases check with changelog dialog, APK download progress bar and Android package installer (`AppUpdaterPlugin` + `FileProvider`).
+- **Human-Like Neural Voice (`src/lib/voice.ts`):** Natural neural TTS with 0.92× rate and natural clause pauses (Google Neural2 `hi-IN-Neural2-A/B` → ElevenLabs → OpenAI TTS → keyless Edge Neural via native WebSocket → Web Speech fallback), plus native Android `SpeechRecognizer` dictation and monospace execution stats (`↓ input · ↑ output · context % · elapsed time`) with Copy, Listen and Regenerate actions.
+- **Signed Updates & In-App Auto-Update:** Persistent release signing via `CXP_KEYSTORE_BASE64` secrets, plus an on-launch (and manual ⟳) GitHub Releases check with changelog dialog, APK download progress bar and Android package installer (`AppUpdaterPlugin` + `FileProvider`).
 
-## Release Signing (persistent keystore)
+## Permanent Release Signing (seamless in-app updates)
 
-Generate a keystore and its Base64 in one line, then add the GitHub secrets (`CXP_KEYSTORE_BASE64`, `CXP_KEY_ALIAS=clonexpro`, `CXP_KEYSTORE_PASSWORD`, `CXP_KEY_PASSWORD`):
+Run this **once** (in Termux: `pkg install openjdk-17` for `keytool`):
 
 ```bash
-keytool -genkeypair -v -keystore clonexpro-release.jks -alias clonexpro -keyalg RSA -keysize 2048 -validity 10000 -storepass "$STORE_PASS" -keypass "$KEY_PASS" && base64 -w 0 clonexpro-release.jks > clonexpro-release.b64
+keytool -genkeypair -v -keystore clonexpro-release.jks -alias clonexpro -keyalg RSA -keysize 2048 -validity 10000 -storepass 'YOUR_STORE_PASSWORD' -keypass 'YOUR_KEY_PASSWORD' -dname "CN=Clone X Pro, O=Clone X Pro, C=IN" && base64 -w 0 clonexpro-release.jks > clonexpro-release.jks.b64
 ```
 
+Then GitHub Repo → **Settings → Secrets and variables → Actions → New repository secret**:
 
-- **Voice Controls & Execution Stats:** Native Android `SpeechRecognizer` + `TextToSpeech` (`NativeSpeechPlugin`) with Web Speech fallback, plus monospace execution stats (`↓ input · ↑ output · context % · elapsed time`), Copy, Listen, and Regenerate actions.
+| Secret | Exact value |
+| --- | --- |
+| `CXP_KEYSTORE_BASE64` | Contents of `clonexpro-release.jks.b64` |
+| `CXP_KEYSTORE_PASSWORD` | `YOUR_STORE_PASSWORD` |
+| `CXP_KEY_ALIAS` | `clonexpro` |
+| `CXP_KEY_PASSWORD` | `YOUR_KEY_PASSWORD` |
+
+Keep `clonexpro-release.jks` backed up safely: with it every future APK updates in place; lose it and Android will refuse all future updates.
+
+### Versioning & one-tap updates
+- `versionName` = `package.json` version and matches the GitHub release tag `v<version>`.
+- `versionCode` = semver code × 1000 + `GITHUB_RUN_NUMBER`, so every CI build is strictly newer than the last.
+- On launch (and via the header ⟳ button) the app checks `releases/latest`, shows release notes, downloads the APK with live progress and launches Android's installer through `FileProvider` + `REQUEST_INSTALL_PACKAGES`.
 
 ## Local Development
 
@@ -39,4 +52,4 @@ pnpm run sync:android
 
 ## Automated APK Builds
 
-Every push to `main` triggers [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml), running Vitest unit tests, building the bundle, syncing Capacitor Android, compiling and signing `CloneXPro-v1.3.0.apk`, uploading workflow artifacts, and publishing the GitHub Release.
+Every push to `main` triggers [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml), running Vitest unit tests, building the bundle, syncing Capacitor Android, compiling and signing `CloneXPro-v<version>.apk` (version from `package.json`, monotonic `versionCode` from the CI run number), uploading workflow artifacts, and publishing the GitHub Release `v<version>`.

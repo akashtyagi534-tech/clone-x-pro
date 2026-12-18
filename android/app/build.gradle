@@ -7,6 +7,19 @@ def junitVersion = rootProject.ext.junitVersion
 def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
+// Single source of truth: versionName comes from CI (package.json) or local properties,
+// versionCode = semver code * 1000 + CI run number, so every build is a strict upgrade.
+def cxVersionName = (System.getenv('CX_VERSION_NAME')
+    ?: project.findProperty('CX_VERSION_NAME')
+    ?: '6.7.1').toString().trim()
+def cxSemverParts = cxVersionName.tokenize('.').collect { it.isInteger() ? it.toInteger() : 0 }
+while (cxSemverParts.size() < 3) { cxSemverParts.add(0) }
+def cxSemverCode = cxSemverParts[0] * 10000 + cxSemverParts[1] * 100 + cxSemverParts[2]
+def cxRunNumber = (System.getenv('CX_VERSION_CODE')
+    ?: project.findProperty('CX_VERSION_CODE')
+    ?: '0').toString().toInteger()
+def cxVersionCode = Math.min(2100000000, cxSemverCode * 1000 + (cxRunNumber % 1000))
+
 android {
     namespace = "com.clonex.pro"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -14,8 +27,8 @@ android {
         applicationId "com.clonex.pro"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 67
-        versionName "6.7.0"
+        versionCode cxVersionCode
+        versionName cxVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
@@ -31,6 +44,7 @@ android {
                 keyPassword System.getenv('CXP_KEY_PASSWORD') ?: (project.findProperty('CXP_KEY_PASSWORD')?.toString() ?: (System.getenv('CXP_KEYSTORE_PASSWORD') ?: ''))
                 enableV1Signing true
                 enableV2Signing true
+                enableV3Signing true
             }
         }
     }
@@ -43,6 +57,10 @@ android {
             if (ksPath && new File(ksPath.toString()).exists()) {
                 signingConfig signingConfigs.release
             } else {
+                // Never silently ship an update-breaking APK: make the fallback loud and explicit.
+                logger.warn("⚠️ CXP_KEYSTORE_PATH is not set (missing CXP_KEYSTORE_BASE64 secret / local keystore).")
+                logger.warn("⚠️ Release APK will be signed with the DEBUG key and CANNOT be installed as an in-app update.")
+                logger.warn("⚠️ Generate a permanent keystore once (see README) and set CXP_KEYSTORE_BASE64, CXP_KEYSTORE_PASSWORD, CXP_KEY_ALIAS, CXP_KEY_PASSWORD.")
                 signingConfig signingConfigs.debug
             }
         }

@@ -12,9 +12,6 @@ concurrency:
   group: android-apk-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  APK_NAME: CloneXPro-v6.7.0.apk
-
 jobs:
   build-apk:
     name: Build & Test Clone X Pro APK
@@ -57,6 +54,16 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Resolve app version (single source of truth)
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          echo "CX_VERSION_NAME=$VERSION" >> "$GITHUB_ENV"
+          echo "CX_VERSION_CODE=${GITHUB_RUN_NUMBER:-0}" >> "$GITHUB_ENV"
+          echo "APK_NAME=CloneXPro-v$VERSION.apk" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=v$VERSION" >> "$GITHUB_ENV"
+          echo "### Building Clone X Pro v$VERSION (versionCode ${GITHUB_RUN_NUMBER:-0})" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Run unit tests
         run: pnpm test
 
@@ -80,6 +87,9 @@ jobs:
           if [ -n "${CXP_KEYSTORE_BASE64:-}" ]; then
             echo "Using persistent CXP_KEYSTORE_BASE64 release keystore (alias: ${CXP_KEY_ALIAS:-clonexpro})"
             printf '%s' "$CXP_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KS"
+            if [ -z "${CXP_KEYSTORE_PASSWORD:-}" ]; then
+              echo "::warning::CXP_KEYSTORE_BASE64 is set but CXP_KEYSTORE_PASSWORD is missing — the release build will fail to sign."
+            fi
             {
               echo "CXP_KEYSTORE_PATH=$KS"
               echo "CXP_KEY_ALIAS=${CXP_KEY_ALIAS:-clonexpro}"
@@ -87,7 +97,17 @@ jobs:
               echo "CXP_KEY_PASSWORD=${CXP_KEY_PASSWORD:-$CXP_KEYSTORE_PASSWORD}"
             } >> "$GITHUB_ENV"
           else
-            echo "::warning::CXP_KEYSTORE_BASE64 secret not set — generating ephemeral signing key (updates will require clean reinstall until persistent keystore secrets are added)."
+            MISSING=""
+            [ -z "${CXP_KEYSTORE_BASE64:-}" ] && MISSING="$MISSING CXP_KEYSTORE_BASE64"
+            [ -z "${CXP_KEYSTORE_PASSWORD:-}" ] && MISSING="$MISSING CXP_KEYSTORE_PASSWORD"
+            [ -z "${CXP_KEY_ALIAS:-}" ] && MISSING="$MISSING CXP_KEY_ALIAS(default:clonexpro)"
+            [ -z "${CXP_KEY_PASSWORD:-}" ] && MISSING="$MISSING CXP_KEY_PASSWORD"
+            echo "::warning::Missing signing secret(s):${MISSING}. Generating an EPHEMERAL key — this APK will NOT install as an update over the existing app."
+            {
+              echo "### ⚠️ Ephemeral signing key used"
+              echo "Missing secret(s):${MISSING}"
+              echo "This APK requires uninstall/reinstall. Add the secrets in Repo → Settings → Secrets and variables → Actions to enable seamless updates."
+            } >> "$GITHUB_STEP_SUMMARY"
             PASS="$(openssl rand -hex 20)"
             keytool -genkeypair -keystore "$KS" -storetype PKCS12 -alias clonexpro \
               -keyalg RSA -keysize 2048 -validity 10000 \
@@ -116,16 +136,18 @@ jobs:
           BT="$(ls -d "$ANDROID_HOME/build-tools/"* | sort -V | tail -1)"
           "$BT/apksigner" verify --verbose "artifacts/$APK_NAME"
           "$BT/aapt2" dump badging "artifacts/$APK_NAME" | grep -E "^(package|sdkVersion|targetSdkVersion|application-label|launchable-activity)" || true
+          BADGING="$("$BT/aapt2" dump badging "artifacts/$APK_NAME" | grep -E '^package:')"
+          echo "$BADGING" | grep -q "versionName='$CX_VERSION_NAME'" || { echo "::error::APK versionName mismatch (expected $CX_VERSION_NAME)"; exit 1; }
           (cd artifacts && sha256sum "$APK_NAME" > "$APK_NAME.sha256")
           ls -lh artifacts
 
       - name: Upload APK workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CloneXPro-v6.7.0-apk
+          name: CloneXPro-apk-${{ github.run_number }}
           path: |
-            artifacts/CloneXPro-v6.7.0.apk
-            artifacts/CloneXPro-v6.7.0.apk.sha256
+            artifacts/*.apk
+            artifacts/*.sha256
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -134,25 +156,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="v6.7.0"
-          NOTES=$(cat <<'EOF'
-          ## Clone X Pro IDE (`com.clonex.pro`) — v6.7.0 Ultra Pro Mobile AI IDE
+          TAG="${RELEASE_TAG:?missing release tag}"
+          TITLE="Clone X Pro IDE v${CX_VERSION_NAME}"
+          NOTES=$(cat <<EOF
+          ## Clone X Pro IDE (\`com.clonex.pro\`) — v${CX_VERSION_NAME} Ultra Pro Mobile AI IDE
 
-          Upgrades Clone X Pro to the flagship **v6.7.0 Ultra Pro Mobile AI IDE**, preserving the autonomous **11-Agent Pipeline**, **18-Theme Studio**, and **Instant Auto-Failover** while adding native Android app inspection and cloud devops tooling.
+          Upgrades Clone X Pro to **v${CX_VERSION_NAME}**, preserving the autonomous **11-Agent Pipeline**, **Dynamic N-Agent Pipeline**, **18-Theme Studio**, and **Instant Auto-Failover** while adding native Android app inspection and cloud devops tooling.
 
           ### Highlights
-          - **Native Installed Apps Cloner (`InstalledAppsPlugin` + `QUERY_ALL_PACKAGES`):** Pick installed Android apps directly on-device, inspect APK/ZIP bundles locally with JSZip, or clone UIs via Vision **Screenshot-to-UI**.
-          - **2026 Multi-AI Router & Context Pruning:** Hugging Face Inference Providers (`router.huggingface.co/v1` with `:fastest`/`:cheapest` & `X-HF-Session-Id`), Gemini (Text + Vision), Groq, OpenRouter `:free` pool, Mistral Studio, NVIDIA NIM, and live Pollinations discovery.
-          - **Full On-Device IDE Workbench:** Sandboxed Live Preview (`Mobile`/`Tablet`/`Desktop` + Console Error Catcher + `Send Error to Fix`), Code Editor & Red/Green Diff View, Auto-Checkpoints & Rollback, Secret Vault (`.env`), Railway 1-Tap Cloud Deploy, GitHub Actions CI Log Auto-Heal, Asset Studio, API Tester, Launch Kit (YouTube Shorts/Reels/Play Store ASO), Multi-Project Workspaces, QR Code Share + ZIP export, Offline Build Queue, and OTA Release Checker.
+          - **Seamless In-App Updates:** Signed with the persistent release keystore, monotonic \`versionCode\` (semver × 1000 + CI run), and a one-tap APK downloader/installer via \`FileProvider\` + \`REQUEST_INSTALL_PACKAGES\`.
+          - **Model Self-Healing:** Live \`/models\` discovery per provider, automatic 404/deprecated healing, persisted provider+model pairs, and accurate Ready badges.
+          - **Native Installed Apps Cloner (\`InstalledAppsPlugin\` + \`QUERY_ALL_PACKAGES\`):** Pick installed Android apps directly on-device, inspect APK/ZIP bundles locally with JSZip, or clone UIs via Vision **Screenshot-to-UI**.
+          - **2026 Multi-AI Router & Context Pruning:** Hugging Face Inference Providers (\`router.huggingface.co/v1\` with \`:fastest\`/\`:cheapest\` & \`X-HF-Session-Id\`), Gemini (Text + Vision), Groq, OpenRouter \`:free\` pool, Mistral Studio, NVIDIA NIM, and live Pollinations discovery.
+          - **Full On-Device IDE Workbench:** Sandboxed Live Preview (\`Mobile\`/\`Tablet\`/\`Desktop\` + Console Error Catcher + \`Send Error to Fix\`), Code Editor & Red/Green Diff View, Auto-Checkpoints & Rollback, Secret Vault (\`.env\`), Railway 1-Tap Cloud Deploy, GitHub Actions CI Log Auto-Heal, Asset Studio, API Tester, Launch Kit (YouTube Shorts/Reels/Play Store ASO), Multi-Project Workspaces, QR Code Share + ZIP export, Offline Build Queue, and OTA Release Checker.
           EOF
           )
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" --clobber
-            gh release edit "$TAG" --title "Clone X Pro IDE v6.7.0" --notes "$NOTES" --latest
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
             gh release create "$TAG" "artifacts/$APK_NAME" "artifacts/$APK_NAME.sha256" \
               --target "$GITHUB_SHA" \
-              --title "Clone X Pro IDE v6.7.0" \
+              --title "$TITLE" \
               --notes "$NOTES" \
               --latest
           fi

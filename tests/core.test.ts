@@ -82,6 +82,7 @@ import {
   pickHealthyPollinationsModel,
 } from '../src/lib/pollinationsDiscovery';
 import { formatElapsedDuration, stripMarkdownForSpeech } from '../src/lib/voice';
+import { APP_VERSION } from '../src/version';
 import {
   DEFAULT_PROVIDER_CONFIGS,
   DEFAULT_SETTINGS,
@@ -335,7 +336,7 @@ describe('Initial App Render Smoke Test', () => {
     expect(easyHtml).toContain('Step Guide');
 
     const proHtml = renderToString(createElement(App, { initialUiMode: 'pro' }));
-    expect(proHtml).toContain('Clone X Pro v6.7.0 IDE');
+    expect(proHtml).toContain(`Clone X Pro v${APP_VERSION} IDE`);
     expect(proHtml).toContain('openai');
     expect(proHtml).toContain('11-Agent Build');
     expect(proHtml).toContain('Push to GitHub');

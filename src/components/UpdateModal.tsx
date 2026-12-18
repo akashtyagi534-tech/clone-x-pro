@@ -380,7 +380,7 @@ export function UpdateModal({
               onClick={() => void handleDownloadAndInstall()}
             >
               {downloading ? <RefreshCw size={14} className="cx-spin" /> : <Download size={14} />}
-              <span>{downloading ? `Downloading ${percent}%` : 'Download & Install'}</span>
+              <span>{downloading ? `Downloading ${percent}%` : 'Update & Install Now'}</span>
             </button>
           )}
         </div>
