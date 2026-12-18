@@ -72,7 +72,16 @@ describe('Model self-healing & live validation', () => {
     ]);
     expect(isChatCapableModelId('whisper-large-v3')).toBe(false);
     expect(isChatCapableModelId('text-embedding-004')).toBe(false);
+    expect(isChatCapableModelId('gemini-2.5-pro-preview-tts')).toBe(false);
+    expect(isChatCapableModelId('gpt-4o-mini-tts')).toBe(false);
+    expect(isChatCapableModelId('gemini-2.5-flash-image')).toBe(false);
+    expect(isChatCapableModelId('gemini-2.0-flash-live-001')).toBe(false);
+    expect(isChatCapableModelId('gemini-2.5-flash-preview-native-audio-dialog')).toBe(false);
+    expect(isChatCapableModelId('veo-3.1-generate-preview')).toBe(false);
+    expect(isChatCapableModelId('imagen-4.0-generate-001')).toBe(false);
     expect(isChatCapableModelId('gemini-2.5-flash')).toBe(true);
+    expect(isChatCapableModelId('llama-3.3-70b-versatile')).toBe(true);
+    expect(isChatCapableModelId('Qwen/Qwen2.5-VL-7B-Instruct:fastest')).toBe(true);
 
     const gemini = parseModelsPayload({
       models: [
@@ -93,6 +102,16 @@ describe('Model self-healing & live validation', () => {
     ).toBe('gemini-2.5-pro');
     expect(
       pickBestModelFromLiveList({ providerId: 'google', models: live, currentModelId: 'gemini-0.1-dead' })
+    ).toBe('gemini-2.5-flash');
+    expect(
+      pickBestModelFromLiveList({
+        providerId: 'google',
+        models: [
+          { id: 'gemini-2.5-pro-preview-tts', name: 'TTS', free: false },
+          { id: 'gemini-2.5-flash', name: 'Flash', free: false },
+        ],
+        currentModelId: 'gemini-2.5-pro-preview-tts',
+      })
     ).toBe('gemini-2.5-flash');
     expect(
       pickBestModelFromLiveList({

@@ -305,13 +305,14 @@ export function ChatMessageView({
           <span style={{ fontWeight: 700, color: 'var(--text-primary)' }}>
             {message.providerName || 'Clone X Pro'}
           </span>
-          {message.isFree && (
-            <span className="cx-free-glow">
-              <Zap size={10} /> FREE • No Key Needed
-            </span>
-          )}
+          {message.isFree &&
+            (!message.keyLabel || /free|no key|keyless/i.test(message.keyLabel)) && (
+              <span className="cx-free-glow">
+                <Zap size={10} /> FREE • No Key Needed
+              </span>
+            )}
           {message.modelId && <span className="cx-badge cx-mono">{message.modelId}</span>}
-          {message.keyLabel && !message.isFree && (
+          {message.keyLabel && !/free|no key|keyless/i.test(message.keyLabel) && (
             <span className="cx-badge">{message.keyLabel}</span>
           )}
           {message.switchBadge && (

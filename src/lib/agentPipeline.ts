@@ -9,6 +9,7 @@ import {
 } from './aiClient';
 import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from './cooldown';
 import { buildPlanModeSystemPrompt, buildStrictBuildSystemPrompt } from './codeVerifier';
+import { isChatCapableModelId } from './modelHealing';
 import {
   generateEnvExampleFile,
   generateProguardGradleSnippet,
@@ -1099,9 +1100,12 @@ export function detectActiveAgentEngines(params: {
     const hasOAuth = cfg.authMode === 'sign_in' && Boolean(cfg.oauthToken?.trim());
     if (healthyKeyCount === 0 && !hasOAuth) continue;
 
-    const modelId =
+    let modelId =
       cfg.selectedModelId || getRecommendedDefaultModelId(providerId, provider);
     if (!modelId) continue;
+    if (!isChatCapableModelId(modelId)) {
+      modelId = provider.models.find((m) => isChatCapableModelId(m.id))?.id || modelId;
+    }
 
     engines.push({
       slot: engines.length + 1,

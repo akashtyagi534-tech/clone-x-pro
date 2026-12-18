@@ -16,6 +16,7 @@ import {
 import { splitThinkingBlocks } from './markdown';
 import {
   healProviderModelSelection,
+  isChatCapableModelId,
   isModelUnavailableError,
   parseModelsPayload,
   withModelError,
@@ -1354,7 +1355,11 @@ export function selectSmartRouteTarget(params: {
     const groqProvider = providersById.groq;
     const groqConfig = configs.groq;
     if (isProviderHealthyForSmartRoute(groqProvider, groqConfig)) {
-      const modelId = groqConfig?.selectedModelId || 'llama-3.3-70b-versatile';
+      const configured = groqConfig?.selectedModelId;
+      const modelId =
+        configured && isChatCapableModelId(configured)
+          ? configured
+          : 'llama-3.3-70b-versatile';
       return {
         providerId: 'groq',
         modelId,
@@ -1368,7 +1373,9 @@ export function selectSmartRouteTarget(params: {
     if (isProviderHealthyForSmartRoute(geminiProvider, geminiConfig)) {
       const chosen = geminiConfig?.selectedModelId;
       const modelId =
-        chosen && /gemini-2\.5|gemini-3/i.test(chosen) ? chosen : 'gemini-2.5-flash';
+        chosen && /gemini-2\.5|gemini-3/i.test(chosen) && isChatCapableModelId(chosen)
+          ? chosen
+          : 'gemini-2.5-flash';
       return {
         providerId: 'google',
         modelId,
@@ -1380,10 +1387,13 @@ export function selectSmartRouteTarget(params: {
     const deepseekProvider = providersById.deepseek;
     const deepseekConfig = configs.deepseek;
     if (isProviderHealthyForSmartRoute(deepseekProvider, deepseekConfig)) {
+      const chosen = deepseekConfig?.selectedModelId;
       const modelId =
         settings.thinkingLevel === 'high' && mode === 'plan'
           ? 'deepseek-reasoner'
-          : deepseekConfig?.selectedModelId || 'deepseek-chat';
+          : chosen && isChatCapableModelId(chosen)
+            ? chosen
+            : 'deepseek-chat';
       return {
         providerId: 'deepseek',
         modelId,
@@ -1880,6 +1890,12 @@ async function executeWithAutoFailoverInternal(
     );
   }
 
+  if (candidates.length === 0) {
+    throw new Error(
+      'No AI provider is ready. Connect a provider in Accounts (or enable Free Endpoints) and tap Retry.'
+    );
+  }
+
   let lastError: Error | null = null;
   let refreshedLivePollinations = false;
   const healedProviders = new Set<string>();
@@ -1925,6 +1941,29 @@ async function executeWithAutoFailoverInternal(
     const { provider, config, modelId, cooldownKey, isFree, isKeyless, usesOAuth } = target;
 
     if (target.isPollinationsKeyless && isPollinationsModelInvalid(modelId)) {
+      recordProviderFailure(provider.name, 'No live model');
+      if (!refreshedLivePollinations) {
+        refreshedLivePollinations = true;
+        const fresh = await discoverLivePollinationsModels(true).catch(() => null);
+        if (fresh) {
+          for (const m of fresh.rankedCandidates) {
+            if (
+              m &&
+              !isPollinationsModelInvalid(m) &&
+              !candidates.some((c) => c.isPollinationsKeyless && c.modelId === m)
+            ) {
+              candidates.push(
+                createFailoverCandidate({
+                  provider,
+                  config,
+                  modelId: m,
+                  tier: 'keyless_preset',
+                })
+              );
+            }
+          }
+        }
+      }
       continue;
     }
 
@@ -2429,7 +2468,9 @@ async function executeWithAutoFailoverInternal(
   if (lastError) {
     throw new Error(sanitizeUserFacingError(lastError.message));
   }
-  throw new Error('No ready AI provider or API key configured.');
+  throw new Error(
+    'No AI provider is ready. Connect a provider in Accounts (or enable Free Endpoints) and tap Retry.'
+  );
   } finally {
     await stopNativeAiKeepAlive();
   }

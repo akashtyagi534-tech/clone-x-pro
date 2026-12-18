@@ -103,7 +103,7 @@ export function parseModelsPayload(payload: unknown): CatalogModel[] {
 }
 
 const NON_CHAT_MODEL_HINTS =
-  /(embedding|embed-|whisper|tts-|text-to-speech|speech-|moderation|dall-e|gpt-image|imagen|stable-diffusion|rerank|guard|aqa|sora)/i;
+  /(embedding|embed-|whisper|(?:^|[-_/])tts(?:$|[-_/])|text-to-speech|speech-|native-audio|(?:^|[-_/])audio(?:$|[-_/])|(?:^|[-_/])live(?:$|[-_/])|realtime|moderation|dall-e|gpt-image|(?:^|[-_/])imagen(?:$|[-_/])|stable-diffusion|(?:^|[-_/])image(?:$|[-_/])|(?:^|[-_/])veo(?:$|[-_/])|(?:^|[-_/])video(?:$|[-_/])|rerank|guard|aqa|sora|computer-use|robotics)/i;
 
 export function isChatCapableModelId(modelId: string): boolean {
   return Boolean(modelId && modelId.trim()) && !NON_CHAT_MODEL_HINTS.test(modelId);

@@ -2934,11 +2934,15 @@ export function App({ initialUiMode }: AppProps) {
 
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
               <h1 className="cx-hero-title">Clone X Pro v6.7.0 IDE</h1>
-              {activeIsFree && (
+              {activeIsKeyless ? (
                 <span className="cx-free-glow">
                   <Zap size={11} /> FREE • No Key Needed Active ({selection.modelId})
                 </span>
-              )}
+              ) : activeIsFree ? (
+                <span className="cx-badge free">
+                  <Zap size={11} /> Free tier · {selection.modelId}
+                </span>
+              ) : null}
             </div>
 
             <p className="cx-hero-sub">

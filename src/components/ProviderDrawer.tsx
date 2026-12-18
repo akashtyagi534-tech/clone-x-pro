@@ -24,7 +24,7 @@ import {
   type ProviderFilterTab,
 } from '../lib/catalog';
 import { testProviderConnection } from '../lib/aiClient';
-import { isModelUnavailableError, pickBestModelFromLiveList } from '../lib/modelHealing';
+import { isChatCapableModelId, isModelUnavailableError, pickBestModelFromLiveList } from '../lib/modelHealing';
 import { formatRemainingCooldown } from '../lib/keyRotation';
 import { DEFAULT_POLLINATIONS_MODEL } from '../lib/storage';
 import type {
@@ -246,7 +246,8 @@ export function ProviderDrawer({
         currentModelId: activeConfig.selectedModelId,
       });
       const selectedIsLive =
-        !activeConfig.selectedModelId ||
+        Boolean(activeConfig.selectedModelId) &&
+        isChatCapableModelId(activeConfig.selectedModelId!) &&
         res.models.some((m) => m.id === activeConfig.selectedModelId);
       updateActiveConfig({
         discoveredModels: res.models,
