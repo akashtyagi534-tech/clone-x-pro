@@ -115,6 +115,7 @@ import {
 import {
   AGENT_PROFILES,
   EFFORT_LEVEL_CONFIGS,
+  buildSelfAwarenessSystemPrompt,
   composeUnifiedAgentSystemPrompt,
 } from './lib/aiTeams';
 import {
@@ -150,6 +151,9 @@ import {
   pickHealthyPollinationsModel,
 } from './lib/pollinationsDiscovery';
 import {
+  NORMAL_USER_NO_PAT_MESSAGE,
+  SELF_UPGRADE_REPO_NAME,
+  SELF_UPGRADE_REPO_OWNER,
   detectSelfUpgradeIntent,
   extractCustomThemeFromPrompt,
   maskSecretTokens,
@@ -408,6 +412,11 @@ export function App({ initialUiMode }: AppProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const healedModelSignaturesRef = useRef<Map<string, string>>(new Map());
   const modelHealingInFlightRef = useRef<Set<string>>(new Set());
+  const pendingSelfUpgradeRef = useRef<{
+    prompt: string;
+    assistantMsgId: string;
+    threadId: string;
+  } | null>(null);
 
   const uiMode: UiExperienceMode = settings.uiMode === 'pro' ? 'pro' : 'easy';
   const isEasyMode = uiMode === 'easy';
@@ -692,6 +701,20 @@ export function App({ initialUiMode }: AppProps) {
     } finally {
       setCheckingUpdates(false);
     }
+  };
+
+  // One-tap install of a freshly self-upgraded APK using the existing updater/installer flow.
+  const handleInstallSelfUpgradeApk = (apkUrl: string) => {
+    setOtaUpdate({
+      hasUpdate: true,
+      latestVersion: `v${APP_VERSION} (self-upgrade)`,
+      releaseUrl: apkUrl,
+      apkUrl,
+      releaseNotes:
+        'Self-upgraded build ready. Download & install to update in place — aapka data safe rahega.',
+    });
+    setOtaDismissed(false);
+    setOtaModalOpen(true);
   };
 
   // Startup OTA check against the latest GitHub release (opens the update dialog once)
@@ -1244,6 +1267,32 @@ export function App({ initialUiMode }: AppProps) {
       };
     });
   };
+
+  // Save a GitHub PAT pasted directly inside the chat Setup Guide Card.
+  const handleSaveGitHubPatFromCard = (token: string) => {
+    const clean = token.trim();
+    if (!clean) return;
+    setGithubConfig((prev) => ({
+      ...prev,
+      token: clean,
+      username: prev.username.trim() || SELF_UPGRADE_REPO_OWNER,
+      repo: prev.repo.trim() || SELF_UPGRADE_REPO_NAME,
+    }));
+    handleAppendLog('GitHub', 'success', 'GitHub PAT saved from chat Setup Guide Card.');
+  };
+
+  // Resume the interrupted self-upgrade as soon as a PAT is saved.
+  useEffect(() => {
+    const pending = pendingSelfUpgradeRef.current;
+    if (!pending || !githubConfig.token.trim()) return;
+    if (pending.threadId !== activeThreadId) return;
+    pendingSelfUpgradeRef.current = null;
+    void runPrompt(pending.prompt, undefined, {
+      replaceAssistantMsgId: pending.assistantMsgId,
+      skipClarification: true,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [githubConfig.token, activeThreadId]);
 
   const handleAddCustomProvider = (def: CustomProviderDefinition, initialKey?: string) => {
     clearRouteCooldown(def.id);
@@ -1846,7 +1895,7 @@ export function App({ initialUiMode }: AppProps) {
             },
           });
         } else {
-          await runChatSelfUpgradePipeline({
+          const suStatus = await runChatSelfUpgradePipeline({
             userPrompt: trimmedInput,
             githubConfig,
             providersById,
@@ -1866,6 +1915,15 @@ export function App({ initialUiMode }: AppProps) {
               });
             },
           });
+          if (suStatus.stage === 'needs-pat') {
+            pendingSelfUpgradeRef.current = {
+              prompt: trimmedInput,
+              assistantMsgId,
+              threadId: targetThreadId,
+            };
+          } else {
+            pendingSelfUpgradeRef.current = null;
+          }
         }
       } else if (modeToRun === 'agent-pipeline' || modeToRun === 'clone-app' || modeToRun === 'fix-code') {
         const safePipelinePrompt = sanitizePromptAgainstPrivateSpace(trimmed, privateEntries);
@@ -2244,7 +2302,10 @@ export function App({ initialUiMode }: AppProps) {
           !askFirstMode &&
           isDirectChatQaPrompt(trimmedInput, modeToRun, hasAttachedMedia || pendingDocs.length > 0);
         const composedSystem = useDirectQa
-          ? buildDirectChatQaSystemPrompt(settings.appLanguage, settings.translateRepliesWithAi)
+          ? `${buildDirectChatQaSystemPrompt(
+              settings.appLanguage,
+              settings.translateRepliesWithAi
+            )}\n\n${buildSelfAwarenessSystemPrompt()}`
           : isPlanMode
             ? buildPlanModeSystemPrompt(
                 settings.targetStack,
@@ -2371,6 +2432,29 @@ export function App({ initialUiMode }: AppProps) {
             providerName: err.providerName,
             pendingPrompt: trimmed,
             providerSummary: err.providerSummary,
+          },
+        });
+      } else if (
+        selfIntent.isSelfUpgrade &&
+        /(github\s*pat|token|scope|permission|unauthorized|forbidden|\brepo\b)/i.test(
+          (err as Error).message
+        )
+      ) {
+        // Invalid / under-scoped PAT: guide the user instead of dumping a raw error.
+        pendingSelfUpgradeRef.current = {
+          prompt: trimmedInput,
+          assistantMsgId,
+          threadId: targetThreadId,
+        };
+        createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+          content: NORMAL_USER_NO_PAT_MESSAGE,
+          error: undefined,
+          selfUpgrade: {
+            kind: 'code',
+            stage: 'needs-pat',
+            stageLabel:
+              'GitHub PAT invalid ya permissions missing hain — neeche naya token paste karke Save karein',
+            repoSlug: resolveSelfUpgradeTargetRepo(githubConfig).slug,
           },
         });
       } else {
@@ -3105,6 +3189,8 @@ export function App({ initialUiMode }: AppProps) {
                 if (isSendingRef.current || streamingMsgId) return;
                 void runPrompt(plan, 'agent-pipeline');
               }}
+              onSaveGitHubPat={handleSaveGitHubPatFromCard}
+              onInstallSelfUpgradeApk={handleInstallSelfUpgradeApk}
             />
           ))
         )}

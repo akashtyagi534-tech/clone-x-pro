@@ -60,6 +60,8 @@ interface ChatMessageViewProps {
   onInjectGeneratedImage?: (file: GeneratedFile) => void;
   onOpenImageStudioWithPrompt?: (prompt: string) => void;
   onBuildPlan?: (plan: string) => void;
+  onSaveGitHubPat?: (token: string) => void;
+  onInstallSelfUpgradeApk?: (apkUrl: string) => void;
 }
 
 function StepStatusPill({ step }: { step: AgentStepRecord }) {
@@ -217,10 +219,19 @@ export function ChatMessageView({
   onInjectGeneratedImage,
   onOpenImageStudioWithPrompt,
   onBuildPlan,
+  onSaveGitHubPat,
+  onInstallSelfUpgradeApk,
 }: ChatMessageViewProps) {
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
   const [copiedMsg, setCopiedMsg] = useState(false);
+  const [patDraft, setPatDraft] = useState('');
+  const [patSubmitted, setPatSubmitted] = useState(false);
+
+  useEffect(() => {
+    // A new pipeline status means the previous PAT attempt is no longer "pending".
+    setPatSubmitted(false);
+  }, [message.selfUpgrade?.stageLabel]);
 
   if (message.role === 'user') {
     return (
@@ -812,6 +823,95 @@ export function ChatMessageView({
 
               <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>{su.stageLabel}</div>
 
+              {su.stage === 'needs-pat' && (
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    padding: 10,
+                    borderRadius: 10,
+                    background: 'rgba(56, 189, 248, 0.06)',
+                    border: '1px solid rgba(56, 189, 248, 0.28)',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontWeight: 700,
+                      color: '#7dd3fc',
+                    }}
+                  >
+                    <KeyRound size={14} /> 3-step setup (1 minute)
+                  </div>
+                  <ol
+                    style={{
+                      margin: 0,
+                      paddingLeft: 18,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      color: 'var(--text-secondary)',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    <li>
+                      <a
+                        href="https://github.com/settings/tokens"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: '#38bdf8', fontWeight: 600 }}
+                      >
+                        github.com/settings/tokens
+                      </a>{' '}
+                      kholo → <strong>Generate new token (classic)</strong>.
+                    </li>
+                    <li>
+                      Scopes me <strong>repo</strong> aur <strong>workflow</strong> tick karo.
+                    </li>
+                    <li>Generate karke token copy karo aur neeche paste kar do.</li>
+                  </ol>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <input
+                      className="cx-input"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Paste GitHub PAT (ghp_… / github_pat_…)"
+                      value={patDraft}
+                      onChange={(e) => setPatDraft(e.target.value)}
+                      style={{ flex: '1 1 180px', minWidth: 0 }}
+                    />
+                    <button
+                      type="button"
+                      className="cx-primary-btn"
+                      disabled={!patDraft.trim() || !onSaveGitHubPat}
+                      onClick={() => {
+                        const token = patDraft.trim();
+                        if (!token) return;
+                        setPatDraft('');
+                        setPatSubmitted(true);
+                        onSaveGitHubPat?.(token);
+                      }}
+                    >
+                      <KeyRound size={13} /> Save PAT
+                    </button>
+                  </div>
+                  <div className="cx-mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                    Token sirf aapke device par save hota hai · target: {su.repoSlug}
+                  </div>
+                  {patSubmitted && (
+                    <div
+                      className="cx-mono"
+                      style={{ fontSize: 11, color: '#34d399', fontWeight: 600 }}
+                    >
+                      ✓ PAT saved locally — upgrade turant verify hoke resume hogi.
+                    </div>
+                  )}
+                </div>
+              )}
+
               {su.appliedThemeSummary && (
                 <div className="cx-mono" style={{ fontSize: 11, color: '#34d399' }}>
                   ✓ {su.appliedThemeSummary}
@@ -961,6 +1061,16 @@ export function ChatMessageView({
                   >
                     <Download size={13} /> Download Self-Upgraded APK
                   </a>
+                )}
+                {su.apkDownloadUrl && onInstallSelfUpgradeApk && (
+                  <button
+                    type="button"
+                    className="cx-secondary-btn"
+                    onClick={() => onInstallSelfUpgradeApk(su.apkDownloadUrl!)}
+                    style={{ padding: '6px 12px', fontSize: 12 }}
+                  >
+                    <Download size={13} /> Update &amp; Install Now
+                  </button>
                 )}
               </div>
             </div>

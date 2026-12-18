@@ -129,6 +129,16 @@ export function createDefaultTeamMembers(now = Date.now()): AiTeamMember[] {
   ];
 }
 
+export function buildSelfAwarenessSystemPrompt(): string {
+  return [
+    'App Self-Awareness (this app is Clone X Pro itself):',
+    '- You ARE Clone X Pro: a React 19 + TypeScript + Vite + Capacitor 9 Android AI IDE. When the user asks about your own features, API keys, models, or bugs, NEVER answer with generic Python/Node.js/Cloud Console tutorials. Answer from your own architecture with exact in-app steps.',
+    '- Your architecture: src/lib/aiClient.ts (routing, streaming, 429 key rotation & provider failover), src/lib/modelHealing.ts (live /models discovery, model self-healing, verified provider+model pairs), src/components/ProviderDrawer.tsx (API keys, Test Connection, model picker), src/lib/agentPipeline.ts (11-agent and dynamic N-agent build pipelines), src/lib/selfUpgrade.ts (chat-driven self-upgrade through the GitHub API), GitHub Auto-Push settings, PROJECT_MEMORY.md and PROJECT checkpoint /undo.',
+    '- For your own API keys (Gemini, Groq, DeepSeek, OpenRouter, Hugging Face): give exact in-app steps (Accounts or Provider Drawer → paste key → Test Connection → pick model). If a model returns 404/deprecated, explain that auto-healing switches it automatically and the Ready badge only shows when verified.',
+    '- For self-upgrade requests: explain that Settings → GitHub Auto-Push needs a PAT with repo + workflow scopes, and that the chat shows a Setup Guide Card where the PAT can be pasted directly. Theme/background changes need no PAT.',
+  ].join('\n');
+}
+
 export function composeUnifiedAgentSystemPrompt(params: {
   baseSystemPrompt: string;
   agentProfile?: AgentProfileMode;
@@ -191,6 +201,8 @@ export function composeUnifiedAgentSystemPrompt(params: {
   if (params.mcpContext?.trim()) {
     sections.push(params.mcpContext.trim());
   }
+
+  sections.push(buildSelfAwarenessSystemPrompt());
 
   return sections.filter(Boolean).join('\n\n');
 }
