@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      allow_ephemeral_signing:
+        description: 'Allow ephemeral signing when keystore secrets are missing (APK will NOT install as an update)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -79,6 +84,7 @@ jobs:
           CXP_KEYSTORE_PASSWORD: ${{ secrets.CXP_KEYSTORE_PASSWORD }}
           CXP_KEY_ALIAS: ${{ secrets.CXP_KEY_ALIAS }}
           CXP_KEY_PASSWORD: ${{ secrets.CXP_KEY_PASSWORD }}
+          ALLOW_EPHEMERAL_SIGNING: ${{ inputs.allow_ephemeral_signing || 'false' }}
         run: |
           set -euo pipefail
           KS_DIR="$RUNNER_TEMP/signing"
@@ -88,8 +94,15 @@ jobs:
             echo "Using persistent CXP_KEYSTORE_BASE64 release keystore (alias: ${CXP_KEY_ALIAS:-clonexpro})"
             printf '%s' "$CXP_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KS"
             if [ -z "${CXP_KEYSTORE_PASSWORD:-}" ]; then
-              echo "::warning::CXP_KEYSTORE_BASE64 is set but CXP_KEYSTORE_PASSWORD is missing — the release build will fail to sign."
+              echo "::error::CXP_KEYSTORE_BASE64 is set but CXP_KEYSTORE_PASSWORD is missing."
+              exit 1
             fi
+            if ! keytool -list -keystore "$KS" -storepass "$CXP_KEYSTORE_PASSWORD" \
+              -alias "${CXP_KEY_ALIAS:-clonexpro}" > /dev/null 2>&1; then
+              echo "::error::Keystore validation failed: CXP_KEYSTORE_PASSWORD or CXP_KEY_ALIAS (${CXP_KEY_ALIAS:-clonexpro}) is wrong."
+              exit 1
+            fi
+            echo "Keystore verified for alias ${CXP_KEY_ALIAS:-clonexpro}."
             {
               echo "CXP_KEYSTORE_PATH=$KS"
               echo "CXP_KEY_ALIAS=${CXP_KEY_ALIAS:-clonexpro}"
@@ -102,9 +115,19 @@ jobs:
             [ -z "${CXP_KEYSTORE_PASSWORD:-}" ] && MISSING="$MISSING CXP_KEYSTORE_PASSWORD"
             [ -z "${CXP_KEY_ALIAS:-}" ] && MISSING="$MISSING CXP_KEY_ALIAS(default:clonexpro)"
             [ -z "${CXP_KEY_PASSWORD:-}" ] && MISSING="$MISSING CXP_KEY_PASSWORD"
-            echo "::warning::Missing signing secret(s):${MISSING}. Generating an EPHEMERAL key — this APK will NOT install as an update over the existing app."
+            if [ "${ALLOW_EPHEMERAL_SIGNING:-false}" != "true" ]; then
+              echo "::error::Release signing secret(s) missing:${MISSING}. Refusing to build a non-updatable APK."
+              {
+                echo "### ❌ Release signing secrets missing"
+                echo "Missing secret(s):${MISSING}"
+                echo "Add them in Repo → Settings → Secrets and variables → Actions, then re-run this workflow."
+                echo "Seamless updates are impossible without the permanent keystore, so the build was stopped."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "::warning::Missing signing secret(s):${MISSING}. Generating an EPHEMERAL key because allow_ephemeral_signing=true — this APK will NOT install as an update over the existing app."
             {
-              echo "### ⚠️ Ephemeral signing key used"
+              echo "### ⚠️ Ephemeral signing key used (allow_ephemeral_signing=true)"
               echo "Missing secret(s):${MISSING}"
               echo "This APK requires uninstall/reinstall. Add the secrets in Repo → Settings → Secrets and variables → Actions to enable seamless updates."
             } >> "$GITHUB_STEP_SUMMARY"

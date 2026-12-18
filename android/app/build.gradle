@@ -8,7 +8,8 @@ def androidxJunitVersion = rootProject.ext.androidxJunitVersion
 def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
 // Single source of truth: versionName comes from CI (package.json) or local properties,
-// versionCode = semver code * 1000 + CI run number, so every build is a strict upgrade.
+// versionCode = semver code * 10000 + CI run number, so every build is a strict upgrade
+// (10k builds of headroom per version before the run counter can wrap).
 def cxVersionName = (System.getenv('CX_VERSION_NAME')
     ?: project.findProperty('CX_VERSION_NAME')
     ?: '6.7.1').toString().trim()
@@ -18,7 +19,7 @@ def cxSemverCode = cxSemverParts[0] * 10000 + cxSemverParts[1] * 100 + cxSemverP
 def cxRunNumber = (System.getenv('CX_VERSION_CODE')
     ?: project.findProperty('CX_VERSION_CODE')
     ?: '0').toString().toInteger()
-def cxVersionCode = Math.min(2100000000, cxSemverCode * 1000 + (cxRunNumber % 1000))
+def cxVersionCode = Math.min(2100000000, cxSemverCode * 10000 + (cxRunNumber % 10000))
 
 android {
     namespace = "com.clonex.pro"
@@ -57,6 +58,15 @@ android {
             if (ksPath && new File(ksPath.toString()).exists()) {
                 signingConfig signingConfigs.release
             } else {
+                def isCi = System.getenv('CI') == 'true' || System.getenv('GITHUB_ACTIONS') == 'true'
+                def isReleaseTask = gradle.startParameter.taskNames.any { it.toLowerCase().contains('release') }
+                if (isCi && isReleaseTask) {
+                    throw new GradleException(
+                        "Release signing keystore missing in CI. Set CXP_KEYSTORE_BASE64, " +
+                        "CXP_KEYSTORE_PASSWORD, CXP_KEY_ALIAS and CXP_KEY_PASSWORD in GitHub Actions secrets " +
+                        "(or run the workflow manually with allow_ephemeral_signing=true for a test-only APK)."
+                    )
+                }
                 // Never silently ship an update-breaking APK: make the fallback loud and explicit.
                 logger.warn("⚠️ CXP_KEYSTORE_PATH is not set (missing CXP_KEYSTORE_BASE64 secret / local keystore).")
                 logger.warn("⚠️ Release APK will be signed with the DEBUG key and CANNOT be installed as an in-app update.")

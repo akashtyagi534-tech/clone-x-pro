@@ -36,9 +36,13 @@ Then GitHub Repo → **Settings → Secrets and variables → Actions → New re
 
 Keep `clonexpro-release.jks` backed up safely: with it every future APK updates in place; lose it and Android will refuse all future updates.
 
+> **One-time note:** APKs released before this keystore existed were signed with ephemeral keys, so install the first permanently-signed APK once with uninstall/reinstall. Every update after that installs directly over the app — no uninstall ever again.
+>
+> If the signing secrets are missing, the CI build now **stops with a clear error** listing the missing secret(s). For a throwaway test APK you can run the workflow manually with `allow_ephemeral_signing=true` (that APK still cannot update an installed app).
+
 ### Versioning & one-tap updates
 - `versionName` = `package.json` version and matches the GitHub release tag `v<version>`.
-- `versionCode` = semver code × 1000 + `GITHUB_RUN_NUMBER`, so every CI build is strictly newer than the last.
+- `versionCode` = semver code × 10000 + `GITHUB_RUN_NUMBER`, so every CI build is strictly newer than the last.
 - On launch (and via the header ⟳ button) the app checks `releases/latest`, shows release notes, downloads the APK with live progress and launches Android's installer through `FileProvider` + `REQUEST_INSTALL_PACKAGES`.
 
 ## Local Development
