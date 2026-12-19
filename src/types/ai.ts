@@ -217,7 +217,14 @@ export interface PrivateSpaceEntry {
   updatedAt: number;
 }
 
-export type StepStatus = 'pending' | 'running' | 'passed' | 'retrying' | 'done' | 'error';
+export type StepStatus =
+  | 'pending'
+  | 'running'
+  | 'passed'
+  | 'retrying'
+  | 'done'
+  | 'blocked'
+  | 'error';
 
 export interface TokenUsageStats {
   inputTokens: number;

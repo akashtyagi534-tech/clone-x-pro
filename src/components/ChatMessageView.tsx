@@ -86,9 +86,11 @@ function StepStatusPill({ step }: { step: AgentStepRecord }) {
           ? 'Running'
           : step.status === 'done'
             ? 'Done'
-            : step.status === 'error'
-              ? 'Error'
-              : 'Queued';
+            : step.status === 'blocked'
+              ? 'Blocked'
+              : step.status === 'error'
+                ? 'Error'
+                : 'Queued';
 
   return <span className={`cx-pill ${step.status}`}>{label}</span>;
 }
@@ -940,7 +942,9 @@ export function ChatMessageView({
             </div>
 
             {!isStreaming && onResumePipeline && message.pipelinePrompt && (() => {
-              const erroredIdx = message.agentSteps.findIndex((s) => s.status === 'error');
+              const erroredIdx = message.agentSteps.findIndex(
+                (s) => s.status === 'error' || s.status === 'blocked'
+              );
               if (erroredIdx === -1) return null;
               return (
                 <div

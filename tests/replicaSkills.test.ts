@@ -10,6 +10,11 @@ import {
   listReplicaSkillFiles,
   loadReplicaSkills,
 } from '../src/skills/replicaLoader';
+import {
+  buildMetadataBaselineFiles,
+  extractAppIdentity,
+  isMetadataOnlyRequest,
+} from '../src/lib/replicaBaseline';
 import { DEFAULT_SETTINGS } from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
 
@@ -130,6 +135,105 @@ describe('Replica skill pack (imported from akashtyagi534-tech/replica-skill)', 
     // Step 1 par pause: baaki 10 skills blind loop me nahi chale.
     expect(result.steps).toHaveLength(1);
     expect(result.steps[0].status).toBe('error');
+  });
+
+  it('detects metadata-only requests and generates clean-room recon.md + features.csv', () => {
+    expect(
+      isMetadataOnlyRequest({ userPrompt: 'com.chess.apk', attachedMediaCount: 0, hasDocumentContext: false })
+    ).toBe(true);
+    expect(
+      isMetadataOnlyRequest({ userPrompt: 'Chess ka copy banao', attachedMediaCount: 0, hasDocumentContext: false })
+    ).toBe(true);
+    expect(
+      isMetadataOnlyRequest({
+        userPrompt: 'https://play.google.com/store/apps/details?id=com.chess',
+        attachedMediaCount: 0,
+        hasDocumentContext: false,
+      })
+    ).toBe(false);
+    expect(
+      isMetadataOnlyRequest({ userPrompt: 'com.chess.apk', attachedMediaCount: 2, hasDocumentContext: false })
+    ).toBe(false);
+    expect(
+      isMetadataOnlyRequest({ userPrompt: 'com.chess.apk', attachedMediaCount: 0, hasDocumentContext: true })
+    ).toBe(false);
+
+    expect(extractAppIdentity('com.chess.apk').packageName).toBe('com.chess');
+    const files = buildMetadataBaselineFiles('com.chess.apk');
+    const recon = files.find((f) => f.path === 'replica/recon.md')!;
+    const features = files.find((f) => f.path === 'replica/features.csv')!;
+    expect(recon.content).toContain('com.chess');
+    expect(recon.content).toContain('Clean-Room Notes');
+    expect(features.content).toContain('feature,category,priority,status,notes');
+    expect(features.content).toContain('Play vs computer');
+    expect(features.content).toContain('Offline mode');
+  });
+
+  it('marks a BLOCKED skill reply as amber blocked and pauses the pipeline', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('pollinations.ai/models')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content:
+                  'BLOCKED: missing prerequisites — cannot access the original app assets.',
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      );
+    }) as typeof fetch;
+
+    const provider: CatalogProvider = {
+      id: 'testai',
+      name: 'Test AI',
+      api: 'https://api.testai.example/v1',
+      protocol: 'openai',
+      authBadges: ['key'],
+      authModes: ['key'],
+      env: [],
+      doc: '',
+      freeTier: false,
+      models: [{ id: 'test-model', name: 'Test Model', free: false }],
+    };
+    const config: ProviderConfig = {
+      providerId: 'testai',
+      authMode: 'key',
+      keys: [{ id: 'k1', label: 'Key 1', key: 'sk_live', enabled: true, requestsCount: 0 }],
+      rotationMode: 'failover',
+      roundRobinIndex: 0,
+      selectedModelId: 'test-model',
+    };
+
+    const result = await runReplicaSkillPipeline({
+      userPrompt: 'com.chess.apk',
+      existingFiles: {},
+      providersById: { testai: provider },
+      configs: { testai: config },
+      settings: DEFAULT_SETTINGS,
+      primaryProviderId: 'testai',
+      primaryModelId: 'test-model',
+      signal: new AbortController().signal,
+      pacingDelayMs: 0,
+      onUpdateConfig: () => {},
+      onStepsUpdate: () => {},
+      onFilesProduced: () => {},
+    });
+
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0].status).toBe('blocked');
+    expect(result.steps[0].summary).toContain('BLOCKED');
+    expect(result.summary).toContain('Replica Pipeline Failed (0/11 skills)');
+    expect(result.summary).toContain('Blocked at');
   });
 
   it('runs all 11 skills sequentially, saves memory and collects generated files', async () => {

@@ -4,6 +4,10 @@ import { extractGeneratedFiles } from './agentPipeline';
 import { executionStore } from './executionStore';
 import { PROJECT_MEMORY_FILENAME } from './projectMemory';
 import {
+  buildMetadataBaselineFiles,
+  isMetadataOnlyRequest,
+} from './replicaBaseline';
+import {
   createModelRotationState,
   markAuthFailure,
   markModelRateLimit,
@@ -111,8 +115,26 @@ export async function runReplicaSkillPipeline(
     projectMemoryMd?.trim() ? `\n### Existing workspace memory\n${projectMemoryMd.trim().slice(0, 1500)}` : '',
   ].filter(Boolean);
 
+  // Metadata-only requests (installed app package / short app name, no URL/screenshots/ZIP)
+  // get a clean-room recon.md + features.csv baseline so skills 2-11 never block.
+  const metadataOnly = isMetadataOnlyRequest({
+    userPrompt,
+    attachedMediaCount: imageAttachments?.length || 0,
+    hasDocumentContext: Boolean(documentContext?.trim()),
+  });
+  if (metadataOnly) {
+    for (const file of buildMetadataBaselineFiles(userPrompt)) {
+      workingFiles[file.path] = file;
+      onFilesProduced([file]);
+      memorySections.push(
+        `### ${file.path} (metadata-only baseline)\n${file.content.slice(0, 900)}`
+      );
+    }
+  }
+
   const previousOutputs: string[] = [];
   const steps: AgentStepRecord[] = [];
+  let blockedAt: string | null = null;
   const producedFiles: GeneratedFile[] = [];
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
@@ -296,6 +318,36 @@ export async function runReplicaSkillPipeline(
         .replace(/<<<FILE[\s\S]*?<<<END_FILE>>>/gi, '')
         .replace(/```[\s\S]*?```/g, '')
         .trim();
+
+      // A skill that reports BLOCKED / missing prerequisites is NOT a green success:
+      // show an amber BLOCKED step and pause the pipeline here.
+      if (/\bBLOCKED\b|missing prerequisites/i.test(res.content)) {
+        blockedAt = skillId;
+        steps[i] = {
+          ...steps[i],
+          status: 'blocked',
+          durationMs: Date.now() - started,
+          filesProduced: files.map((f) => f.path),
+          summary: `BLOCKED: ${reportText.slice(0, 160) || 'missing prerequisites'}`,
+          thought: reportText.slice(0, 1200),
+          providerName: res.providerName,
+          modelId: res.modelId,
+          toolCalls: 1,
+        };
+        memorySections.push(
+          `### ${skillId}\nBLOCKED: ${reportText.slice(0, 800) || 'missing prerequisites'}`
+        );
+        executionStore.emit({
+          phase: 'ERROR',
+          status: 'warn',
+          message: `${skillId} BLOCKED — pipeline paused`,
+          provider: res.providerName,
+          model: res.modelId,
+        });
+        broadcast(i);
+        break;
+      }
+
       const reportSummary = reportText.slice(0, 1400) || '(no prose report)';
       memorySections.push(
         [
@@ -412,6 +464,9 @@ export async function runReplicaSkillPipeline(
         : `### Replica Pipeline Partial (${completedSkills}/${totalSteps} skills)`,
     hasAuthIssue
       ? `- **Action needed:** Invalid/Expired API key — Settings -> Connect Provider me fresh key save karein, phir "Update Key & Resume" dabayein.`
+      : '',
+    blockedAt
+      ? `- **Blocked at:** \`${blockedAt}\` — prerequisites missing. Baseline \`replica/recon.md\` + \`replica/features.csv\` VFS me saved hain; Resume se aage badh sakte hain.`
       : '',
     `- **Imported from:** \`skills/replica/\` (${REPLICA_SKILL_IDS.length} skills)`,
     `- **Files in workspace:** ${Object.keys(workingFiles).length}`,
