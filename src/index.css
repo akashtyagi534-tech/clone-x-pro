@@ -1513,3 +1513,199 @@ body,
   border: 1px solid rgba(245, 158, 11, 0.4);
   color: #fbbf24;
 }
+
+/* ------------------- Collapsible Live Thinking accordion (cyberpunk glass) ------------------- */
+.cx-thinking-card {
+  position: relative;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(6, 182, 212, 0.2);
+  background: rgba(10, 14, 20, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  overflow: hidden;
+}
+
+.cx-thinking-accent {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: linear-gradient(180deg, #22d3ee, #a78bfa);
+  opacity: 0.8;
+}
+
+.cx-thinking-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px 7px 12px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.cx-thinking-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: rgba(56, 189, 248, 0.12);
+  animation: cxThinkingPulse 1.6s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+@keyframes cxThinkingPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.25); }
+  50% { box-shadow: 0 0 0 5px rgba(56, 189, 248, 0); }
+}
+
+.cx-thinking-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
+.cx-thinking-action {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid;
+  background: rgba(255, 255, 255, 0.03);
+  white-space: nowrap;
+}
+
+.cx-thinking-timer {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.cx-thinking-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.25s ease;
+}
+
+.cx-thinking-body.open {
+  grid-template-rows: 1fr;
+}
+
+.cx-thinking-inner {
+  overflow: hidden auto;
+  max-height: 280px;
+  min-height: 0;
+  padding: 0 12px 8px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  scrollbar-width: thin;
+}
+
+.cx-thinking-line {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.cx-thinking-revision {
+  color: #fbbf24;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.cx-thinking-revision s {
+  opacity: 0.75;
+}
+
+.cx-thinking-tag {
+  font-size: 9px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.15);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+
+.cx-thinking-phases {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0;
+}
+
+.cx-thinking-phase {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cx-thinking-phase.done { color: #34d399; }
+.cx-thinking-phase.active { color: #7dd3fc; font-weight: 600; }
+.cx-thinking-phase.pending { color: var(--text-muted); }
+
+.cx-thinking-phase-dot {
+  width: 12px;
+  text-align: center;
+  font-size: 10px;
+}
+
+.cx-thinking-phase-dot.active {
+  width: 7px;
+  height: 7px;
+  margin: 0 2.5px;
+  border-radius: 50%;
+  background: #38bdf8;
+  animation: cxThinkingDot 1s infinite;
+}
+
+.cx-thinking-phase-dot.pending {
+  width: 7px;
+  height: 7px;
+  margin: 0 2.5px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+}
+
+@keyframes cxThinkingDot {
+  0%, 100% { opacity: 0.35; transform: scale(0.8); }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+.cx-thinking-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.cx-thinking-tool {
+  font-size: 9.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cx-thinking-paused {
+  color: var(--text-muted);
+  font-size: 9.5px;
+  margin-top: 3px;
+}

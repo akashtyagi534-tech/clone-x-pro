@@ -1520,7 +1520,7 @@ export function computeLiveStatusPhase(params: {
     return isCodeTask ? 'Analyzing project…' : 'Analyzing request…';
   }
   if (reasoning && !rawContent) {
-    return 'Planning changes (thinking live)…';
+    return 'Planning changes…';
   }
   if (/<<<END_FILE>>>/i.test(rawContent)) {
     return 'Verifying files & imports…';

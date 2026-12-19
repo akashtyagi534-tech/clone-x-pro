@@ -30,6 +30,7 @@ import {
 import { EasyProgressCard } from './EasyModeToggle';
 import { VisualGuideCard } from './VisualGuideCard';
 import { DiffViewer } from './DiffViewer';
+import { LiveThinkingCard } from './LiveThinkingCard';
 import { formatBytesCompact } from '../lib/mediaAnalyzer';
 import { renderMarkdownHtml, stripInlineMarkdown } from '../lib/markdown';
 import { formatElapsedDuration } from '../lib/voice';
@@ -480,7 +481,6 @@ export function ChatMessageView({
   onTermuxRun,
   onTermuxAbort,
 }: ChatMessageViewProps) {
-  const [thinkingOpen, setThinkingOpen] = useState(false);
   const [expandedSteps, setExpandedSteps] = useState<Record<number, boolean>>({});
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [patDraft, setPatDraft] = useState('');
@@ -717,40 +717,16 @@ export function ChatMessageView({
           />
         )}
 
-        {/* Antigravity Thought Process Card */}
-        {!message.easyProgress && message.reasoning && (
-          <div className="cx-ide-card">
-            <button
-              type="button"
-              className="cx-ide-card-header"
-              onClick={() => setThinkingOpen((o) => !o)}
-            >
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                <Brain size={13} color="#38bdf8" />
-                <span>
-                  {isStreaming && !message.content ? 'Thought Process (Live)…' : 'Thought Process'}
-                </span>
-                {message.pipelineMeta && (
-                  <span className="cx-mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                    {message.pipelineMeta.thoughts} thought
-                    {message.pipelineMeta.thoughts === 1 ? '' : 's'}
-                  </span>
-                )}
-              </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span className={`cx-pill ${isStreaming && !message.content ? 'running' : 'done'}`}>
-                  {isStreaming && !message.content ? 'Running' : 'Done'}
-                </span>
-                {thinkingOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              </div>
-            </button>
-            {thinkingOpen && (
-              <div
-                className="cx-ide-card-body"
-                dangerouslySetInnerHTML={{ __html: renderMarkdownHtml(message.reasoning) }}
-              />
-            )}
-          </div>
+        {/* Collapsible Live Thinking accordion (Claude / DeepSeek / AntiGem style) */}
+        {!message.easyProgress && (message.reasoning || isStreaming) && (
+          <LiveThinkingCard
+            reasoning={message.reasoning}
+            isStreaming={isStreaming}
+            statusPhase={message.statusPhase}
+            steps={message.agentSteps}
+            startedAt={message.pipelineMeta?.startedAt}
+            elapsedMs={message.pipelineMeta?.elapsedMs ?? message.latencyMs}
+          />
         )}
 
         {/* Plan Mode Outline → one-tap Build */}
