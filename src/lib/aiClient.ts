@@ -15,6 +15,7 @@ import {
 } from './keyRotation';
 import { splitThinkingBlocks } from './markdown';
 import { isBlockedForCodeGeneration } from './modelRouter';
+import { executionStore } from './executionStore';
 import {
   healProviderModelSelection,
   isChatCapableModelId,
@@ -521,7 +522,6 @@ export function buildRequestSpec(params: {
     maxTokens,
     authToken,
     stream,
-    includeGeminiThoughts = true,
   } = params;
 
   const baseUrl = resolveProviderBaseUrl(provider, config);
@@ -581,57 +581,37 @@ export function buildRequestSpec(params: {
   }
 
   if (provider.protocol === 'gemini') {
-    const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    const url = `${baseUrl}/models/${encodeURIComponent(modelId)}:${action}`;
+    // New Gemini Interactions API (v1beta): POST /interactions with model + input.
+    const url = `${baseUrl}/interactions`;
     if (authToken) {
       if (config?.authMode === 'sign_in') {
         headers.Authorization = `Bearer ${authToken}`;
       } else {
-        // Primary modern auth for AI Studio keys (AIza… and AQ.…): header, not query.
+        // AI Studio keys (AIza… and AQ.…): header only, never a duplicate ?key=.
         headers['x-goog-api-key'] = authToken;
       }
     }
-    const isGemmaModel = modelId.toLowerCase().includes('gemma');
-    const cleanSys = systemPrompt.trim();
-    const rawContents = messages
-      .filter((m) => m.role !== 'system')
-      .map((m) => ({
-        role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [
-          { text: m.content },
-          ...(m.imageAttachments || []).map((img) => ({
-            inlineData: { mimeType: img.mimeType, data: img.base64 },
-          })),
-        ] as Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>,
-      }));
-    // Gemma models hosted on generativelanguage.googleapis.com reject `systemInstruction` (HTTP 400); fold into first user turn safely
-    if (isGemmaModel && cleanSys && rawContents.length > 0) {
-      const firstUserIdx = rawContents.findIndex((c) => c.role === 'user');
-      if (firstUserIdx !== -1 && rawContents[firstUserIdx].parts[0]) {
-        const firstText = String(rawContents[firstUserIdx].parts[0].text || '');
-        rawContents[firstUserIdx].parts[0] = {
-          text: `Instructions: ${cleanSys}\n\nUser Question: ${firstText}`,
-        };
-      }
-    }
+    const inputText = [
+      systemPrompt.trim() ? `System instructions: ${systemPrompt.trim()}` : '',
+      ...messages
+        .filter((m) => m.role !== 'system')
+        .map((m) => {
+          const speaker = m.role === 'assistant' ? 'Assistant' : 'User';
+          const images = m.imageAttachments?.length
+            ? ` [${m.imageAttachments.length} image attachment(s)]`
+            : '';
+          return `${speaker}: ${m.content}${images}`;
+        }),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
     return {
       url,
       method: 'POST',
       headers,
       protocol: 'gemini',
-      body: JSON.stringify({
-        ...(!isGemmaModel && cleanSys
-          ? { systemInstruction: { parts: [{ text: cleanSys }] } }
-          : {}),
-        contents: rawContents,
-        generationConfig: {
-          temperature,
-          maxOutputTokens: maxTokens,
-          ...(includeGeminiThoughts && /^gemini-(2\.5|3)/i.test(modelId) && !isGemmaModel
-            ? { thinkingConfig: { includeThoughts: true } }
-            : {}),
-        },
-      }),
+      body: JSON.stringify({ model: modelId, input: inputText }),
     };
   }
 
@@ -843,8 +823,30 @@ export function parseSsePayloadLine(
           outputTokens: um.candidatesTokenCount || 0,
         }
       : undefined;
-    if (!text && !reasoning && !usage) return null;
-    return usage ? { text, reasoning, usage } : { text, reasoning };
+    if (text || reasoning || usage) {
+      return usage ? { text, reasoning, usage } : { text, reasoning };
+    }
+    // New Interactions stream deltas (tolerant variants).
+    const deltaRec =
+      data.delta && typeof data.delta === 'object'
+        ? (data.delta as Record<string, unknown>)
+        : data;
+    const deltaText =
+      typeof deltaRec.text === 'string'
+        ? deltaRec.text
+        : typeof data.output_text === 'string'
+          ? data.output_text
+          : typeof data.content === 'string'
+            ? data.content
+            : '';
+    if (deltaText) {
+      const isThought = /thought|reason/i.test(String(data.type || ''));
+      return { text: isThought ? '' : deltaText, reasoning: isThought ? deltaText : '' };
+    }
+    if (/completed|done|turn\.end/i.test(String(data.type || ''))) {
+      return { text: '', reasoning: '', done: true };
+    }
+    return null;
   }
 
   // OpenAI-compatible SSE delta
@@ -877,6 +879,76 @@ export function parseSsePayloadLine(
   return result;
 }
 
+/** Extracts text from the new Gemini Interactions response shape (tolerant to variants). */
+export function extractInteractionsResponse(data: Record<string, unknown>): {
+  content: string;
+  reasoning: string;
+} {
+  const texts: string[] = [];
+  const reasoning: string[] = [];
+  const seen = new Set<string>();
+
+  const push = (value: unknown, bucket: string[] = texts) => {
+    if (typeof value !== 'string') return;
+    const clean = value.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    bucket.push(clean);
+  };
+
+  const visit = (node: unknown, depth = 0) => {
+    if (depth > 4 || node == null) return;
+    if (typeof node === 'string') {
+      push(node);
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, depth + 1);
+      return;
+    }
+    if (typeof node !== 'object') return;
+    const rec = node as Record<string, unknown>;
+    const type = typeof rec.type === 'string' ? rec.type : '';
+    const isThought = /thought|reason/i.test(type);
+    for (const key of ['text', 'output_text', 'delta', 'content', 'response', 'output']) {
+      const value = rec[key];
+      if (typeof value === 'string') {
+        push(value, isThought ? reasoning : texts);
+      } else if (value && typeof value === 'object') {
+        visit(value, depth + 1);
+      }
+    }
+    if (Array.isArray(rec.outputs)) visit(rec.outputs, depth + 1);
+    if (Array.isArray(rec.content)) visit(rec.content, depth + 1);
+    if (Array.isArray(rec.steps)) visit(rec.steps, depth + 1);
+    if (rec.output && typeof rec.output === 'object') visit(rec.output, depth + 1);
+  };
+
+  visit(data);
+  return { content: texts.join('\n').trim(), reasoning: reasoning.join('\n').trim() };
+}
+
+/** Returns a readable API error when a body actually contains an error object (no silent OK). */
+export function extractApiErrorFromBody(
+  rawBody: string
+): { status: number; message: string } | null {
+  if (!rawBody || !rawBody.trim().startsWith('{')) return null;
+  try {
+    const data = JSON.parse(rawBody) as {
+      error?: { code?: number; status?: string; message?: string } | string;
+      message?: string;
+    };
+    if (!data || !data.error) return null;
+    if (typeof data.error === 'string') return { status: 400, message: data.error };
+    const status = Number(data.error.code) || 400;
+    const message =
+      [data.error.status, data.error.message].filter(Boolean).join(' · ') || 'API error';
+    return { status, message };
+  } catch {
+    return null;
+  }
+}
+
 export function formatNonStreamJsonResponse(
   rawBody: string,
   protocol: CatalogProvider['protocol']
@@ -900,6 +972,12 @@ export function formatNonStreamJsonResponse(
   }
 
   if (protocol === 'gemini') {
+    // 1) New Interactions API shape (tolerant).
+    const interactions = extractInteractionsResponse(data);
+    if (interactions.content || interactions.reasoning) {
+      return interactions;
+    }
+    // 2) Legacy generateContent shape kept for compatibility.
     const candidates = data.candidates as Array<{
       content?: { parts?: Array<{ text?: string; thought?: boolean }> };
     }> | undefined;
@@ -1100,6 +1178,19 @@ async function executeStreamingTransport(
             if (ev.requestId !== requestId || settled) return;
             settled = true;
             if (buffer.trim()) {
+              const apiError = extractApiErrorFromBody(buffer);
+              if (apiError) {
+                cleanup();
+                reject(
+                  new HttpStatusError(
+                    apiError.status,
+                    `HTTP ${apiError.status}: ${apiError.message}`,
+                    null,
+                    buffer
+                  )
+                );
+                return;
+              }
               const parsed = parseSsePayloadLine(buffer, spec.protocol);
               if (parsed) {
                 onDelta(parsed);
@@ -1213,6 +1304,15 @@ async function executeStreamingTransport(
       }
 
       if (!gotSseData && rawFallback.trim()) {
+        const apiError = extractApiErrorFromBody(rawFallback);
+        if (apiError) {
+          throw new HttpStatusError(
+            apiError.status,
+            `HTTP ${apiError.status}: ${apiError.message}`,
+            null,
+            rawFallback
+          );
+        }
         const single = formatNonStreamJsonResponse(rawFallback, spec.protocol);
         if (single.content || single.reasoning) {
           onDelta({ text: single.content, reasoning: single.reasoning, done: true });
@@ -1269,6 +1369,15 @@ async function executeStreamingTransport(
           );
         }
         const raw = typeof res.data === 'string' ? res.data : JSON.stringify(res.data || {});
+        const apiError = extractApiErrorFromBody(raw);
+        if (apiError) {
+          throw new HttpStatusError(
+            apiError.status,
+            `HTTP ${apiError.status}: ${apiError.message}`,
+            null,
+            raw
+          );
+        }
         const parsed = formatNonStreamJsonResponse(raw, spec.protocol);
         onDelta({ text: parsed.content, reasoning: parsed.reasoning, done: true });
         return;
@@ -1458,7 +1567,7 @@ export function selectSmartRouteTarget(params: {
       const modelId =
         chosen && /gemini-2\.5|gemini-3/i.test(chosen) && isChatCapableModelId(chosen)
           ? chosen
-          : 'gemini-2.5-flash';
+          : 'gemini-4-hydrogen';
       return {
         providerId: 'google',
         modelId,
@@ -1493,7 +1602,9 @@ export function selectSmartRouteTarget(params: {
     if (isProviderHealthyForSmartRoute(geminiProvider, geminiConfig)) {
       const chosen = geminiConfig?.selectedModelId;
       const modelId =
-        chosen && /gemini-2\.5|gemini-3/i.test(chosen) ? chosen : 'gemini-2.5-flash';
+        chosen && /gemini-(2\.5|3|4)/i.test(chosen)
+          ? chosen
+          : 'gemini-4-hydrogen';
       return {
         providerId: 'google',
         modelId,
@@ -2819,6 +2930,17 @@ async function streamSingleAttempt(params: {
           ? transportErr.responseBody
           : (transportErr as Error).message;
       const combined = `${(transportErr as Error).message} ${errBody}`;
+
+      executionStore.emit({
+        phase: 'ERROR',
+        status: 'error',
+        message: `${provider.name} HTTP ${errStatus || '?'}: ${(errBody || (transportErr as Error).message)
+          .replace(/\s+/g, ' ')
+          .slice(0, 260)}`,
+        provider: provider.name,
+        model: modelId,
+        meta: { httpStatus: errStatus },
+      });
 
       // Attach Gemini diagnostics so the final Notice shows model / auth mode / key prefix.
       if (transportErr instanceof HttpStatusError && provider.protocol === 'gemini') {

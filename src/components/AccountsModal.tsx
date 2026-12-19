@@ -108,7 +108,7 @@ export function AccountsModal({
         : configs.google?.authMode === 'sign_in' && configs.google?.oauthToken
           ? 'Connected via Google OAuth'
           : 'Gemini 2.5 Flash & Pro API key',
-      defaultModel: configs.google?.selectedModelId || 'gemini-2.5-flash',
+      defaultModel: configs.google?.selectedModelId || 'gemini-4-hydrogen',
       tierLabel: 'Free Tier',
       accent: '#38bdf8',
       avatarText: 'G',

@@ -24,6 +24,7 @@ import {
   buildRequestSpec,
   clearAllRouteCooldowns,
   executeWithAutoFailover,
+  formatNonStreamJsonResponse,
   parseSsePayloadLine,
   pruneConversationHistory,
   trimMessagesForPollinationsClassic,
@@ -296,7 +297,7 @@ describe('Protocol Builders, SSE Parsing & Thinking Extraction', () => {
     const gemini = catalogData.providers.find((p) => p.id === 'google')!;
     const gemSpec = buildRequestSpec({
       provider: gemini,
-      modelId: 'gemini-2.5-flash',
+      modelId: 'gemini-4-hydrogen',
       messages: [{ role: 'user', content: 'hi' }],
       systemPrompt: 'sys',
       temperature: 0.2,
@@ -304,9 +305,12 @@ describe('Protocol Builders, SSE Parsing & Thinking Extraction', () => {
       authToken: 'AIzaTest',
       stream: true,
     });
-    expect(gemSpec.url).toContain('models/gemini-2.5-flash:streamGenerateContent?alt=sse');
+    expect(gemSpec.url).toBe('https://generativelanguage.googleapis.com/v1beta/interactions');
     expect(gemSpec.url).not.toContain('key=');
     expect(gemSpec.headers['x-goog-api-key']).toBe('AIzaTest');
+    const gemBody = JSON.parse(gemSpec.body) as { model: string; input: string };
+    expect(gemBody.model).toBe('gemini-4-hydrogen');
+    expect(gemBody.input).toContain('hi');
 
     const pollinations = catalogData.providers.find((p) => p.id === 'pollinations')!;
     expect(pollinations.exactChatEndpoint).toBe(true);
@@ -449,6 +453,31 @@ describe('11-Agent Pipeline, Flutter Stack, Voice & Cooldown Helpers', () => {
     expect(resolveSpeechRate(1.5)).toBe(1.2);
     expect(resolveSpeechRate(1.05)).toBe(1.05);
     expect(resolveSpeechRate(undefined)).toBe(NEURAL_SPEECH_RATE);
+  });
+
+  it('parses the new Gemini Interactions response format and keeps legacy candidates', () => {
+    const interactions = formatNonStreamJsonResponse(
+      JSON.stringify({ output_text: 'Hello from interactions' }),
+      'gemini'
+    );
+    expect(interactions.content).toBe('Hello from interactions');
+
+    const nested = formatNonStreamJsonResponse(
+      JSON.stringify({
+        outputs: [
+          { type: 'message', content: [{ type: 'text', text: 'Nested output' }] },
+          { type: 'thought', text: 'internal reasoning' },
+        ],
+      }),
+      'gemini'
+    );
+    expect(nested.content).toContain('Nested output');
+
+    const legacy = formatNonStreamJsonResponse(
+      JSON.stringify({ candidates: [{ content: { parts: [{ text: 'Legacy gemini' }] } }] }),
+      'gemini'
+    );
+    expect(legacy.content).toBe('Legacy gemini');
   });
 
   it('extracts <<<FILE>>> blocks and rejects path traversal', () => {

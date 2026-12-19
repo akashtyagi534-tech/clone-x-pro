@@ -17,7 +17,7 @@ export const CODE_MODEL_POOL: Array<{ providerId: string; models: string[] }> = 
       'meta-llama/llama-3.3-70b-instruct:free',
     ],
   },
-  { providerId: 'google', models: ['gemini-2.5-flash'] },
+  { providerId: 'google', models: ['gemini-4-hydrogen'] },
   { providerId: 'deepseek', models: ['deepseek-chat', 'deepseek-reasoner'] },
   {
     providerId: 'huggingface',
@@ -201,7 +201,7 @@ export const PROVIDER_MODEL_POOLS: Record<string, string[]> = {
     'google/gemma-3-27b-it:free',
     'mistralai/mistral-small-3.1-24b-instruct:free',
   ],
-  google: ['gemini-2.5-flash', 'gemini-2.0-flash'],
+  google: ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.0-flash'],
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
   huggingface: ['Qwen/Qwen2.5-Coder-32B-Instruct:fastest', 'Qwen/Qwen2.5-72B-Instruct:fastest'],
 };

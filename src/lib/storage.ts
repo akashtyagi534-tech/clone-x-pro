@@ -77,7 +77,7 @@ export const UNIFIED_CLOUD_PROVIDER_IDS = [
 ] as const;
 
 export const RECOMMENDED_DEFAULT_MODELS: Record<string, string> = {
-  google: 'gemini-2.5-flash',
+  google: 'gemini-4-hydrogen',
   deepseek: 'deepseek-chat',
   openrouter: 'openrouter/free',
   groq: 'llama-3.3-70b-versatile',

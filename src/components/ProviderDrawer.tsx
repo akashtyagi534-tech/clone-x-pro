@@ -74,7 +74,7 @@ const FREE_TIER_QUICK_SETUP = [
     title: 'Gemini AI Studio',
     summary: 'Free Gemini 2.5 Flash / Pro API tier',
     signupUrl: 'https://aistudio.google.com/apikey',
-    defaultFreeModel: 'gemini-2.5-flash',
+    defaultFreeModel: 'gemini-4-hydrogen',
   },
   {
     providerId: 'groq',

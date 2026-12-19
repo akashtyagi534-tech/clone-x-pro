@@ -122,7 +122,7 @@ const CODING_MODEL_PREFERENCES: Record<string, string[]> = {
     'deepseek/deepseek-chat-v3-0324:free',
     'qwen/qwen3-coder:free',
   ],
-  google: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+  google: ['gemini-4-hydrogen', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
   deepseek: ['deepseek-chat', 'deepseek-reasoner'],
   huggingface: ['Qwen/Qwen2.5-Coder-32B-Instruct:fastest', 'Qwen/Qwen2.5-72B-Instruct:fastest'],
   openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
@@ -176,11 +176,11 @@ export function detectProviderCandidatesForKey(rawKey: string): string[] {
 /** Best-known chat/coding model per provider, tried in order against the live list. */
 const PREFERRED_CHAT_MODELS: Record<string, string[]> = {
   google: [
+    'gemini-4-hydrogen',
     'gemini-2.5-flash',
     'gemini-2.5-pro',
     'gemini-2.0-flash',
     'gemini-flash-latest',
-    'gemini-1.5-flash',
   ],
   groq: [
     'llama-3.3-70b-versatile',

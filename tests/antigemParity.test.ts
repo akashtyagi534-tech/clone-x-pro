@@ -808,8 +808,9 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
       authToken: 'AIzaTestKey',
       stream: true,
     });
+    // New Interactions API: single model+input body (no legacy systemInstruction/contents).
     expect(JSON.parse(gemmaSpec.body).systemInstruction).toBeUndefined();
-    expect(JSON.stringify(JSON.parse(gemmaSpec.body).contents)).toContain('Answer politely.');
+    expect(JSON.parse(gemmaSpec.body).input).toContain('Answer politely.');
 
     const geminiSpec = buildRequestSpec({
       provider: googleProvider,
@@ -821,7 +822,9 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
       authToken: 'AIzaTestKey',
       stream: true,
     });
-    expect(JSON.parse(geminiSpec.body).systemInstruction).toBeDefined();
+    const geminiBody = JSON.parse(geminiSpec.body);
+    expect(geminiBody.model).toBe('gemini-2.5-flash');
+    expect(geminiBody.input).toContain('Answer politely.');
 
     const makeCfg = (providerId: string, key: string) => ({
       providerId,

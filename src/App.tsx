@@ -1466,10 +1466,10 @@ export function App({ initialUiMode }: AppProps) {
             providerId: 'google',
             authMode: 'sign_in' as const,
             oauthToken: res.profile.accessToken,
-            selectedModelId: 'gemini-2.5-flash',
+            selectedModelId: 'gemini-4-hydrogen',
           },
         }));
-        setSelection({ providerId: 'google', modelId: 'gemini-2.5-flash' });
+        setSelection({ providerId: 'google', modelId: 'gemini-4-hydrogen' });
         setGoogleAuthMsg(`Signed in as ${res.profile.email} ✓ Gemini scope connected`);
       } else {
         setGoogleAuthMsg(`Signed in as ${res.profile.email}. Tap "Connect Free Gemini" below.`);
@@ -1518,7 +1518,7 @@ export function App({ initialUiMode }: AppProps) {
         clearRouteCooldown('provider:google');
         setSelection({
           providerId: 'google',
-          modelId: configs.google?.selectedModelId || 'gemini-2.5-flash',
+          modelId: configs.google?.selectedModelId || 'gemini-4-hydrogen',
         });
       },
       onActivateOAuthToken: (accessToken) => {
@@ -1535,12 +1535,12 @@ export function App({ initialUiMode }: AppProps) {
             providerId: 'google',
             authMode: 'sign_in' as const,
             oauthToken: accessToken,
-            selectedModelId: configs.google?.selectedModelId || 'gemini-2.5-flash',
+            selectedModelId: configs.google?.selectedModelId || 'gemini-4-hydrogen',
           },
         }));
         setSelection({
           providerId: 'google',
-          modelId: configs.google?.selectedModelId || 'gemini-2.5-flash',
+          modelId: configs.google?.selectedModelId || 'gemini-4-hydrogen',
         });
       },
     });
@@ -1558,7 +1558,7 @@ export function App({ initialUiMode }: AppProps) {
     handleUpdateUnifiedApiKey('google', apiKey);
     handleSwitchActiveEngine(
       'google',
-      configs.google?.selectedModelId || 'gemini-2.5-flash'
+      configs.google?.selectedModelId || 'gemini-4-hydrogen'
     );
     setGoogleAuthMsg('Gemini key saved ✓ Auto-validating the best working model…');
   };
@@ -5416,7 +5416,7 @@ export function App({ initialUiMode }: AppProps) {
         onSignOutGoogle={handleSignOutGoogle}
         onConnectFreeGemini={() => void handleConnectFreeGemini()}
         onSaveGeminiKey={handleSaveGeminiKeyFromModal}
-        onUseGeminiPrimary={() => handleSwitchActiveEngine('google', 'gemini-2.5-flash')}
+        onUseGeminiPrimary={() => handleSwitchActiveEngine('google', 'gemini-4-hydrogen')}
         onClose={() => setGoogleModalOpen(false)}
       />
     </div>
