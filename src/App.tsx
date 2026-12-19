@@ -196,6 +196,8 @@ import {
 import { healProviderModelSelection } from './lib/modelHealing';
 import { buildFlutterProjectPrompt } from './lib/flutterScaffold';
 import { researchAppForRebuild, type AppResearchReport } from './lib/appResearch';
+import { runReplicaSkillPipeline } from './lib/replicaPipeline';
+import { detectReplicaIntent, detectReplicaSlashCommand } from './skills/replicaLoader';
 import { validateBuildOutput } from './lib/buildGate';
 import {
   executionStore,
@@ -1984,6 +1986,18 @@ export function App({ initialUiMode }: AppProps) {
       return;
     }
 
+    // Replica skill pack auto-trigger (chat-first, zero buttons) + /replica-* shortcuts.
+    const replicaSlash = detectReplicaSlashCommand(promptText);
+    const replicaIntent =
+      Boolean(replicaSlash) ||
+      detectReplicaIntent(
+        trimmedInput,
+        attachedImgs.length + pendingVideos.length + pendingDocs.length
+      );
+    const replicaOnlySkill =
+      replicaSlash && replicaSlash.skillId !== 'all' ? replicaSlash.skillId : undefined;
+    const replicaPrompt = replicaSlash?.cleanPrompt || trimmedInput;
+
     const selfIntent = detectSelfUpgradeIntent(trimmedInput, attachedImgs.length > 0);
 
     const imageEditDetected = attachedImgs.length > 0 && isImageEditRequest(trimmedInput, true);
@@ -2497,6 +2511,70 @@ export function App({ initialUiMode }: AppProps) {
             pendingSelfUpgradeRef.current = null;
           }
         }
+      } else if (replicaIntent) {
+        const replicaStarted = Date.now();
+        const replicaRoute = selectSmartRouteTarget({
+          providersById,
+          configs,
+          settings,
+          primaryProviderId: selection.providerId,
+          primaryModelId: selection.modelId,
+          promptText: replicaPrompt || trimmedInput,
+          mode: 'agent-pipeline',
+          attachedImagesCount: attachedImgs.length,
+        });
+        if (replicaRoute.routeLabel) {
+          handleAppendLog('AI', 'info', replicaRoute.routeLabel);
+        }
+        const replicaResult = await runReplicaSkillPipeline({
+          userPrompt: replicaPrompt || trimmedInput,
+          existingFiles: liveFiles,
+          projectMemoryMd: extractProjectMemoryContent(liveFiles),
+          imageAttachments: msgImages,
+          documentContext: pendingDocs
+            .map((d) => `[${d.name}]\n${d.textExcerpt}`)
+            .join('\n\n'),
+          onlySkill: replicaOnlySkill,
+          providersById,
+          configs,
+          settings,
+          primaryProviderId: replicaRoute.providerId,
+          primaryModelId: replicaRoute.modelId,
+          signal: controller.signal,
+          onUpdateConfig: handleUpdateConfig,
+          onModelAutoSwitched: handleModelAutoSwitched,
+          onStepsUpdate: (steps, summaryMd) => {
+            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+              content: summaryMd,
+              agentSteps: steps,
+            });
+          },
+          onFilesProduced: (files) => handleAddFiles(files),
+          onEngineStatus: (patch) =>
+            createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, patch),
+        });
+
+        const replicaGate = validateBuildOutput({
+          ...liveFiles,
+          ...Object.fromEntries(replicaResult.files.map((f) => [f.path, f])),
+        });
+        createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+          content: replicaResult.summary,
+          agentSteps: replicaResult.steps,
+          generatedFilesCount: replicaResult.files.length,
+          buildGateOk: replicaGate.ok,
+          usage: replicaResult.usage,
+          providerId: replicaResult.providerId,
+          providerName: replicaResult.providerName,
+          modelId: replicaResult.modelId,
+          isFree: replicaResult.isFree,
+          latencyMs: Date.now() - replicaStarted,
+        });
+        executionStore.emit({
+          phase: 'DONE',
+          status: 'ok',
+          message: `Replica pipeline complete · ${replicaResult.steps.length} skills`,
+        });
       } else if (modeToRun === 'agent-pipeline' || modeToRun === 'clone-app' || modeToRun === 'fix-code') {
         const safePipelinePrompt = sanitizePromptAgainstPrivateSpace(trimmed, privateEntries);
         const pipeStarted = Date.now();
