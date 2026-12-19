@@ -113,7 +113,14 @@ export function ModelPickerModal({
         ...p.models.filter(
           (m) => !(cfg?.discoveredModels || []).some((dm) => dm.id === m.id)
         ),
-      ];
+      ].filter(
+        // Image/audio-only models (e.g. gemini-2.5-flash-image) belong to their own studio
+        // modes, never to the text chat model list.
+        (m) =>
+          !/(?:^|[-_/])(image|imagen|dall-e|tts|embedding|whisper|veo|sora)(?:$|[-_/])/i.test(
+            m.id
+          )
+      );
 
       let addedForProvider = 0;
       const perProviderCap = q ? 80 : 8;

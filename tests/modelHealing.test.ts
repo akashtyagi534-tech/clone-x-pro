@@ -10,7 +10,13 @@ import {
   withModelError,
   withVerifiedModel,
 } from '../src/lib/modelHealing';
-import { buildAutoFailoverCandidates, clearAllRouteCooldowns } from '../src/lib/aiClient';
+import {
+  buildAutoFailoverCandidates,
+  clearAllRouteCooldowns,
+  maskApiKeyForDiagnostics,
+  parseGoogleApiErrorDetail,
+  selectSmartRouteTarget,
+} from '../src/lib/aiClient';
 import { isGeminiReady } from '../src/lib/googleAuth';
 import { DEFAULT_SETTINGS } from '../src/lib/storage';
 import type { CatalogProvider, ProviderConfig } from '../src/types/ai';
@@ -125,6 +131,37 @@ describe('Model self-healing & live validation', () => {
       })
     ).toBe('gemini-2.5-pro');
     expect(pickBestModelFromLiveList({ providerId: 'google', models: [] })).toBeNull();
+  });
+
+  it('parses Google structured errors and masks diagnostic key prefixes', () => {
+    const detail = parseGoogleApiErrorDetail(
+      'HTTP 403: {"error":{"code":403,"status":"PERMISSION_DENIED","message":"Generative Language API has not been used in project 123 before or it is disabled."}}'
+    );
+    expect(detail).toContain('403');
+    expect(detail).toContain('PERMISSION_DENIED');
+    expect(detail).toContain('Generative Language API');
+
+    expect(maskApiKeyForDiagnostics('AQ.Ab8RN6xyz1234')).toBe('AQ.A…1234');
+    expect(maskApiKeyForDiagnostics('  AIzaSyabcdefgh1234  ')).toBe('AIza…1234');
+    expect(maskApiKeyForDiagnostics('')).toBe('');
+  });
+
+  it('never routes a chat to the keyless proxy while a saved Gemini key is ready', () => {
+    const route = selectSmartRouteTarget({
+      providersById: {
+        pollinations: makeProvider('pollinations'),
+        google: makeProvider('google', 'gemini', ['gemini-2.5-flash']),
+      },
+      configs: { google: makeConfig('google', 'gemini-2.5-flash') },
+      settings: DEFAULT_SETTINGS,
+      primaryProviderId: 'pollinations',
+      primaryModelId: 'openai',
+      promptText: 'hello',
+      mode: 'chat',
+    });
+    expect(route.providerId).toBe('google');
+    expect(route.modelId).toBe('gemini-2.5-flash');
+    expect(route.routeLabel).toContain('Gemini');
   });
 
   it('detects providers from pasted key prefixes (smart paste)', () => {

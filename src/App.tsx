@@ -1176,6 +1176,21 @@ export function App({ initialUiMode }: AppProps) {
 
   const handleSwitchActiveEngine = (providerId: string, modelId: string) => {
     setSelection({ providerId, modelId });
+    // Keep the top bar, the active API call and persisted config in sync immediately.
+    setConfigs((prev) => {
+      const existing = prev[providerId];
+      if (!existing || (existing.selectedModelId === modelId && !existing.lastModelError)) {
+        return prev;
+      }
+      return {
+        ...prev,
+        [providerId]: {
+          ...existing,
+          selectedModelId: modelId,
+          lastModelError: undefined,
+        },
+      };
+    });
     const key = providerId === 'pollinations' ? 'endpoint:pollinations' : `provider:${providerId}`;
     if (getRouteCooldownRemainingMs(key) === 0) {
       setCooldownSeconds(0);

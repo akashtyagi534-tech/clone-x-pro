@@ -122,6 +122,10 @@ export class HttpStatusError extends Error {
   status: number;
   retryAfter: string | null;
   responseBody: string;
+  /** Gemini diagnostics: which auth form was used and which key/model failed. */
+  authMode?: 'header' | 'query' | 'oauth';
+  keyPrefix?: string;
+  modelId?: string;
 
   constructor(status: number, message: string, retryAfter: string | null, responseBody = '') {
     super(message);
@@ -129,6 +133,37 @@ export class HttpStatusError extends Error {
     this.retryAfter = retryAfter;
     this.responseBody = responseBody;
   }
+}
+
+/** Masks an API key for diagnostics: keeps the prefix and last 4 chars only. */
+export function maskApiKeyForDiagnostics(key: string): string {
+  const clean = (key || '').trim();
+  if (!clean) return '';
+  if (clean.length <= 8) return `${clean.slice(0, 2)}…`;
+  return `${clean.slice(0, 4)}…${clean.slice(-4)}`;
+}
+
+/** Extracts Google's structured error.code / error.status / error.message from a response. */
+export function parseGoogleApiErrorDetail(rawMessage: string): string {
+  const text = rawMessage || '';
+  const jsonStart = text.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(text.slice(jsonStart)) as {
+        error?: { code?: number; status?: string; message?: string };
+      };
+      const e = parsed.error;
+      if (e) {
+        return [e.code ? String(e.code) : '', e.status || '', e.message || '']
+          .filter(Boolean)
+          .join(' · ')
+          .slice(0, 200);
+      }
+    } catch {
+      // Not JSON, fall through
+    }
+  }
+  return sanitizeUserFacingError(text).slice(0, 140);
 }
 
 export class RequestTimeoutError extends Error {
@@ -1406,6 +1441,23 @@ export function selectSmartRouteTarget(params: {
     }
   }
 
+  // A saved Gemini key must never be bypassed by the keyless free proxy.
+  if (primaryProviderId === 'pollinations') {
+    const geminiProvider = providersById.google;
+    const geminiConfig = configs.google;
+    if (isProviderHealthyForSmartRoute(geminiProvider, geminiConfig)) {
+      const chosen = geminiConfig?.selectedModelId;
+      const modelId =
+        chosen && /gemini-2\.5|gemini-3/i.test(chosen) ? chosen : 'gemini-2.5-flash';
+      return {
+        providerId: 'google',
+        modelId,
+        taskClass,
+        routeLabel: 'Smart Route → Gemini (saved key)',
+      };
+    }
+  }
+
   return { providerId: primaryProviderId, modelId: primaryModelId, taskClass };
 }
 
@@ -1916,12 +1968,20 @@ async function executeWithAutoFailoverInternal(
   };
   const summarizeAttemptError = (err: unknown, status: number, combinedMsg: string): string => {
     if (isPermissionOrAuthError(status, combinedMsg)) {
-      const detail = sanitizeUserFacingError(combinedMsg || '')
-        .replace(/^HTTP \d{3}:\s*/i, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 140);
-      return `Key/Auth error (${status || 403})${detail ? ` · ${detail}` : ''} · Tip: key check karein, Generative Language API enable ho, ya OpenRouter try karein`;
+      const detail = parseGoogleApiErrorDetail(combinedMsg);
+      const meta =
+        err instanceof HttpStatusError
+          ? [
+              err.modelId ? `model ${err.modelId}` : '',
+              err.authMode ? `auth ${err.authMode}` : '',
+              err.keyPrefix ? `key ${err.keyPrefix}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : '';
+      return `Key/Auth error (${status || 403})${meta ? ` · ${meta}` : ''}${
+        detail ? ` · ${detail}` : ''
+      } · Tip: key check karein, Generative Language API enable ho, ya OpenRouter try karein`;
     }
     if (status === 429 || status === 402 || isRateLimitLikeMessage(combinedMsg)) {
       return 'Busy (429)';
@@ -2706,6 +2766,18 @@ async function streamSingleAttempt(params: {
           ? transportErr.responseBody
           : (transportErr as Error).message;
       const combined = `${(transportErr as Error).message} ${errBody}`;
+
+      // Attach Gemini diagnostics so the final Notice shows model / auth mode / key prefix.
+      if (transportErr instanceof HttpStatusError && provider.protocol === 'gemini') {
+        transportErr.modelId = modelId;
+        transportErr.authMode =
+          config?.authMode === 'sign_in'
+            ? 'oauth'
+            : retriedGeminiQueryKey
+              ? 'query'
+              : 'header';
+        if (authToken) transportErr.keyPrefix = maskApiKeyForDiagnostics(authToken);
+      }
 
       // Gemini can reject the optional thinkingConfig with HTTP 400 on some models/keys.
       // Retry once with the minimal generation config instead of failing the provider.
