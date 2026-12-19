@@ -34,6 +34,7 @@ const HARD_BLOCK_PATTERNS = [
   /text-to-speech/i,
   /embedding/i,
   /moderation/i,
+  /(?:^|[-_/])(?:audio|image|live|realtime)(?:$|[-_/])/i,
 ];
 
 /** Reads the parameter size (e.g. 70 from llama-3.3-70b) if present. */

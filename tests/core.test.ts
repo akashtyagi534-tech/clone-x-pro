@@ -687,10 +687,10 @@ describe('Instant Multi-Provider Auto-Failover Router', () => {
 
       expect(res.providerId).toBe('google');
       expect(res.content).toContain('Instant Gemini fallback OK');
-      expect(res.switchBadge).toBe('Switched: Pollinations → Gemini (Free)');
-      expect(progressEvents.some((e) => e.switchBadge === 'Switched: Pollinations → Gemini (Free)')).toBe(
-        true
-      );
+      expect(res.switchBadge).toContain('Switched: Pollinations → Gemini (Free)');
+      expect(
+        progressEvents.some((e) => e.switchBadge?.includes('Switched: Pollinations → Gemini (Free)'))
+      ).toBe(true);
 
       // Next request must skip cooled-down Pollinations immediately (no extra fetch to pollinations)
       calls.length = 0;
@@ -847,7 +847,7 @@ describe('Instant Multi-Provider Auto-Failover Router', () => {
       expect(polCalls).toBe(2); // Step 1 succeeded, Step 2 hit 429 and immediately switched; Step 3 stayed on Gemini
       expect(gemCalls).toBe(2); // Step 2 + Step 3
       expect(pipelineRes.providerId).toBe('google');
-      expect(pipelineRes.switchBadge).toBe('Switched: Pollinations → Gemini (Free)');
+      expect(pipelineRes.switchBadge).toContain('Switched: Pollinations → Gemini (Free)');
       expect(pipelineRes.steps.every((s) => s.status === 'done' || s.status === 'passed')).toBe(true);
     } finally {
       globalThis.fetch = originalFetch;
@@ -915,7 +915,7 @@ describe('Instant Multi-Provider Auto-Failover Router', () => {
 
       expect(res.providerId).toBe('google');
       expect(res.content).toBe('Recovered from empty response');
-      expect(res.switchBadge).toBe('Switched: Pollinations → Gemini (Free)');
+      expect(res.switchBadge).toContain('Switched: Pollinations → Gemini (Free)');
     } finally {
       globalThis.fetch = originalFetch;
       clearAllRouteCooldowns();

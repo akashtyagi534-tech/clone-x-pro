@@ -184,7 +184,8 @@ export class EmptyResponseError extends Error {
 }
 
 export const DEFAULT_FAILOVER_COOLDOWN_MS = 60_000;
-export const FIRST_RESPONSE_TIMEOUT_MS = 9_500;
+export const FIRST_RESPONSE_TIMEOUT_MS = 25_000;
+export const TOTAL_REQUEST_TIMEOUT_MS = 60_000;
 export const STREAM_IDLE_TIMEOUT_MS = 20_000;
 
 export interface RouteCooldownEntry {
@@ -2234,7 +2235,7 @@ async function executeWithAutoFailoverInternal(
 
     const switchedFromPrimary =
       provider.id !== primaryProviderId || modelId !== primaryModelId;
-    const switchBadge = switchedFromPrimary
+    const baseSwitchBadge = switchedFromPrimary
       ? buildSwitchBadge({
           fromProviderName: primaryDisplayName,
           toProviderName: provider.name,
@@ -2242,6 +2243,23 @@ async function executeWithAutoFailoverInternal(
           toIsFree: isFree,
         })
       : undefined;
+    const lastFailureReason = Array.from(providerFailureReasons.values()).slice(-1)[0];
+    const switchBadge =
+      baseSwitchBadge && lastFailureReason
+        ? `${baseSwitchBadge} · ${lastFailureReason.slice(0, 48)}`
+        : baseSwitchBadge;
+    if (switchBadge) {
+      executionStore.emit({
+        phase: 'ROUTE',
+        status: 'warn',
+        message: `Switch → ${provider.name} · ${modelId} · reason: ${
+          lastFailureReason || 'failover'
+        }`,
+        provider: provider.name,
+        model: modelId,
+        meta: { from: primaryDisplayName, reason: lastFailureReason || 'failover' },
+      });
+    }
 
     if (usesOAuth || isKeyless || target.directKey) {
       const token = target.directKey || (usesOAuth ? config?.oauthToken?.trim() : undefined);
@@ -2883,10 +2901,29 @@ async function streamSingleAttempt(params: {
     reportedInputTokens = 0;
     reportedOutputTokens = 0;
 
+    const attemptStartedAt = Date.now();
+    executionStore.emit({
+      phase: 'STREAM',
+      status: 'running',
+      message: `→ ${provider.name} · ${modelId} · ${spec.url}`,
+      provider: provider.name,
+      model: modelId,
+      meta: { url: spec.url, method: spec.method },
+    });
+
+    let totalTimedOut = false;
+    const totalAbort = new AbortController();
+    const onParentTotalAbort = () => totalAbort.abort();
+    signal.addEventListener('abort', onParentTotalAbort, { once: true });
+    const totalTimer = setTimeout(() => {
+      totalTimedOut = true;
+      totalAbort.abort();
+    }, TOTAL_REQUEST_TIMEOUT_MS);
+
     try {
       await executeStreamingTransport(
         spec,
-        signal,
+        totalAbort.signal,
         (delta) => {
           if (delta.text) rawContent += delta.text;
           if (delta.reasoning) explicitReasoning += delta.reasoning;
@@ -2919,8 +2956,36 @@ async function streamSingleAttempt(params: {
         },
         provider.name
       );
+      executionStore.emit({
+        phase: 'STREAM',
+        status: 'ok',
+        message: `← ${provider.name} · ${modelId} · HTTP 200 · ${
+          Date.now() - attemptStartedAt
+        }ms · ${rawContent.length + explicitReasoning.length} chars`,
+        provider: provider.name,
+        model: modelId,
+        meta: {
+          httpStatus: 200,
+          latencyMs: Date.now() - attemptStartedAt,
+          bytes: rawContent.length + explicitReasoning.length,
+          url: spec.url,
+        },
+      });
       break;
     } catch (transportErr) {
+      if (totalTimedOut && !signal.aborted) {
+        executionStore.emit({
+          phase: 'ERROR',
+          status: 'error',
+          message: `${provider.name} · ${modelId} · total request timeout (${Math.round(
+            TOTAL_REQUEST_TIMEOUT_MS / 1000
+          )}s) → switching provider`,
+          provider: provider.name,
+          model: modelId,
+          meta: { httpStatus: 0, timeoutMs: TOTAL_REQUEST_TIMEOUT_MS, url: spec.url },
+        });
+        throw new RequestTimeoutError(provider.name, TOTAL_REQUEST_TIMEOUT_MS);
+      }
       if ((transportErr as Error).name === 'AbortError' || signal.aborted) {
         throw transportErr;
       }
@@ -3069,6 +3134,9 @@ async function streamSingleAttempt(params: {
         fallbackNotices: [...notices],
       });
       await sleepWithAbort(waitMs, signal);
+    } finally {
+      clearTimeout(totalTimer);
+      signal.removeEventListener('abort', onParentTotalAbort);
     }
   }
 
