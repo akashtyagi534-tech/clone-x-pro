@@ -1,8 +1,9 @@
 import { executeWithAutoFailover } from './aiClient';
-import { sleepWithAbort } from './cooldown';
+import { sanitizeUserFacingError, sleepWithAbort } from './cooldown';
 import { computeLineDiff } from './devopsTools';
 import { fetchFailedActionsJobLogs } from './githubClient';
 import { appendActivityLog } from './jobQueue';
+import { executionStore, type ExecutionPhase } from './executionStore';
 import { compressDataUrlWithCanvas } from './mediaAnalyzer';
 import {
   DEFAULT_CUSTOM_THEME,
@@ -22,6 +23,7 @@ import type {
   GitHubConfig,
   ProviderConfig,
   SelfUpgradeFileDiff,
+  SelfUpgradeStage,
   SelfUpgradeStatus,
 } from '../types/ai';
 
@@ -61,18 +63,59 @@ async function selfGhRequest<T>(
   token: string,
   init: RequestInit = {}
 ): Promise<{ status: number; data: T; headers: Headers }> {
-  const res = await fetch(`https://api.github.com${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${token.trim()}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init.headers || {}),
-    },
+  const started = Date.now();
+  const method = (init.method || 'GET').toUpperCase();
+  executionStore.emit({
+    phase: 'ROUTE',
+    status: 'running',
+    message: `GitHub API ${method} ${path}`,
   });
-  const data = (await res.json().catch(() => ({}))) as T;
-  return { status: res.status, data, headers: res.headers };
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 90_000);
+  try {
+    const res = await fetch(`https://api.github.com${path}`, {
+      ...init,
+      signal: init.signal || controller.signal,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token.trim()}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init.headers || {}),
+      },
+    });
+    const text = await res.text();
+    let data: T;
+    try {
+      data = JSON.parse(text) as T;
+    } catch {
+      data = {} as T;
+    }
+    executionStore.emit({
+      phase: 'ROUTE',
+      status: res.ok ? 'ok' : 'error',
+      message: `GitHub API ${method} ${path} → ${res.status} (${text.length} bytes, ${Date.now() - started}ms)`,
+      meta: { httpStatus: res.status, bytes: text.length, durationMs: Date.now() - started },
+    });
+    return { status: res.status, data, headers: res.headers };
+  } catch (err) {
+    const aborted = (err as Error).name === 'AbortError';
+    executionStore.emit({
+      phase: 'ERROR',
+      status: 'error',
+      message: `GitHub API ${method} ${path} failed: ${
+        aborted ? 'timeout after 90s' : (err as Error).message
+      }`,
+      meta: { durationMs: Date.now() - started },
+    });
+    throw new Error(
+      aborted
+        ? `GitHub API timeout (90s): ${method} ${path}`
+        : `GitHub API error: ${(err as Error).message}`
+    );
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export function detectSelfUpgradeIntent(
@@ -992,7 +1035,55 @@ export async function runChatSelfUpgradePipeline(
     }
   };
 
+  const pipelineStartedAt = Date.now();
+  let activeStage: SelfUpgradeStage | null = null;
+  let activeStageStartedAt = pipelineStartedAt;
+  const stageDurationsMs: Record<string, number> = {};
+
+  const terminalStages: SelfUpgradeStage[] = [
+    'done',
+    'error',
+    'cancelled',
+    'needs-pat',
+    'theme-applied',
+    'bg-applied',
+    'theme-reset',
+  ];
+
+  const phaseForStage = (stage: SelfUpgradeStage): ExecutionPhase => {
+    if (stage === 'preflight' || stage === 'awaiting-confirm') return 'ROUTE';
+    if (stage === 'tree') return 'INDEX';
+    if (stage === 'patching') return 'STREAM';
+    if (stage === 'branch') return 'WRITE';
+    if (stage === 'ci') return 'VERIFY';
+    if (stage === 'healing') return 'AUTOFIX';
+    if (stage === 'merging') return 'DEPLOY';
+    if (stage === 'done') return 'DONE';
+    if (stage === 'error') return 'ERROR';
+    return 'ROUTE';
+  };
+
   const emitStatus = (status: SelfUpgradeStatus, contentMd?: string) => {
+    const now = Date.now();
+    if (activeStage !== status.stage) {
+      if (activeStage) stageDurationsMs[activeStage] = now - activeStageStartedAt;
+      activeStage = status.stage;
+      activeStageStartedAt = now;
+    }
+    const totalElapsedMs = now - pipelineStartedAt;
+    const isTerminal = terminalStages.includes(status.stage);
+
+    executionStore.emit({
+      phase: phaseForStage(status.stage),
+      status: status.stage === 'error' ? 'error' : isTerminal ? 'ok' : 'running',
+      message: `[${status.stage}] ${maskSecretTokens(status.stageLabel)}`,
+      meta: {
+        repoSlug: status.repoSlug,
+        stageElapsedMs: now - activeStageStartedAt,
+        totalElapsedMs,
+      },
+    });
+
     const maskedDiffs = status.diffs?.map((d) => ({
       ...d,
       lines: d.lines.map((ln) => ({ ...ln, text: maskSecretTokens(ln.text) })),
@@ -1003,6 +1094,9 @@ export async function runChatSelfUpgradePipeline(
         stageLabel: maskSecretTokens(status.stageLabel),
         ...(status.error ? { error: maskSecretTokens(status.error) } : {}),
         ...(maskedDiffs ? { diffs: maskedDiffs } : {}),
+        stageStartedAt: activeStageStartedAt,
+        stageDurationsMs: { ...stageDurationsMs },
+        totalElapsedMs,
       },
       contentMd ? maskSecretTokens(contentMd) : undefined
     );
@@ -1116,20 +1210,76 @@ export async function runChatSelfUpgradePipeline(
     fileBundle,
   ].join('\n');
 
-  const patchReply = await executeWithAutoFailover({
-    providersById,
-    configs,
-    settings,
-    primaryProviderId,
-    primaryModelId,
-    messages: [{ id: `su_${Date.now()}`, role: 'user', content: patchPrompt, createdAt: Date.now() }],
-    systemPromptOverride:
-      'You are an exact code-patching assistant. Emit ONLY FILE: + <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks matching the provided files character-for-character.',
-    signal,
-    onUpdateConfig,
-    onModelAutoSwitched,
-    onProgress: () => {},
+  // Hard 90s timeout: an LLM call must never leave the card spinning forever.
+  const patchStartedAt = Date.now();
+  const patchAbort = new AbortController();
+  const onParentAbort = () => patchAbort.abort();
+  signal.addEventListener('abort', onParentAbort, { once: true });
+  let patchTimedOut = false;
+  const patchTimeout = setTimeout(() => {
+    patchTimedOut = true;
+    patchAbort.abort();
+  }, 90_000);
+
+  executionStore.emit({
+    phase: 'STREAM',
+    status: 'running',
+    message: `Sending patch request to ${primaryProviderId} / ${primaryModelId} (${patchPrompt.length} chars)`,
   });
+
+  let patchReply;
+  try {
+    patchReply = await executeWithAutoFailover({
+      providersById,
+      configs,
+      settings,
+      primaryProviderId,
+      primaryModelId,
+      messages: [{ id: `su_${Date.now()}`, role: 'user', content: patchPrompt, createdAt: Date.now() }],
+      systemPromptOverride:
+        'You are an exact code-patching assistant. Emit ONLY FILE: + <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks matching the provided files character-for-character.',
+      signal: patchAbort.signal,
+      onUpdateConfig,
+      onModelAutoSwitched,
+      onProgress: (progress) => {
+        executionStore.emit({
+          phase: 'STREAM',
+          status: 'running',
+          message: `Patch stream · ${progress.providerName} ${progress.modelId} · ${progress.content.length} chars`,
+          meta: { chars: progress.content.length },
+        });
+      },
+    });
+    executionStore.emit({
+      phase: 'STREAM',
+      status: 'ok',
+      message: `Patch response received: ${patchReply.content.length} chars in ${
+        Date.now() - patchStartedAt
+      }ms`,
+      meta: { chars: patchReply.content.length, durationMs: Date.now() - patchStartedAt },
+    });
+  } catch (patchErr) {
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    const reason = patchTimedOut
+      ? 'Failed (timeout): patch generation 90s me complete nahi hua. Model slow ya network issue hai — Retry karein.'
+      : `Failed: ${sanitizeUserFacingError((patchErr as Error).message)}`;
+    executionStore.emit({ phase: 'ERROR', status: 'error', message: reason });
+    const failedStatus: SelfUpgradeStatus = {
+      kind: 'code',
+      stage: 'error',
+      stageLabel: reason,
+      repoSlug,
+      selectedFiles: targetPaths,
+      checkpointNote,
+    };
+    emitStatus(failedStatus, reason);
+    return failedStatus;
+  } finally {
+    clearTimeout(patchTimeout);
+    signal.removeEventListener('abort', onParentAbort);
+  }
 
   const blocks = parseSearchReplaceBlocks(patchReply.content, targetPaths[0]);
   let { updatedFiles, diffs } = applySurgicalSearchReplacePatches({

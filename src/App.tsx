@@ -2587,6 +2587,10 @@ export function App({ initialUiMode }: AppProps) {
             },
           });
         } else {
+          // Keep the original prompt so the card's Retry button can resume after a timeout.
+          createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
+            pipelinePrompt: trimmedInput,
+          });
           const suStatus = await runChatSelfUpgradePipeline({
             userPrompt: trimmedInput,
             githubConfig,

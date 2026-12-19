@@ -370,6 +370,19 @@ function TermuxExecCardView({
   );
 }
 
+function formatStepClock(ms?: number): string {
+  if (!ms || ms < 0) return '00:00';
+  const total = Math.floor(ms / 1000);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function formatStageSeconds(ms?: number): string {
+  if (ms === undefined || ms <= 0) return '';
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
 function PipelineLiveHeader({
   meta,
   isStreaming,
@@ -485,6 +498,27 @@ export function ChatMessageView({
   const [copiedMsg, setCopiedMsg] = useState(false);
   const [patDraft, setPatDraft] = useState('');
   const [patSubmitted, setPatSubmitted] = useState(false);
+  const [stageTickNow, setStageTickNow] = useState(() => Date.now());
+
+  const selfUpgradeStage = message.selfUpgrade?.stage;
+  const selfUpgradeLive =
+    Boolean(message.selfUpgrade) &&
+    ![
+      'done',
+      'error',
+      'cancelled',
+      'needs-pat',
+      'awaiting-confirm',
+      'theme-applied',
+      'bg-applied',
+      'theme-reset',
+    ].includes(selfUpgradeStage || '');
+
+  useEffect(() => {
+    if (!selfUpgradeLive) return;
+    const timer = setInterval(() => setStageTickNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [selfUpgradeLive, selfUpgradeStage]);
 
   useEffect(() => {
     // A new pipeline status means the previous PAT attempt is no longer "pending".
@@ -1056,6 +1090,11 @@ export function ChatMessageView({
             done: 7,
           };
           const currentIdx = stageOrder[su.stage] ?? 0;
+          const liveStageMs = su.stageStartedAt
+            ? Math.max(0, stageTickNow - su.stageStartedAt)
+            : 0;
+          const liveTotalMs =
+            (su.totalElapsedMs || 0) + (selfUpgradeLive ? liveStageMs : 0);
 
           const getStepState = (
             idx: number
@@ -1118,9 +1157,16 @@ export function ChatMessageView({
                 fontSize: 12,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                 <span style={{ fontWeight: 700, color: 'var(--accent-primary)' }}>{cardTitle}</span>
-                <span className="cx-mono cx-badge connected">{su.stage}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  {liveTotalMs > 0 && (
+                    <span className="cx-mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
+                      Total: {formatStepClock(liveTotalMs)}
+                    </span>
+                  )}
+                  <span className="cx-mono cx-badge connected">{su.stage}</span>
+                </span>
               </div>
 
               <div style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
@@ -1264,9 +1310,18 @@ export function ChatMessageView({
                         ) : (
                           <Circle size={10} />
                         )}
-                        <span>
+                        <span style={{ flex: 1, minWidth: 0 }}>
                           {`${idx + 1}. ${st.label}${state === 'skipped' ? ' (skipped)' : ''}`}
                         </span>
+                        {state === 'active' && selfUpgradeLive ? (
+                          <span className="cx-mono" style={{ fontSize: 10, color: '#7dd3fc' }}>
+                            {formatStepClock(liveStageMs)}
+                          </span>
+                        ) : state === 'done' ? (
+                          <span className="cx-mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                            {formatStageSeconds(su.stageDurationsMs?.[st.key] || 0)}
+                          </span>
+                        ) : null}
                       </div>
                     );
                   })}
@@ -1378,6 +1433,17 @@ export function ChatMessageView({
                     Cancel
                   </button>
                 </div>
+              )}
+
+              {isErrStage && onResumePipeline && message.pipelinePrompt && (
+                <button
+                  type="button"
+                  className="cx-primary-btn"
+                  style={{ alignSelf: 'flex-start', padding: '6px 12px', fontSize: 12 }}
+                  onClick={() => onResumePipeline(message, Math.max(1, currentIdx + 1))}
+                >
+                  <RotateCcw size={12} /> Retry
+                </button>
               )}
 
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>

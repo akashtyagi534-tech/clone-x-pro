@@ -483,6 +483,10 @@ export interface SelfUpgradeStatus {
   appliedThemeSummary?: string;
   healedAttempted?: boolean;
   error?: string;
+  /** Live per-step timing for the pipeline card. */
+  stageStartedAt?: number;
+  stageDurationsMs?: Record<string, number>;
+  totalElapsedMs?: number;
 }
 
 export interface VerificationSummary {
