@@ -5,6 +5,8 @@ import {
   healProviderModelSelection,
   isChatCapableModelId,
   isModelUnavailableError,
+  isTinyChatOnlyModel,
+  pickCodingModel,
   parseModelsPayload,
   pickBestModelFromLiveList,
   withModelError,
@@ -162,6 +164,40 @@ describe('Model self-healing & live validation', () => {
     expect(route.providerId).toBe('google');
     expect(route.modelId).toBe('gemini-2.5-flash');
     expect(route.routeLabel).toContain('Gemini');
+  });
+
+  it('picks strong coding models and never falls back to tiny chat-only ones', () => {
+    expect(
+      pickCodingModel({
+        providerId: 'groq',
+        models: [
+          { id: 'allam-2-7b', name: 'Allam 2 7B', free: true },
+          { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B', free: false },
+        ],
+      })
+    ).toBe('llama-3.3-70b-versatile');
+    expect(
+      pickCodingModel({
+        providerId: 'openrouter',
+        models: [
+          { id: 'deepseek/deepseek-chat:free', name: 'DeepSeek Chat', free: true },
+          { id: 'qwen/qwen-2.5-coder-32b-instruct:free', name: 'Qwen Coder', free: true },
+        ],
+      })
+    ).toBe('deepseek/deepseek-chat:free');
+    expect(isTinyChatOnlyModel('allam-2-7b')).toBe(true);
+    expect(isTinyChatOnlyModel('llama-3.3-70b-versatile')).toBe(false);
+    // A tiny current model is replaced by the first usable chat model.
+    expect(
+      pickCodingModel({
+        providerId: 'unknown-provider',
+        models: [
+          { id: 'allam-2-7b', name: 'Allam', free: true },
+          { id: 'qwen3-32b', name: 'Qwen 32B', free: false },
+        ],
+        currentModelId: 'allam-2-7b',
+      })
+    ).toBe('qwen3-32b');
   });
 
   it('detects providers from pasted key prefixes (smart paste)', () => {

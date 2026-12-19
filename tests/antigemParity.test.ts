@@ -774,6 +774,7 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
               filesProduced: ['www/index.html'],
             },
           ],
+          generatedFilesCount: 1,
         },
         onOpenPreviewApp: () => {},
         onExportZip: () => {},

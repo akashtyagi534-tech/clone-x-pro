@@ -71,6 +71,7 @@ import {
   AiKeepAlive,
   buildDirectChatQaSystemPrompt,
   clearAllRouteCooldowns,
+  clearProviderSessionBlocked,
   clearRouteCooldown,
   executeWithAutoFailover,
   getRecommendedDefaultModelId,
@@ -1167,12 +1168,14 @@ export function App({ initialUiMode }: AppProps) {
   };
 
   const handleSaveConfig = (providerId: string, config: ProviderConfig) => {
+    clearProviderSessionBlocked(providerId);
     clearRouteCooldown(providerId);
     setCooldownSeconds(0);
     setConfigs((prev) => ({ ...prev, [providerId]: config }));
   };
 
   const handleSwitchActiveEngine = (providerId: string, modelId: string) => {
+    clearProviderSessionBlocked(providerId);
     setSelection({ providerId, modelId });
     // Keep the top bar, the active API call and persisted config in sync immediately.
     setConfigs((prev) => {
@@ -2684,11 +2687,14 @@ export function App({ initialUiMode }: AppProps) {
           });
 
           const pipelineVerification = finalizeProducedFiles(producedPipelineFiles);
+          const dynamicSucceeded = dynamicResult.filesProducedCount > 0;
 
           createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-            content: expandedEasy
-              ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
-              : dynamicResult.summary,
+            content: !dynamicSucceeded
+              ? '⚠️ Build complete hua par **0 files** generate hui. Neeche **Resume from Step** dabayein ya model/provider switch karke dobara try karein.'
+              : expandedEasy
+                ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
+                : dynamicResult.summary,
             agentSteps: dynamicResult.steps,
             generatedFilesCount: dynamicResult.filesProducedCount,
             githubPush: dynamicResult.githubPush,
@@ -2716,7 +2722,9 @@ export function App({ initialUiMode }: AppProps) {
             },
             targetStack: pipelineStack,
             easyProgress: expandedEasy
-              ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
+              ? dynamicSucceeded
+                ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
+                : mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
               : undefined,
           });
         } else {
@@ -2758,11 +2766,14 @@ export function App({ initialUiMode }: AppProps) {
           });
 
           const pipelineVerification = finalizeProducedFiles(producedPipelineFiles);
+          const classicSucceeded = result.filesProducedCount > 0;
 
           createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-            content: expandedEasy
-              ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
-              : result.summary,
+            content: !classicSucceeded
+              ? '⚠️ Build complete hua par **0 files** generate hui. Neeche **Resume from Step** dabayein ya model/provider switch karke dobara try karein.'
+              : expandedEasy
+                ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
+                : result.summary,
             agentSteps: result.steps,
             generatedFilesCount: result.filesProducedCount,
             githubPush: result.githubPush,
@@ -2789,7 +2800,9 @@ export function App({ initialUiMode }: AppProps) {
             },
             targetStack: pipelineStack,
             easyProgress: expandedEasy
-              ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
+              ? classicSucceeded
+                ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
+                : mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
               : undefined,
           });
         }

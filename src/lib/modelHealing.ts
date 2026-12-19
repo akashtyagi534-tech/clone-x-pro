@@ -110,6 +110,55 @@ export function isChatCapableModelId(modelId: string): boolean {
 }
 
 /**
+ * Preferred coding model per provider - a unified auto-fallback pool that never drops to a
+ * tiny chat-only model for code/app generation.
+ */
+const CODING_MODEL_PREFERENCES: Record<string, string[]> = {
+  groq: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant'],
+  openrouter: [
+    'deepseek/deepseek-chat:free',
+    'qwen/qwen-2.5-coder-32b-instruct:free',
+    'meta-llama/llama-3.3-70b-instruct:free',
+    'deepseek/deepseek-chat-v3-0324:free',
+    'qwen/qwen3-coder:free',
+  ],
+  google: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+  deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  huggingface: ['Qwen/Qwen2.5-Coder-32B-Instruct:fastest', 'Qwen/Qwen2.5-72B-Instruct:fastest'],
+  openai: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+};
+
+const TINY_CHAT_ONLY_MODEL_RE =
+  /allam|tinyllama|gemma-[23]?-(?:2b|3b)|gemma-(?:2b|3b)|phi-(?:2|3)-mini|qwen2\.5-(?:0\.5b|1\.5b|3b)|llama-?3\.2-(?:1b|3b)|smollm/i;
+
+/** True for small chat-only models that must never be used for code generation. */
+export function isTinyChatOnlyModel(modelId: string): boolean {
+  return TINY_CHAT_ONLY_MODEL_RE.test((modelId || '').trim());
+}
+
+/**
+ * Picks the strongest coding model for a provider from its live/catalog list.
+ * Falls back to the current model only when it is not a tiny chat-only one.
+ */
+export function pickCodingModel(params: {
+  providerId: string;
+  models?: CatalogModel[];
+  currentModelId?: string;
+}): string | null {
+  const ids = new Set((params.models || []).map((m) => m.id));
+  const prefs = CODING_MODEL_PREFERENCES[params.providerId] || [];
+  for (const pref of prefs) {
+    if (ids.size === 0 || ids.has(pref)) return pref;
+  }
+  const current = params.currentModelId?.trim();
+  if (current && !isTinyChatOnlyModel(current)) return current;
+  const candidate = (params.models || []).find(
+    (m) => isChatCapableModelId(m.id) && !isTinyChatOnlyModel(m.id)
+  );
+  return candidate?.id || current || null;
+}
+
+/**
  * Smart-paste: detects the provider from an API key prefix so a key pasted into the wrong
  * box still lands on the right provider. Returns candidate provider ids (preference order).
  */

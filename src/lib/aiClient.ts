@@ -19,6 +19,7 @@ import {
   isChatCapableModelId,
   isModelUnavailableError,
   parseModelsPayload,
+  pickCodingModel,
   withModelError,
   withVerifiedModel,
 } from './modelHealing';
@@ -192,6 +193,23 @@ export interface RouteCooldownEntry {
 }
 
 const routeCooldownMap = new Map<string, RouteCooldownEntry>();
+
+// Providers that returned 401/403 this session are skipped as primary routes until a key
+// is saved again or the app restarts (prevents repeated Gemini 403 confusion).
+const sessionBlockedProviders = new Set<string>();
+
+export function markProviderSessionBlocked(providerId: string): void {
+  if (providerId) sessionBlockedProviders.add(providerId);
+}
+
+export function isProviderSessionBlocked(providerId: string): boolean {
+  return sessionBlockedProviders.has(providerId);
+}
+
+export function clearProviderSessionBlocked(providerId?: string): void {
+  if (providerId) sessionBlockedProviders.delete(providerId);
+  else sessionBlockedProviders.clear();
+}
 
 export function markRouteCooldown(
   key: string,
@@ -1344,6 +1362,7 @@ function isProviderHealthyForSmartRoute(
   config: ProviderConfig | undefined
 ): boolean {
   if (!provider) return false;
+  if (isProviderSessionBlocked(provider.id)) return false;
   const cd = getRouteCooldownEntry(`provider:${provider.id}`);
   if (cd) return false;
   if (config?.authMode === 'sign_in' && config.oauthToken?.trim()) return true;
@@ -1387,6 +1406,31 @@ export function selectSmartRouteTarget(params: {
   const taskClass = classifyTaskComplexity(promptText, mode, attachedImagesCount);
   if (settings.smartRoutingEnabled === false) {
     return { providerId: primaryProviderId, modelId: primaryModelId, taskClass };
+  }
+
+  // Code/app generation pool: strong coding models only (Groq -> OpenRouter -> Gemini -> ...),
+  // never a tiny chat-only model.
+  if (mode === 'agent-pipeline' || mode === 'clone-app' || mode === 'fix-code') {
+    const codingOrder = ['groq', 'openrouter', 'google', 'deepseek', 'huggingface'];
+    for (const providerId of codingOrder) {
+      const provider = providersById[providerId];
+      const cfg = configs[providerId];
+      if (!isProviderHealthyForSmartRoute(provider, cfg)) continue;
+      const modelId =
+        pickCodingModel({
+          providerId,
+          models: [...(cfg?.discoveredModels || []), ...(provider?.models || [])],
+          currentModelId: cfg?.selectedModelId,
+        }) || cfg?.selectedModelId;
+      if (modelId) {
+        return {
+          providerId,
+          modelId,
+          taskClass,
+          routeLabel: `Coding Pool → ${provider!.name} · ${modelId}`,
+        };
+      }
+    }
   }
 
   if (taskClass === 'fast') {
@@ -2134,6 +2178,7 @@ async function executeWithAutoFailoverInternal(
           onModelAutoSwitched?.('pollinations', modelId);
         }
 
+        clearProviderSessionBlocked(provider.id);
         recordProviderQuotaUsage(provider.id, result.usage.totalTokens);
         if (config) {
           onUpdateConfig(provider.id, (prev) => withVerifiedModel(prev, modelId));
@@ -2283,6 +2328,9 @@ async function executeWithAutoFailoverInternal(
         }
 
         const isPermDenied = isPermissionOrAuthError(errStatus, combinedMsg);
+        if (isPermDenied && (errStatus === 401 || errStatus === 403)) {
+          markProviderSessionBlocked(provider.id);
+        }
         if (
           isPermDenied ||
           err instanceof RequestTimeoutError ||
@@ -2392,6 +2440,7 @@ async function executeWithAutoFailoverInternal(
           )
         );
 
+        clearProviderSessionBlocked(provider.id);
         recordProviderQuotaUsage(provider.id, result.usage.totalTokens);
         if (switchBadge) appendActivityLog('AI', 'warn', switchBadge);
 
@@ -2416,6 +2465,9 @@ async function executeWithAutoFailoverInternal(
 
         const combinedKeyMsg = `${lastError.message} ${errBody}`;
         const isPermDenied = isPermissionOrAuthError(errStatus, combinedKeyMsg);
+        if (isPermDenied && (errStatus === 401 || errStatus === 403)) {
+          markProviderSessionBlocked(provider.id);
+        }
 
         if (
           (err instanceof HttpStatusError && shouldRotateOrFallbackStatus(errStatus)) ||

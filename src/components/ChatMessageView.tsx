@@ -964,6 +964,7 @@ export function ChatMessageView({
             })()}
 
             {!isStreaming &&
+              (message.generatedFilesCount || 0) > 0 &&
               message.agentSteps.some((s) => s.status === 'done' || s.status === 'passed') && (
                 <div
                   style={{
@@ -993,7 +994,7 @@ export function ChatMessageView({
                           onClick={onOpenPreviewApp}
                           style={{ flex: '1 1 130px', justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
                         >
-                          <Eye size={13} /> Play / Preview App
+                          <Eye size={13} /> Play / Preview App ({message.generatedFilesCount})
                         </button>
                       )}
                   {onExportZip && (

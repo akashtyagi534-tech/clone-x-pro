@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { runDynamicNAgentPipeline } from '../src/lib/agentPipeline';
+import { extractBareCodeBlockFile, runDynamicNAgentPipeline } from '../src/lib/agentPipeline';
 import { clearAllRouteCooldowns } from '../src/lib/aiClient';
 import { buildSandboxedPreviewHtml } from '../src/lib/devopsTools';
 import { DEFAULT_SETTINGS } from '../src/lib/storage';
@@ -133,6 +133,26 @@ describe('Antigravity-style chunked generation engine', () => {
     const markerMatches = lastText.match(/UNIQUE_MARKER_\d+/g) || [];
     expect(new Set(markerMatches).size).toBeLessThanOrEqual(2);
     expect(lastPayload.max_tokens).toBeLessThanOrEqual(2600);
+  });
+
+  it('parses a bare code block from a strict retry into a runnable file', () => {
+    const html = extractBareCodeBlockFile(
+      'Here you go:\n```html\n<!doctype html><html><body><h1>Hi</h1></body></html>\n```',
+      'index.html',
+      'Strict'
+    );
+    expect(html).toHaveLength(1);
+    expect(html[0].path).toBe('index.html');
+    expect(html[0].content).toContain('<h1>Hi</h1>');
+
+    const dart = extractBareCodeBlockFile(
+      '```dart\nvoid main() => runApp(const MyApp());\n```',
+      'index.html',
+      'Strict'
+    );
+    expect(dart[0].path).toBe('lib/main.dart');
+
+    expect(extractBareCodeBlockFile('no code here', 'index.html', 'Strict')).toEqual([]);
   });
 
   it('preview never fakes a demo app and offers Resume/Retry when generation is incomplete', () => {

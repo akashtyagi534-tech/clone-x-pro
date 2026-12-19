@@ -10,6 +10,7 @@ import {
 import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from './cooldown';
 import { buildPlanModeSystemPrompt, buildStrictBuildSystemPrompt } from './codeVerifier';
 import { applyFlutterScaffold } from './flutterScaffold';
+import { pickCodingModel } from './modelHealing';
 import {
   applySurgicalSearchReplacePatches,
   parseSearchReplaceBlocks,
@@ -401,6 +402,30 @@ export function extractGeneratedFiles(
   }
 
   return Array.from(byPath.values());
+}
+
+/** Parses a single bare fenced code block (no <<<FILE>>> markers) into a GeneratedFile. */
+export function extractBareCodeBlockFile(
+  rawText: string,
+  fallbackPath: string,
+  agentName: string
+): GeneratedFile[] {
+  const fence = rawText.match(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/);
+  if (!fence) return [];
+  const lang = (fence[1] || '').toLowerCase();
+  const content = fence[2].trim();
+  if (!content) return [];
+  const path = lang.includes('html')
+    ? 'index.html'
+    : lang.includes('dart')
+      ? 'lib/main.dart'
+      : lang.includes('tsx') ||
+          lang.includes('typescript') ||
+          lang.includes('jsx') ||
+          lang.includes('javascript')
+        ? 'src/App.tsx'
+        : fallbackPath;
+  return [{ path, content, updatedAt: Date.now(), agentName }];
 }
 
 export interface RunPipelineParams {
@@ -1119,7 +1144,13 @@ export function detectActiveAgentEngines(params: {
     if (healthyKeyCount === 0 && !hasOAuth) continue;
 
     let modelId =
-      cfg.selectedModelId || getRecommendedDefaultModelId(providerId, provider);
+      pickCodingModel({
+        providerId,
+        models: [...(cfg.discoveredModels || []), ...provider.models],
+        currentModelId: cfg.selectedModelId,
+      }) ||
+      cfg.selectedModelId ||
+      getRecommendedDefaultModelId(providerId, provider);
     if (!modelId) continue;
     if (!isChatCapableModelId(modelId)) {
       modelId = provider.models.find((m) => isChatCapableModelId(m.id))?.id || modelId;
@@ -1811,6 +1842,73 @@ export async function runDynamicNAgentPipeline(
       buildStopReason = 'no new content';
       break;
     }
+  }
+
+  // Strict "no file = no success" gate: retry once on another engine with a code-only prompt.
+  if (builtFiles.length === 0 && !signal.aborted) {
+    const strictEngine = engines.find((e) => e.slot !== coder.slot) || coder;
+    const fallbackPath =
+      targetStack === 'flutter'
+        ? 'lib/main.dart'
+        : targetStack === 'capacitor'
+          ? 'src/App.tsx'
+          : 'index.html';
+    const strictIdx = pushStep({
+      name: 'Strict code retry',
+      role: 'Build',
+      status: 'pending',
+      summary: 'No files yet - retrying with a code-only prompt…',
+      kind: 'build',
+      phaseLabel: 'Strict code retry',
+      providerName: strictEngine.providerName,
+      modelId: strictEngine.modelId,
+    });
+    broadcastSteps();
+    try {
+      const strictRes = await runAgentCall({
+        engine: strictEngine,
+        stepIndex: strictIdx,
+        phaseLabel: 'Strict code retry',
+        systemPrompt:
+          'You are a senior coding model. Output ONLY complete runnable code. Never output a plan or explanation.',
+        userContent: [
+          `User Request:\n${userPrompt}`,
+          planOutline ? `\nPlan (do not repeat it):\n${summarizePlan(planOutline, 400)}` : '',
+          `\nOutput ONLY the complete runnable ${fallbackPath} inside a single code block. No plan, no explanation.`,
+        ]
+          .filter(Boolean)
+          .join('\n'),
+        stageKind: 'build',
+        maxTokensOverride: Math.min(settings.maxTokens, 4000),
+      });
+      const strictFiles = extractBareCodeBlockFile(
+        strictRes.content,
+        fallbackPath,
+        `Agent ${strictEngine.slot} (Strict)`
+      );
+      for (const file of strictFiles) workingFiles[file.path] = file;
+      if (strictFiles.length > 0) {
+        builtFiles.push(...strictFiles);
+        producedCount += strictFiles.length;
+        onFilesProduced(strictFiles);
+      }
+      steps[strictIdx] = {
+        ...steps[strictIdx],
+        status: strictFiles.length > 0 ? 'done' : 'error',
+        filesProduced: strictFiles.map((f) => f.path),
+        summary:
+          strictFiles.length > 0
+            ? `Strict retry generated ${strictFiles.map((f) => f.path).join(', ')}.`
+            : 'Strict retry returned no code block.',
+      };
+    } catch {
+      steps[strictIdx] = {
+        ...steps[strictIdx],
+        status: 'error',
+        summary: 'Strict retry failed.',
+      };
+    }
+    broadcastSteps();
   }
 
   // --------------------------------------------------------------- AUDIT phase (4+ engines)
