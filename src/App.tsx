@@ -51,6 +51,7 @@ import { CloneAppModal } from './components/CloneAppModal';
 import { CodeEditorModal } from './components/CodeEditorModal';
 import { EasyModeToggle, EasyModeVoiceHero } from './components/EasyModeToggle';
 import { FlutterBuilderModal } from './components/FlutterBuilderModal';
+import { ExecutionLog } from './components/ExecutionLog';
 import { GoogleGeminiModal } from './components/GoogleGeminiModal';
 import { HistoryDrawer } from './components/HistoryDrawer';
 import { IdeToolsModal, type IdeWorkbenchTab } from './components/IdeToolsModal';
@@ -195,6 +196,12 @@ import {
 import { healProviderModelSelection } from './lib/modelHealing';
 import { buildFlutterProjectPrompt } from './lib/flutterScaffold';
 import { researchAppForRebuild, type AppResearchReport } from './lib/appResearch';
+import { validateBuildOutput } from './lib/buildGate';
+import {
+  executionStore,
+  type ExecutionEvent,
+  type ExecutionPhase,
+} from './lib/executionStore';
 import { truncateAtWord } from './lib/textUtils';
 import {
   abortTermuxRun,
@@ -438,6 +445,26 @@ export function App({ initialUiMode }: AppProps) {
     assistantMsgId: string;
     threadId: string;
   } | null>(null);
+  const [execLogOpen, setExecLogOpen] = useState(false);
+  const [execEvents, setExecEvents] = useState<ExecutionEvent[]>(() =>
+    executionStore.getAllEvents()
+  );
+  const execEmittedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => executionStore.subscribe(setExecEvents), []);
+
+  const phaseForStepKind = (kind?: AgentStepRecord['kind']): ExecutionPhase =>
+    kind === 'plan'
+      ? 'PLAN'
+      : kind === 'build'
+        ? 'STREAM'
+        : kind === 'verify'
+          ? 'VERIFY'
+          : kind === 'file'
+            ? 'WRITE'
+            : kind === 'thought'
+              ? 'RESEARCH'
+              : 'ROUTE';
   const selfUpgradeConfirmRef = useRef<((approved: boolean) => void) | null>(null);
   const termuxAbortRef = useRef<AbortController | null>(null);
   const activeTermuxRunRef = useRef<{
@@ -2629,9 +2656,42 @@ export function App({ initialUiMode }: AppProps) {
           const doneCount = steps.filter(
             (s) => s.status === 'done' || s.status === 'passed'
           ).length;
+          const runningStep = steps.find((s) => s.status === 'running');
+
+          // Real-time execution log: one event per step transition (no fake timers).
+          if (runningStep) {
+            const key = `${assistantMsgId}:${runningStep.id}:running`;
+            if (!execEmittedRef.current.has(key)) {
+              execEmittedRef.current.add(key);
+              executionStore.emit({
+                phase: phaseForStepKind(runningStep.kind),
+                status: 'running',
+                message: runningStep.summary || runningStep.name,
+                provider: runningStep.providerName,
+                model: runningStep.modelId,
+                meta: runningStep.filePath ? { filePath: runningStep.filePath } : undefined,
+              });
+            }
+          }
+          for (const errored of steps.filter((st) => st.status === 'error')) {
+            const key = `${assistantMsgId}:${errored.id}:error`;
+            if (!execEmittedRef.current.has(key)) {
+              execEmittedRef.current.add(key);
+              executionStore.emit({
+                phase: 'ERROR',
+                status: 'error',
+                message: errored.summary,
+                provider: errored.providerName,
+                model: errored.modelId,
+              });
+            }
+          }
+
           createOrUpdateThreadMessage(targetThreadId!, assistantMsgId, {
             content: expandedEasy
-              ? `${expandedEasy.appTitle} ban raha hai — live preview bas kuch hi second mein ready hoga!`
+              ? `Building ${expandedEasy.appTitle} · ${doneCount}/${steps.length} steps complete${
+                  runningStep ? ` · ${runningStep.summary}` : ''
+                }`
               : summaryMd,
             agentSteps: steps,
             easyProgress: expandedEasy
@@ -2654,7 +2714,7 @@ export function App({ initialUiMode }: AppProps) {
                 label:
                   sec > 0
                     ? `Free lane busy (${sec}s) — auto-resuming…`
-                    : 'Idea samajh rahe hain...',
+                    : 'Planning & reading project…',
               },
             });
           }
@@ -2705,11 +2765,16 @@ export function App({ initialUiMode }: AppProps) {
           });
 
           const pipelineVerification = finalizeProducedFiles(producedPipelineFiles);
-          const dynamicSucceeded = dynamicResult.filesProducedCount > 0;
+          const dynamicGate = validateBuildOutput({
+            ...liveFiles,
+            ...Object.fromEntries(producedPipelineFiles.map((f) => [f.path, f])),
+          });
+          const dynamicSucceeded = dynamicGate.ok;
 
           createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+            buildGateOk: dynamicGate.ok,
             content: !dynamicSucceeded
-              ? '⚠️ Build complete hua par **0 files** generate hui. Neeche **Resume from Step** dabayein ya model/provider switch karke dobara try karein.'
+              ? `⚠️ Build incomplete: ${dynamicGate.reasons.join(' · ')}. **Resume from Step** dabayein ya model/provider switch karke dobara try karein.`
               : expandedEasy
                 ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
                 : dynamicResult.summary,
@@ -2744,6 +2809,13 @@ export function App({ initialUiMode }: AppProps) {
                 ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
                 : mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
               : undefined,
+          });
+          executionStore.emit({
+            phase: 'DONE',
+            status: dynamicGate.ok ? 'ok' : 'warn',
+            message: dynamicGate.ok
+              ? `Build complete · ${dynamicGate.filesCount} file(s) · entry ${dynamicGate.entryPath}`
+              : `Build incomplete: ${dynamicGate.reasons.join(' · ')}`,
           });
         } else {
           const result = await runElevenAgentPipeline({
@@ -2784,11 +2856,16 @@ export function App({ initialUiMode }: AppProps) {
           });
 
           const pipelineVerification = finalizeProducedFiles(producedPipelineFiles);
-          const classicSucceeded = result.filesProducedCount > 0;
+          const classicGate = validateBuildOutput({
+            ...liveFiles,
+            ...Object.fromEntries(producedPipelineFiles.map((f) => [f.path, f])),
+          });
+          const classicSucceeded = classicGate.ok;
 
           createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
+            buildGateOk: classicGate.ok,
             content: !classicSucceeded
-              ? '⚠️ Build complete hua par **0 files** generate hui. Neeche **Resume from Step** dabayein ya model/provider switch karke dobara try karein.'
+              ? `⚠️ Build incomplete: ${classicGate.reasons.join(' · ')}. **Resume from Step** dabayein ya model/provider switch karke dobara try karein.`
               : expandedEasy
                 ? `Badhai ho! **${expandedEasy.appTitle}** ready ho gaya hai — neeche **Play / Preview App** dabakar abhi chalakar dekhein!`
                 : result.summary,
@@ -2822,6 +2899,13 @@ export function App({ initialUiMode }: AppProps) {
                 ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
                 : mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
               : undefined,
+          });
+          executionStore.emit({
+            phase: 'DONE',
+            status: classicGate.ok ? 'ok' : 'warn',
+            message: classicGate.ok
+              ? `Build complete · ${classicGate.filesCount} file(s) · entry ${classicGate.entryPath}`
+              : `Build incomplete: ${classicGate.reasons.join(' · ')}`,
           });
         }
       } else {
@@ -3020,8 +3104,10 @@ export function App({ initialUiMode }: AppProps) {
           },
         });
       } else {
+        const safeError = sanitizeUserFacingError(maskSecretTokens((err as Error).message));
+        executionStore.emit({ phase: 'ERROR', status: 'error', message: safeError });
         createOrUpdateThreadMessage(targetThreadId, assistantMsgId, {
-          error: sanitizeUserFacingError(maskSecretTokens((err as Error).message)),
+          error: safeError,
         });
       }
     } finally {
@@ -3851,6 +3937,12 @@ export function App({ initialUiMode }: AppProps) {
 
       {/* Bottom Pro IDE / Easy Voice Composer */}
       <footer className="cx-composer-shell">
+        <ExecutionLog
+          open={execLogOpen}
+          onToggle={() => setExecLogOpen((v) => !v)}
+          events={execEvents}
+          onClear={() => executionStore.clear()}
+        />
         <div className="cx-composer-inner">
           {isEasyMode ? (
             <div className="cx-mode-row">
@@ -3933,6 +4025,24 @@ export function App({ initialUiMode }: AppProps) {
               title="New App Builder: choose Web/HTML (instant preview) or Flutter (Android APK)"
             >
               <Sparkles size={11} /> New App
+            </button>
+            <button type="button" className="cx-chip" onClick={() => setComposerMode('agent-pipeline')}>
+              <Cpu size={11} /> Build App
+            </button>
+            <button type="button" className="cx-chip" onClick={() => setComposerMode('fix-code')}>
+              <RefreshCw size={11} /> Fix Errors
+            </button>
+            <button type="button" className="cx-chip" onClick={() => setEditorState({ open: true, path: null })}>
+              <GitBranch size={11} /> Diff Review
+            </button>
+            <button type="button" className="cx-chip" onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}>
+              <Eye size={11} /> Audit UI
+            </button>
+            <button type="button" className="cx-chip" onClick={() => void handleDownloadLiveFilesZip()}>
+              <Download size={11} /> Export ZIP
+            </button>
+            <button type="button" className="cx-chip" onClick={() => void handlePushLiveFilesToGitHub()}>
+              <Upload size={11} /> Push GitHub
             </button>
             <button
               type="button"

@@ -411,7 +411,7 @@ export function mapAgentStepToFriendlyStage(
   if (allDone || completedSteps >= totalSteps) {
     return {
       currentStage: 4,
-      label: 'Aapka app ready hai!',
+      label: 'Build complete · files ready',
       done: true,
       appTitle,
     };
@@ -419,7 +419,7 @@ export function mapAgentStepToFriendlyStage(
   if (completedSteps <= 2) {
     return {
       currentStage: 1,
-      label: 'Idea samajh rahe hain...',
+      label: 'Planning & reading project…',
       done: false,
       appTitle,
     };
@@ -427,14 +427,14 @@ export function mapAgentStepToFriendlyStage(
   if (completedSteps <= 5) {
     return {
       currentStage: 2,
-      label: 'Design aur colors ban rahe hain...',
+      label: 'Generating core files…',
       done: false,
       appTitle,
     };
   }
   return {
     currentStage: 3,
-    label: 'Buttons aur screens lag rahe hain...',
+    label: 'Wiring screens & logic…',
     done: false,
     appTitle,
   };

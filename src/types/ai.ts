@@ -527,6 +527,8 @@ export interface ChatMessage {
   switchBadge?: string;
   fallbackNotices?: string[];
   agentSteps?: AgentStepRecord[];
+  /** Strict build gate result: preview/ready actions stay disabled when false. */
+  buildGateOk?: boolean;
   pipelineMeta?: PipelineRunMeta;
   generatedFilesCount?: number;
   githubPush?: GitHubPushSummary;

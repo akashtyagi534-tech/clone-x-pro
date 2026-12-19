@@ -14,6 +14,7 @@ import {
   selectNextApiKey,
 } from './keyRotation';
 import { splitThinkingBlocks } from './markdown';
+import { isBlockedForCodeGeneration } from './modelRouter';
 import {
   healProviderModelSelection,
   isChatCapableModelId,
@@ -1422,7 +1423,7 @@ export function selectSmartRouteTarget(params: {
           models: [...(cfg?.discoveredModels || []), ...(provider?.models || [])],
           currentModelId: cfg?.selectedModelId,
         }) || cfg?.selectedModelId;
-      if (modelId) {
+      if (modelId && !isBlockedForCodeGeneration(modelId)) {
         return {
           providerId,
           modelId,

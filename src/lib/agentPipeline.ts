@@ -11,6 +11,10 @@ import { RateLimitCooldownError, sanitizeUserFacingError, sleepWithAbort } from 
 import { buildPlanModeSystemPrompt, buildStrictBuildSystemPrompt } from './codeVerifier';
 import { applyFlutterScaffold } from './flutterScaffold';
 import { pickCodingModel } from './modelHealing';
+import { parseStreamFiles } from './streamFileParser';
+import { buildGameSystemPromptAddendum, isGamePrompt } from './gameRequirements';
+import { buildProjectIndex, retrieveRelevantFiles } from './contextIndexer';
+import { isBlockedForCodeGeneration } from './modelRouter';
 import {
   applySurgicalSearchReplacePatches,
   parseSearchReplaceBlocks,
@@ -370,6 +374,13 @@ export function extractGeneratedFiles(
   const byPath = new Map<string, GeneratedFile>();
   const now = Date.now();
 
+  // Structured `<<<FILE: path>>> ... <<<END_FILE>>>` streaming protocol (and the legacy
+  // `<<<FILE path="...">>>` form are both handled by the shared parser).
+  const streamParsed = parseStreamFiles(rawText, agentName);
+  for (const file of streamParsed.files) {
+    byPath.set(file.path, file);
+  }
+
   const markerRegex = /<<<FILE\s+path=["']([^"']+)["']\s*>>>\s*([\s\S]*?)<<<END_FILE>>>/gi;
   let match: RegExpExecArray | null;
   while ((match = markerRegex.exec(rawText)) !== null) {
@@ -593,7 +604,12 @@ export async function runElevenAgentPipeline(params: RunPipelineParams): Promise
       `Keep prose crisp (2-4 bullet points). Focus on production correctness.`,
       `---`,
       buildStrictBuildSystemPrompt(targetStack, projectMemoryMd || ''),
-    ].join('\n');
+      isGamePrompt(userPrompt)
+        ? buildGameSystemPromptAddendum({ gameTitle: userPrompt.slice(0, 60) })
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const stepPrompt = [
       `Target Stack: ${stackLabel}`,
@@ -1152,6 +1168,7 @@ export function detectActiveAgentEngines(params: {
       cfg.selectedModelId ||
       getRecommendedDefaultModelId(providerId, provider);
     if (!modelId) continue;
+    if (isBlockedForCodeGeneration(modelId)) continue;
     if (!isChatCapableModelId(modelId)) {
       modelId = provider.models.find((m) => isChatCapableModelId(m.id))?.id || modelId;
     }
@@ -1592,6 +1609,9 @@ export async function runDynamicNAgentPipeline(
     `You are Agent ${planner.slot} (${planner.roleLabel}) inside a ${agentCount}-agent collaborative pipeline.`,
     buildPlanModeSystemPrompt(targetStack, projectMemoryMd || ''),
     `CHUNKED STEP 1: output ONLY a compact architecture JSON of the form {"stack":"...","files":[{"path":"...","purpose":"..."}],"flow":"...","edgeCases":["..."]} in ≤400 tokens. No full code files yet.`,
+    isGamePrompt(userPrompt)
+      ? 'This is a GAME: include audio engine, game states, achievements and persistence files in the plan.'
+      : '',
     agentCount > 1
       ? `You share this job with ${agentCount - 1} other specialist agent(s); the Coder executes your plan next, so make it precise.`
       : 'You are running solo: after planning you will also build and verify the code yourself.',
@@ -1660,29 +1680,20 @@ export async function runDynamicNAgentPipeline(
     });
     broadcastSteps();
 
-    // Minimal context window: summary + path list + only the 1-2 files being edited.
+    // Minimal context window via the symbol index: summary + path list + only the most
+    // relevant 1-2 files (smart token budget, never the whole codebase).
     const currentFileList = Object.keys(workingFiles).sort();
-    const planLower = planOutline.toLowerCase();
-    const planTargets = currentFileList
-      .filter((path) => planLower.includes(path.toLowerCase()))
-      .slice(0, 2);
-    const editTargets =
-      planTargets.length > 0
-        ? planTargets
-        : builtFiles
-            .slice(-2)
-            .map((f) => f.path)
-            .filter((path) => workingFiles[path]);
-    const hasExistingTargets = editTargets.length > 0;
-    const targetSnippets = editTargets
-      .map((path) => {
-        const file = workingFiles[path];
-        const body =
-          file.content.length > 5000
-            ? `${file.content.slice(0, 5000)}\n…[trimmed]`
-            : file.content;
-        return `<<<FILE path="${path}">>>\n${body}\n<<<END_FILE>>>`;
-      })
+    const projectIndex = buildProjectIndex(workingFiles);
+    const retrieval = retrieveRelevantFiles({
+      index: projectIndex,
+      files: workingFiles,
+      query: `${userPrompt}\n${planOutline}`,
+      maxFiles: 2,
+      maxChars: 9000,
+    });
+    const hasExistingTargets = retrieval.includedPaths.length > 0;
+    const targetSnippets = Object.entries(retrieval.files)
+      .map(([path, content]) => `<<<FILE path="${path}">>>\n${content}\n<<<END_FILE>>>`)
       .join('\n\n');
 
     const batchSystemPrompt = [
@@ -1693,6 +1704,9 @@ export async function runDynamicNAgentPipeline(
         ? `For files that already exist, return ONLY minimal patch blocks:\nFILE: <path>\n<<<<<<< SEARCH\n<exact old lines>\n=======\n<new lines>\n>>>>>>> REPLACE`
         : `Emit NEW complete files with <<<FILE path="...">>> ... <<<END_FILE>>>.`,
       `Keep the reply around 300-1200 tokens. Do not repeat files you are not changing.`,
+      isGamePrompt(userPrompt)
+        ? buildGameSystemPromptAddendum({ gameTitle: userPrompt.slice(0, 60) })
+        : '',
       effortDirective,
     ]
       .filter(Boolean)

@@ -1170,14 +1170,14 @@ describe('Multimodal Vision, Video Frames, Easy Mode, Visual Guide & Image Studi
     expect(racing.resolvedStack).toBe('html5');
     expect(racing.appTitle).toBe('Turbo Mini Game');
 
-    expect(mapAgentStepToFriendlyStage(1, 11, false).label).toBe('Idea samajh rahe hain...');
+    expect(mapAgentStepToFriendlyStage(1, 11, false).label).toBe('Planning & reading project…');
     expect(mapAgentStepToFriendlyStage(4, 11, false).label).toBe(
-      'Design aur colors ban rahe hain...'
+      'Generating core files…'
     );
     expect(mapAgentStepToFriendlyStage(8, 11, false).label).toBe(
-      'Buttons aur screens lag rahe hain...'
+      'Wiring screens & logic…'
     );
-    expect(mapAgentStepToFriendlyStage(11, 11, true).label).toBe('Aapka app ready hai!');
+    expect(mapAgentStepToFriendlyStage(11, 11, true).label).toBe('Build complete · files ready');
   });
 
   it('detects how-to questions, parses step guide cards with diagrams & links, and reads docs', async () => {
@@ -1229,7 +1229,7 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
         onPreviewApp: () => {},
       })
     );
-    expect(easyFinishHtml).toContain('Aapka app ready hai!');
+    expect(easyFinishHtml).toContain('Build complete · files ready');
     expect(easyFinishHtml).toContain('Play / Preview App');
     expect(easyFinishHtml).toContain('Download APK');
     expect(easyFinishHtml).toContain('Share on WhatsApp');

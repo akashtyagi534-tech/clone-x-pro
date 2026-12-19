@@ -964,6 +964,7 @@ export function ChatMessageView({
             })()}
 
             {!isStreaming &&
+              message.buildGateOk !== false &&
               (message.generatedFilesCount || 0) > 0 &&
               message.agentSteps.some((s) => s.status === 'done' || s.status === 'passed') && (
                 <div

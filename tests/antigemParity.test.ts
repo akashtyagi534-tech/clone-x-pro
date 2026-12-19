@@ -1237,7 +1237,7 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
         message: {
           ...updatedMsg,
           content: '',
-          easyProgress: { currentStage: 1, label: 'Idea samajh rahe hain...', done: false, appTitle: 'Space Shooter' },
+          easyProgress: { currentStage: 1, label: 'Planning & reading project…', done: false, appTitle: 'Space Shooter' },
           cooldownInfo: { seconds: 41, providerName: 'Pollinations Free (Keyless)' },
         },
         activeCooldownSeconds: 41,
@@ -1246,6 +1246,6 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
       })
     );
     expect(cooldownHtml).toContain('41s');
-    expect(cooldownHtml).not.toContain('Idea samajh rahe hain');
+    expect(cooldownHtml).not.toContain('Planning & reading project');
   });
 });

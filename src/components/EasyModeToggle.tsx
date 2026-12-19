@@ -256,10 +256,10 @@ interface EasyProgressCardProps {
 }
 
 const FRIENDLY_STAGES: Array<{ stage: 1 | 2 | 3 | 4; label: string }> = [
-  { stage: 1, label: 'Idea samajh rahe hain...' },
-  { stage: 2, label: 'Design aur colors ban rahe hain...' },
-  { stage: 3, label: 'Buttons aur screens lag rahe hain...' },
-  { stage: 4, label: 'Aapka app ready hai!' },
+  { stage: 1, label: 'Planning & reading project…' },
+  { stage: 2, label: 'Generating core files…' },
+  { stage: 3, label: 'Wiring screens & logic…' },
+  { stage: 4, label: 'Build complete · files ready' },
 ];
 
 export function EasyProgressCard({
