@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearLiveModelsCache,
+  detectProviderCandidatesForKey,
   healProviderModelSelection,
   isChatCapableModelId,
   isModelUnavailableError,
@@ -124,6 +125,16 @@ describe('Model self-healing & live validation', () => {
       })
     ).toBe('gemini-2.5-pro');
     expect(pickBestModelFromLiveList({ providerId: 'google', models: [] })).toBeNull();
+  });
+
+  it('detects providers from pasted key prefixes (smart paste)', () => {
+    expect(detectProviderCandidatesForKey('AIzaSyExample123')).toEqual(['google']);
+    expect(detectProviderCandidatesForKey('  AQ.Ab8RN6Example  ')).toEqual(['google']);
+    expect(detectProviderCandidatesForKey('sk-or-v1-abc123')).toEqual(['openrouter']);
+    expect(detectProviderCandidatesForKey('gsk_abc123')).toEqual(['groq']);
+    expect(detectProviderCandidatesForKey('hf_abc123')).toEqual(['huggingface']);
+    expect(detectProviderCandidatesForKey('sk-proj-abc123')).toEqual(['openai', 'deepseek']);
+    expect(detectProviderCandidatesForKey('')).toEqual([]);
   });
 
   it('classifies model-unavailable errors strictly (404 / deprecated), not generic 5xx', () => {

@@ -528,12 +528,13 @@ export function buildRequestSpec(params: {
 
   if (provider.protocol === 'gemini') {
     const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    let url = `${baseUrl}/models/${encodeURIComponent(modelId)}:${action}`;
+    const url = `${baseUrl}/models/${encodeURIComponent(modelId)}:${action}`;
     if (authToken) {
       if (config?.authMode === 'sign_in') {
         headers.Authorization = `Bearer ${authToken}`;
       } else {
-        url += (url.includes('?') ? '&' : '?') + `key=${encodeURIComponent(authToken)}`;
+        // Primary modern auth for AI Studio keys (AIza… and AQ.…): header, not query.
+        headers['x-goog-api-key'] = authToken;
       }
     }
     const isGemmaModel = modelId.toLowerCase().includes('gemma');
@@ -1915,7 +1916,12 @@ async function executeWithAutoFailoverInternal(
   };
   const summarizeAttemptError = (err: unknown, status: number, combinedMsg: string): string => {
     if (isPermissionOrAuthError(status, combinedMsg)) {
-      return `Invalid/Restricted Key (${status || 403})`;
+      const detail = sanitizeUserFacingError(combinedMsg || '')
+        .replace(/^HTTP \d{3}:\s*/i, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 140);
+      return `Key/Auth error (${status || 403})${detail ? ` · ${detail}` : ''} · Tip: key check karein, Generative Language API enable ho, ya OpenRouter try karein`;
     }
     if (status === 429 || status === 402 || isRateLimitLikeMessage(combinedMsg)) {
       return 'Busy (429)';
@@ -2645,6 +2651,7 @@ async function streamSingleAttempt(params: {
   let retryCount = 0;
   let rateRetryCount = 0;
   let retriedGeminiWithoutThoughts = false;
+  let retriedGeminiQueryKey = false;
 
   while (true) {
     rawContent = '';
@@ -2734,6 +2741,35 @@ async function streamSingleAttempt(params: {
         } catch {
           // Malformed request body — fall through to normal error handling.
         }
+      }
+
+      // Gemini auth fallback: some keys/endpoints reject the x-goog-api-key header.
+      // Retry once with ?key= before treating the provider as failed.
+      const isAuthRejected =
+        errStatus === 401 || errStatus === 403 || isPermissionOrAuthError(errStatus, combined);
+      if (
+        provider.protocol === 'gemini' &&
+        isAuthRejected &&
+        authToken &&
+        config?.authMode !== 'sign_in' &&
+        !retriedGeminiQueryKey
+      ) {
+        retriedGeminiQueryKey = true;
+        delete spec.headers['x-goog-api-key'];
+        spec.url += `${spec.url.includes('?') ? '&' : '?'}key=${encodeURIComponent(authToken)}`;
+        onProgress({
+          content: '',
+          reasoning: '',
+          statusPhase: 'Retrying Gemini with query key…',
+          providerId: provider.id,
+          providerName: provider.name,
+          modelId,
+          isFree,
+          keyLabel,
+          switchBadge,
+          fallbackNotices: [...notices],
+        });
+        continue;
       }
 
       // 429 / busy: retry the same route with 2s → 5s backoff only for SHORT bursts
@@ -2849,9 +2885,15 @@ export async function testProviderConnection(
     const headers: Record<string, string> = { ...(config?.customHeaders || {}) };
 
     if (provider.protocol === 'gemini') {
-      url = authToken
-        ? `${baseUrl}/models?key=${encodeURIComponent(authToken)}`
-        : `${baseUrl}/models`;
+      url = `${baseUrl}/models`;
+      if (authToken) {
+        if (config?.authMode === 'sign_in') {
+          headers.Authorization = `Bearer ${authToken}`;
+        } else {
+          // AI Studio keys (AIza… and AQ.…) are sent as a header first.
+          headers['x-goog-api-key'] = authToken;
+        }
+      }
     } else if (provider.protocol === 'anthropic') {
       url = `${baseUrl}/models`;
       headers['anthropic-version'] = '2023-06-01';
@@ -2864,14 +2906,44 @@ export async function testProviderConnection(
     let status = 0;
     let payload: unknown = null;
 
-    if (Capacitor.isNativePlatform()) {
-      const res = await CapacitorHttp.get({ url, headers });
-      status = res.status;
-      payload = res.data;
-    } else {
-      const res = await fetch(url, { method: 'GET', headers });
-      status = res.status;
-      payload = await res.json().catch(() => null);
+    const doGet = async (targetUrl: string) => {
+      if (Capacitor.isNativePlatform()) {
+        const res = await CapacitorHttp.get({ url: targetUrl, headers });
+        return { status: res.status, payload: res.data as unknown };
+      }
+      const res = await fetch(targetUrl, { method: 'GET', headers });
+      return { status: res.status, payload: (await res.json().catch(() => null)) as unknown };
+    };
+
+    ({ status, payload } = await doGet(url));
+
+    // Gemini auth fallback: retry once with ?key= when the header is rejected.
+    if (
+      provider.protocol === 'gemini' &&
+      authToken &&
+      config?.authMode !== 'sign_in' &&
+      (status === 401 || status === 403)
+    ) {
+      const retryHeaders = { ...headers };
+      delete retryHeaders['x-goog-api-key'];
+      const retry = await (async () => {
+        if (Capacitor.isNativePlatform()) {
+          const res = await CapacitorHttp.get({
+            url: `${baseUrl}/models?key=${encodeURIComponent(authToken)}`,
+            headers: retryHeaders,
+          });
+          return { status: res.status, payload: res.data as unknown };
+        }
+        const res = await fetch(`${baseUrl}/models?key=${encodeURIComponent(authToken)}`, {
+          method: 'GET',
+          headers: retryHeaders,
+        });
+        return { status: res.status, payload: (await res.json().catch(() => null)) as unknown };
+      })();
+      if (retry.status < 400) {
+        status = retry.status;
+        payload = retry.payload;
+      }
     }
 
     const latencyMs = Date.now() - started;

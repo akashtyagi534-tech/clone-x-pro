@@ -70,7 +70,7 @@ export function GoogleGeminiModal({
       }
     }
     if (!candidate) {
-      setPasteNotice('Paste your AIza... Gemini key above first.');
+      setPasteNotice('Paste your Gemini API key (AIza… or AQ.…) above first.');
       return;
     }
     onSaveGeminiKey(candidate);
@@ -360,7 +360,7 @@ export function GoogleGeminiModal({
                     <input
                       className="cx-input cx-mono"
                       type="password"
-                      placeholder="Paste AIza... key here"
+                      placeholder="Paste AIza… / AQ.… Gemini key here"
                       value={keyDraft}
                       onChange={(e) => setKeyDraft(e.target.value)}
                     />

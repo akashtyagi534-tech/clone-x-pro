@@ -78,6 +78,7 @@ import {
   isDirectChatQaPrompt,
   lookupWebDocsSnippet,
   selectSmartRouteTarget,
+  testProviderConnection,
 } from './lib/aiClient';
 import {
   analyzeAppArchive,
@@ -576,14 +577,29 @@ export function App({ initialUiMode }: AppProps) {
             handleUpdateConfig(provider.id, (prev) => ({
               ...prev,
               discoveredModels: heal.models,
+              lastModelError: undefined,
               ...(heal.changed && heal.modelId
                 ? {
                     selectedModelId: heal.modelId,
                     verifiedModelId: undefined,
-                    lastModelError: undefined,
                   }
                 : {}),
             }));
+          } else if (
+            provider.id === 'google' &&
+            (typeof navigator === 'undefined' || navigator.onLine !== false)
+          ) {
+            // Quick connection check so a bad/restricted Gemini key shows the exact reason.
+            const test = await testProviderConnection(provider, cfg);
+            handleUpdateConfig(provider.id, (prev) => ({
+              ...prev,
+              ...(test.ok
+                ? { lastModelError: undefined }
+                : { lastModelError: test.message.slice(0, 240), verifiedModelId: undefined }),
+            }));
+            if (!test.ok) {
+              handleAppendLog('AI', 'warn', `Gemini check: ${test.message}`);
+            }
           }
           if (heal.changed && heal.modelId) {
             handleModelAutoSwitched(provider.id, heal.modelId);

@@ -5,7 +5,7 @@ const SECRET_REDACTION_PATTERNS = [
   /\b(sk-[a-zA-Z0-9_-]{16,})\b/g,
   /\b(ghp_[a-zA-Z0-9]{20,})\b/g,
   /\b(gho_[a-zA-Z0-9]{20,})\b/g,
-  /\b(AIza[0-9A-Za-z_-]{25,})\b/g,
+  /\b(AIza[0-9A-Za-z_-]{25,}|AQ\.[0-9A-Za-z._-]{20,})\b/g,
   /\b(gsk_[a-zA-Z0-9]{20,})\b/g,
   /\b(xai-[a-zA-Z0-9_-]{20,})\b/g,
 ];

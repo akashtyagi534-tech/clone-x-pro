@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { connectGitHubAccount, testGitHubConnection } from '../lib/githubClient';
+import { detectProviderCandidatesForKey } from '../lib/modelHealing';
 import {
   TERMUX_SETUP_COMMAND,
   testTermuxConnection,
@@ -92,7 +93,7 @@ const UNIFIED_API_KEY_ROWS: Array<{
   {
     providerId: 'google',
     label: 'Google Gemini',
-    placeholder: 'AIza...',
+    placeholder: 'AIza… or AQ.…',
     defaultModel: RECOMMENDED_DEFAULT_MODELS.google,
     keyUrl: 'https://aistudio.google.com/apikey',
   },
@@ -197,15 +198,26 @@ export function SettingsModal({
 
   const handleSaveAllKeys = () => {
     let savedCount = 0;
+    const routed: string[] = [];
     for (const row of UNIFIED_API_KEY_ROWS) {
       const savedKey =
         configs[row.providerId]?.keys?.find((k) => k.enabled && k.key.trim())?.key || '';
       const draft = draftKeys[row.providerId];
       const value = (draft !== undefined ? draft : savedKey).trim();
       if (!value) continue;
-      if (value !== savedKey || draft !== undefined) {
-        onUpdateProviderKey?.(row.providerId, value);
+
+      // Smart paste: a key typed into the wrong box is routed by its prefix.
+      const detected = detectProviderCandidatesForKey(value);
+      const targetId =
+        detected.length === 0 || detected.includes(row.providerId)
+          ? row.providerId
+          : detected.find((id) => configs[id]?.keys?.some((k) => k.enabled && k.key.trim())) ||
+            (detected.includes(activeProviderId) ? activeProviderId : detected[0]);
+
+      if (value !== savedKey || targetId !== row.providerId) {
+        onUpdateProviderKey?.(targetId, value);
         savedCount += 1;
+        if (targetId !== row.providerId) routed.push(`${row.label} → ${targetId}`);
       }
     }
     if (savedCount === 0) {
@@ -214,8 +226,12 @@ export function SettingsModal({
       return;
     }
     setDraftKeys({});
-    setSaveAllNotice(`${savedCount} provider key(s) trimmed & saved ✓`);
-    setTimeout(() => setSaveAllNotice(null), 2600);
+    setSaveAllNotice(
+      `${savedCount} provider key(s) trimmed & saved ✓${
+        routed.length ? ` · auto-routed: ${routed.join(', ')}` : ''
+      }`
+    );
+    setTimeout(() => setSaveAllNotice(null), 3200);
   };
 
   // Private Space (Encrypted Vault) UI state

@@ -34,7 +34,7 @@ export function maskSecretTokens(text: string): string {
     .replace(/\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{4,}/gi, 'ghp_****')
     .replace(/\bgithub_pat_[A-Za-z0-9_]{4,}/gi, 'ghp_****')
     .replace(/\bBearer\s+[A-Za-z0-9_\-.=:+/]{8,}/gi, 'Bearer ghp_****')
-    .replace(/\b(AIza|sk-|gsk_|hf_)[A-Za-z0-9_-]{8,}/g, '$1****');
+    .replace(/\b(AIza|AQ\.|sk-|gsk_|hf_)[A-Za-z0-9_-]{8,}/g, '$1****');
 }
 
 function encodeBase64Utf8(str: string): string {

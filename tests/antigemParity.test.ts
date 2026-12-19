@@ -920,7 +920,7 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
           onUpdateConfig: () => {},
           onProgress: () => {},
         })
-      ).rejects.toThrow(/Invalid\/Restricted Key \(403\)/);
+      ).rejects.toThrow(/Key\/Auth error \(403\)/);
     } finally {
       globalThis.fetch = origFetch;
       clearAllRouteCooldowns();

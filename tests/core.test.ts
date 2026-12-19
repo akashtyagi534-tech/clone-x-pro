@@ -290,7 +290,9 @@ describe('Protocol Builders, SSE Parsing & Thinking Extraction', () => {
       authToken: 'AIzaTest',
       stream: true,
     });
-    expect(gemSpec.url).toContain('models/gemini-2.5-flash:streamGenerateContent?alt=sse&key=AIzaTest');
+    expect(gemSpec.url).toContain('models/gemini-2.5-flash:streamGenerateContent?alt=sse');
+    expect(gemSpec.url).not.toContain('key=');
+    expect(gemSpec.headers['x-goog-api-key']).toBe('AIzaTest');
 
     const pollinations = catalogData.providers.find((p) => p.id === 'pollinations')!;
     expect(pollinations.exactChatEndpoint).toBe(true);
@@ -1612,10 +1614,13 @@ Permission list mein \`repo\` aur \`workflow\` tick karke token copy kar lein.
       expect(calledUrls.some((u) => u.includes('127.0.0.1') || u.includes('localhost'))).toBe(false);
       const chatCalls = calledUrls.filter((u) => !u.endsWith('/models'));
       expect(chatCalls[0]).toContain('generativelanguage.googleapis.com');
-      expect(chatCalls[1]).toContain('openrouter.ai');
-      expect(chatCalls[2]).toContain('groq.com');
-      expect(chatCalls[3]).toContain('router.huggingface.co');
-      expect(chatCalls[4]).toContain('text.pollinations.ai');
+      // 403 par header auth ke baad ?key= fallback ek baar retry hota hai, phir agla provider
+      expect(chatCalls[1]).toContain('generativelanguage.googleapis.com');
+      expect(chatCalls[1]).toContain('key=');
+      expect(chatCalls[2]).toContain('openrouter.ai');
+      expect(chatCalls[3]).toContain('groq.com');
+      expect(chatCalls[4]).toContain('router.huggingface.co');
+      expect(chatCalls[5]).toContain('text.pollinations.ai');
 
       // Sequential step must immediately skip the unhealthy 403 Gemini route without stalling
       const beforeSecondCount = calledUrls.length;

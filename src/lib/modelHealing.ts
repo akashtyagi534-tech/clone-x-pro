@@ -109,6 +109,21 @@ export function isChatCapableModelId(modelId: string): boolean {
   return Boolean(modelId && modelId.trim()) && !NON_CHAT_MODEL_HINTS.test(modelId);
 }
 
+/**
+ * Smart-paste: detects the provider from an API key prefix so a key pasted into the wrong
+ * box still lands on the right provider. Returns candidate provider ids (preference order).
+ */
+export function detectProviderCandidatesForKey(rawKey: string): string[] {
+  const key = (rawKey || '').trim();
+  if (!key) return [];
+  if (/^(AIza|AQ\.)/.test(key)) return ['google'];
+  if (/^sk-or-v1-/.test(key)) return ['openrouter'];
+  if (/^gsk_/.test(key)) return ['groq'];
+  if (/^hf_/.test(key)) return ['huggingface'];
+  if (/^sk-/.test(key)) return ['openai', 'deepseek'];
+  return [];
+}
+
 /** Best-known chat/coding model per provider, tried in order against the live list. */
 const PREFERRED_CHAT_MODELS: Record<string, string[]> = {
   google: [
@@ -220,14 +235,14 @@ export async function fetchProviderLiveModels(
   const tokens = collectAuthTokens(config);
   for (const token of tokens) {
     const headers: Record<string, string> = { ...(config?.customHeaders || {}) };
-    let url = `${baseUrl}/models`;
+    const url = `${baseUrl}/models`;
 
     if (provider.protocol === 'gemini') {
       if (config?.authMode === 'sign_in' && token) {
         headers.Authorization = `Bearer ${token}`;
-        url = `${baseUrl}/models`;
-      } else {
-        url = token ? `${baseUrl}/models?key=${encodeURIComponent(token)}` : `${baseUrl}/models`;
+      } else if (token) {
+        // Modern AI Studio auth (AIza… and AQ.… keys): header first, query fallback below.
+        headers['x-goog-api-key'] = token;
       }
     } else if (provider.protocol === 'anthropic') {
       headers['anthropic-version'] = '2023-06-01';
@@ -239,6 +254,7 @@ export async function fetchProviderLiveModels(
 
     try {
       let payload: unknown = null;
+      let status = 0;
 
       if (Capacitor.isNativePlatform()) {
         const res = await CapacitorHttp.get({
@@ -247,17 +263,42 @@ export async function fetchProviderLiveModels(
           connectTimeout: MODELS_FETCH_TIMEOUT_MS,
           readTimeout: MODELS_FETCH_TIMEOUT_MS,
         });
-        if (res.status >= 400) continue;
-        payload = res.data;
+        status = res.status;
+        if (res.status < 400) payload = res.data;
       } else {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), MODELS_FETCH_TIMEOUT_MS);
         try {
           const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
-          if (!res.ok) continue;
-          payload = await res.json().catch(() => null);
+          status = res.status;
+          if (res.ok) payload = await res.json().catch(() => null);
         } finally {
           clearTimeout(timer);
+        }
+      }
+
+      // Gemini auth fallback: some keys only accept ?key= instead of the header.
+      if (
+        payload == null &&
+        provider.protocol === 'gemini' &&
+        token &&
+        config?.authMode !== 'sign_in' &&
+        (status === 401 || status === 403)
+      ) {
+        const retryUrl = `${baseUrl}/models?key=${encodeURIComponent(token)}`;
+        const retryHeaders = { ...headers };
+        delete retryHeaders['x-goog-api-key'];
+        if (Capacitor.isNativePlatform()) {
+          const res2 = await CapacitorHttp.get({
+            url: retryUrl,
+            headers: retryHeaders,
+            connectTimeout: MODELS_FETCH_TIMEOUT_MS,
+            readTimeout: MODELS_FETCH_TIMEOUT_MS,
+          });
+          if (res2.status < 400) payload = res2.data;
+        } else {
+          const res2 = await fetch(retryUrl, { method: 'GET', headers: retryHeaders });
+          if (res2.ok) payload = await res2.json().catch(() => null);
         }
       }
 
