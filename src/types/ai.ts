@@ -529,6 +529,11 @@ export interface ChatMessage {
   agentSteps?: AgentStepRecord[];
   /** Strict build gate result: preview/ready actions stay disabled when false. */
   buildGateOk?: boolean;
+  /** Pending red/green review for files modified by AI (accept or revert). */
+  diffReview?: {
+    diffs: SelfUpgradeFileDiff[];
+    originals: Record<string, string>;
+  };
   pipelineMeta?: PipelineRunMeta;
   generatedFilesCount?: number;
   githubPush?: GitHubPushSummary;

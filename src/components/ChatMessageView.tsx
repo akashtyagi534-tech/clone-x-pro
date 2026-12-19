@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { EasyProgressCard } from './EasyModeToggle';
 import { VisualGuideCard } from './VisualGuideCard';
+import { DiffViewer } from './DiffViewer';
 import { formatBytesCompact } from '../lib/mediaAnalyzer';
 import { renderMarkdownHtml, stripInlineMarkdown } from '../lib/markdown';
 import { formatElapsedDuration } from '../lib/voice';
@@ -65,6 +66,11 @@ interface ChatMessageViewProps {
   onInstallSelfUpgradeApk?: (apkUrl: string) => void;
   onAutoFixBuildError?: (actionsUrl: string) => void;
   onResumePipeline?: (message: ChatMessage, stepNumber: number) => void;
+  onResolveDiffReview?: (
+    message: ChatMessage,
+    action: 'accept-all' | 'accept-file' | 'revert-file',
+    path?: string
+  ) => void;
   onConfirmSelfUpgradePush?: (confirmed: boolean) => void;
   onTermuxRun?: (message: ChatMessage) => void;
   onTermuxAbort?: (message: ChatMessage) => void;
@@ -467,6 +473,7 @@ export function ChatMessageView({
   onInstallSelfUpgradeApk,
   onAutoFixBuildError,
   onResumePipeline,
+  onResolveDiffReview,
   onConfirmSelfUpgradePush,
   onTermuxRun,
   onTermuxAbort,
@@ -1837,6 +1844,17 @@ export function ChatMessageView({
                 ))}
               </ul>
             )}
+          </div>
+        )}
+
+        {message.diffReview && message.diffReview.diffs.length > 0 && (
+          <div style={{ marginBottom: 10 }}>
+            <DiffViewer
+              diffs={message.diffReview.diffs}
+              onAcceptAll={() => onResolveDiffReview?.(message, 'accept-all')}
+              onAcceptFile={(path) => onResolveDiffReview?.(message, 'accept-file', path)}
+              onRevertFile={(path) => onResolveDiffReview?.(message, 'revert-file', path)}
+            />
           </div>
         )}
 

@@ -1,6 +1,6 @@
 import type { GeneratedFile, TargetStack, VerificationSummary } from '../types/ai';
 
-export type SlashActionKind = 'plan' | 'build' | 'undo' | null;
+export type SlashActionKind = 'plan' | 'build' | 'undo' | 'redo' | null;
 
 export interface ParsedSlashAction {
   command: SlashActionKind;
@@ -16,6 +16,12 @@ export function parseSlashAction(rawInput: string): ParsedSlashAction {
     return {
       command: 'undo',
       cleanPrompt: trimmed.replace(/^\/undo\s*/i, '').trim(),
+    };
+  }
+  if (/^\/redo\b/i.test(trimmed)) {
+    return {
+      command: 'redo',
+      cleanPrompt: trimmed.replace(/^\/redo\s*/i, '').trim(),
     };
   }
   if (/^\/plan\b/i.test(trimmed)) {

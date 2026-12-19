@@ -56,6 +56,9 @@ import {
   parseAndRegisterCustomPlugin,
 } from '../lib/mcpTools';
 import { renderQrSvg } from '../lib/qrCode';
+import { ExecutionLog } from './ExecutionLog';
+import { bundlePreviewHtml, parseRuntimeEvent } from '../lib/previewBundler';
+import { executionStore, type ExecutionEvent } from '../lib/executionStore';
 import {
   deployToActiveTarget,
   getDeployTargetMeta,
@@ -196,6 +199,14 @@ export function IdeToolsModal({
   const [autoHealingPreview, setAutoHealingPreview] = useState(false);
   const [previewHealNote, setPreviewHealNote] = useState<string | null>(null);
   const autoHealedFingerprintsRef = useRef<Set<string>>(new Set());
+  const autoFixAttemptsRef = useRef(0);
+  const [execOpen, setExecOpen] = useState(false);
+  const [execEvents, setExecEvents] = useState<ExecutionEvent[]>(() =>
+    executionStore.getAllEvents()
+  );
+
+  useEffect(() => executionStore.subscribe(setExecEvents), []);
+
   const onAutoFixPreviewRef = useRef(onAutoFixPreviewError);
   onAutoFixPreviewRef.current = onAutoFixPreviewError;
   const onRetryPreviewRef = useRef(onRetryPreview);
@@ -211,6 +222,9 @@ export function IdeToolsModal({
   );
   const fingerprintRef = useRef(buildFingerprint);
   fingerprintRef.current = buildFingerprint;
+  useEffect(() => {
+    autoFixAttemptsRef.current = 0;
+  }, [buildFingerprint]);
   const [railwayStatus, setRailwayStatus] = useState<string>('');
   const [deployingRailway, setDeployingRailway] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -295,7 +309,64 @@ export function IdeToolsModal({
         }
       } else if (ev.data && typeof ev.data === 'object' && ev.data.type === 'cx-preview-retry') {
         onRetryPreviewRef.current?.();
-      } else if (ev.data && typeof ev.data === 'object' && ev.data.type === 'cx-preview-net') {
+      } else {
+        const runtimeEvent = parseRuntimeEvent(ev.data);
+        if (runtimeEvent) {
+          const isError =
+            runtimeEvent.type === 'error' ||
+            runtimeEvent.type === 'unhandledrejection' ||
+            runtimeEvent.type === 'blank-screen';
+          const text = `[${runtimeEvent.type}] ${runtimeEvent.message || ''}${
+            runtimeEvent.file ? ` (${runtimeEvent.file}:${runtimeEvent.line || 0})` : ''
+          }`;
+          setConsoleLines((prev) => [
+            ...prev.slice(-24),
+            { level: isError ? 'error' : 'info', text },
+          ]);
+          executionStore.emit({
+            phase: isError ? 'QA_AUDIT' : 'VERIFY',
+            status: isError ? 'error' : runtimeEvent.level === 'warn' ? 'warn' : 'ok',
+            message: text,
+            meta: {
+              file: runtimeEvent.file,
+              line: runtimeEvent.line,
+              runtimeType: runtimeEvent.type,
+            },
+          });
+          if (
+            isError &&
+            runtimeEvent.message &&
+            onAutoFixPreviewRef.current &&
+            autoFixAttemptsRef.current < 3 &&
+            !autoHealedFingerprintsRef.current.has(fingerprintRef.current)
+          ) {
+            autoFixAttemptsRef.current += 1;
+            autoHealedFingerprintsRef.current.add(fingerprintRef.current);
+            setAutoHealingPreview(true);
+            setPreviewHealNote(
+              `Auto-fix ${autoFixAttemptsRef.current}/3: ${runtimeEvent.message.slice(0, 70)}`
+            );
+            void onAutoFixPreviewRef
+              .current(`${runtimeEvent.message}\n${runtimeEvent.stack || ''}`)
+              .then((fixed) => {
+                if (fixed) {
+                  setPreviewReloadKey((k) => k + 1);
+                  setConsoleLines([]);
+                  setPreviewHealNote(
+                    `Auto-fixed (attempt ${autoFixAttemptsRef.current}/3) — Preview reloaded.`
+                  );
+                } else {
+                  setPreviewHealNote(
+                    `Auto-fix ${autoFixAttemptsRef.current}/3 could not patch it; tap Send Error to Fix.`
+                  );
+                }
+              })
+              .catch(() => setPreviewHealNote('Auto-fix skipped; tap Send Error to Fix.'))
+              .finally(() => setAutoHealingPreview(false));
+          }
+        }
+      }
+      if (ev.data && typeof ev.data === 'object' && ev.data.type === 'cx-preview-net') {
         setNetworkLogs(
           appendInterceptedRequest({
             source: 'preview',
@@ -313,14 +384,15 @@ export function IdeToolsModal({
     return () => window.removeEventListener('message', handler);
   }, []);
 
-  const previewHtml = useMemo(
-    () =>
-      buildSandboxedPreviewHtml(files, appName, {
-        enableBrowserAudit: enabledMcpTools.includes('browser-automation'),
-        enableNetworkInterceptor: enabledMcpTools.includes('network-interceptor'),
-      }),
-    [files, appName, enabledMcpTools]
-  );
+  const previewHtml = useMemo(() => {
+    const bundle = bundlePreviewHtml(files, { appName, enableTelemetry: true });
+    if (bundle.entryPath) return bundle.html;
+    // Non-HTML stacks keep the existing synthesized/blueprint preview.
+    return buildSandboxedPreviewHtml(files, appName, {
+      enableBrowserAudit: enabledMcpTools.includes('browser-automation'),
+      enableNetworkInterceptor: enabledMcpTools.includes('network-interceptor'),
+    });
+  }, [files, appName, enabledMcpTools]);
   const depHealth = useMemo(() => validateProjectDependencies(files), [files]);
   const apkReport = useMemo(
     () => analyzeApkOptimization(files, buildPrefs.enableProguardOptimization),
@@ -660,6 +732,13 @@ export function IdeToolsModal({
                   </button>
                 )}
               </div>
+
+              <ExecutionLog
+                open={execOpen}
+                onToggle={() => setExecOpen((v) => !v)}
+                events={execEvents}
+                onClear={() => executionStore.clear()}
+              />
             </>
           )}
 

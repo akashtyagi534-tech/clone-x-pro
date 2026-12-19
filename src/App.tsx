@@ -29,6 +29,7 @@ import {
   Play,
   Plug,
   RefreshCw,
+  RotateCcw,
   Send,
   Settings,
   Sparkles,
@@ -165,6 +166,7 @@ import {
   resetAppThemeAndBackground,
   resolveSelfUpgradeTargetRepo,
   runChatSelfUpgradePipeline,
+  buildCompactDiffs,
   setAppBackgroundFromImage,
   validateThemeCssVars,
 } from './lib/selfUpgrade';
@@ -199,6 +201,11 @@ import { researchAppForRebuild, type AppResearchReport } from './lib/appResearch
 import { runReplicaSkillPipeline } from './lib/replicaPipeline';
 import { detectReplicaIntent, detectReplicaSlashCommand } from './skills/replicaLoader';
 import { validateBuildOutput } from './lib/buildGate';
+import {
+  MemoryVfsBackend,
+  VfsStore,
+  createIndexedDbVfsBackend,
+} from './lib/vfs';
 import {
   executionStore,
   type ExecutionEvent,
@@ -447,6 +454,10 @@ export function App({ initialUiMode }: AppProps) {
     assistantMsgId: string;
     threadId: string;
   } | null>(null);
+  const vfsRef = useRef<VfsStore | null>(null);
+  const vfsSyncedRef = useRef<Map<string, string>>(new Map());
+  const [vfsHistory, setVfsHistory] = useState({ canUndo: false, canRedo: false });
+
   const [execLogOpen, setExecLogOpen] = useState(false);
   const [execEvents, setExecEvents] = useState<ExecutionEvent[]>(() =>
     executionStore.getAllEvents()
@@ -695,6 +706,8 @@ export function App({ initialUiMode }: AppProps) {
     return Math.min(100, Math.max(0, Math.round((estTokens / limit) * 100)));
   }, [activeThread, activeModelMeta, settings.systemPrompt, liveFiles]);
 
+  const previewGate = useMemo(() => validateBuildOutput(liveFiles), [liveFiles]);
+
   useEffect(() => {
     saveProviderConfigs(configs);
   }, [configs]);
@@ -713,6 +726,34 @@ export function App({ initialUiMode }: AppProps) {
 
   useEffect(() => {
     saveLiveFiles(liveFiles);
+  }, [liveFiles]);
+
+  // VFS mirror: IndexedDB-backed virtual file system (memory fallback in tests/web).
+  useEffect(() => {
+    if (!vfsRef.current) {
+      vfsRef.current = new VfsStore(createIndexedDbVfsBackend() || new MemoryVfsBackend());
+    }
+  }, []);
+
+  useEffect(() => {
+    const vfs = vfsRef.current;
+    if (!vfs) return;
+    let cancelled = false;
+    void (async () => {
+      const prev = vfsSyncedRef.current;
+      const next = new Map<string, string>();
+      for (const [path, file] of Object.entries(liveFiles)) {
+        next.set(path, file.content);
+        if (prev.get(path) !== file.content) await vfs.writeFile(path, file.content);
+      }
+      for (const path of prev.keys()) {
+        if (!next.has(path)) await vfs.deleteFile(path);
+      }
+      if (!cancelled) vfsSyncedRef.current = next;
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [liveFiles]);
 
   useEffect(() => {
@@ -989,6 +1030,7 @@ export function App({ initialUiMode }: AppProps) {
     if (!isAuto) {
       handleAppendLog('APK', 'info', `Saved checkpoint: ${label} (${count} files)`);
     }
+    void vfsRef.current?.saveCheckpoint(label).then(() => refreshVfsHistory());
   };
 
   const handleRestoreCheckpoint = (checkpointId: string) => {
@@ -1010,6 +1052,56 @@ export function App({ initialUiMode }: AppProps) {
     handleAppendLog('APK', 'success', `Checkpoint Undo: restored "${target.label}" (${target.fileCount} files)`);
     setVoiceToast(`Restored checkpoint (${target.fileCount} files)`);
     setTimeout(() => setVoiceToast(null), 2500);
+  };
+
+  const refreshVfsHistory = () => {
+    const vfs = vfsRef.current;
+    setVfsHistory({
+      canUndo: Boolean(vfs?.canUndo()),
+      canRedo: Boolean(vfs?.canRedo()),
+    });
+  };
+
+  const restoreFromVfs = async (checkpointLabel: string) => {
+    const vfs = vfsRef.current;
+    if (!vfs) return;
+    const restored: Record<string, GeneratedFile> = {};
+    for (const meta of await vfs.listFiles()) {
+      restored[meta.path] = {
+        path: meta.path,
+        content: await vfs.readText(meta.path),
+        updatedAt: Date.now(),
+        agentName: 'VFS Restore',
+      };
+    }
+    vfsSyncedRef.current = new Map(
+      Object.entries(restored).map(([path, file]) => [path, file.content])
+    );
+    setLiveFiles(restored);
+    refreshVfsHistory();
+    handleAppendLog('APK', 'success', `VFS restore: ${checkpointLabel}`);
+    setVoiceToast(`VFS restore ✓ ${checkpointLabel}`);
+    setTimeout(() => setVoiceToast(null), 2500);
+  };
+
+  const handleVfsUndo = async () => {
+    const checkpoint = await vfsRef.current?.undo();
+    if (!checkpoint) {
+      setVoiceToast('Koi VFS checkpoint nahi mila.');
+      setTimeout(() => setVoiceToast(null), 2200);
+      return;
+    }
+    await restoreFromVfs(`Undo → ${checkpoint.label}`);
+  };
+
+  const handleVfsRedo = async () => {
+    const checkpoint = await vfsRef.current?.redo();
+    if (!checkpoint) {
+      setVoiceToast('Redo karne ke liye kuch nahi hai.');
+      setTimeout(() => setVoiceToast(null), 2200);
+      return;
+    }
+    await restoreFromVfs(`Redo → ${checkpoint.label}`);
   };
 
   const handleDownloadLiveFilesZip = async () => {
@@ -1112,6 +1204,49 @@ export function App({ initialUiMode }: AppProps) {
         ? msg.mode
         : 'agent-pipeline',
       { replaceAssistantMsgId: msg.id, skipClarification: true }
+    );
+  };
+
+  const handleResolveDiffReview = (
+    msg: ChatMessage,
+    action: 'accept-all' | 'accept-file' | 'revert-file',
+    path?: string
+  ) => {
+    const review = msg.diffReview;
+    if (!review) return;
+    if (action === 'revert-file' && path) {
+      const original = review.originals[path];
+      if (original !== undefined) {
+        setLiveFiles((prev) =>
+          prev[path]
+            ? { ...prev, [path]: { ...prev[path], content: original, updatedAt: Date.now() } }
+            : prev
+        );
+      }
+    }
+    const nextDiffs =
+      action === 'accept-all' ? [] : review.diffs.filter((d) => d.path !== path);
+    const nextOriginals = { ...review.originals };
+    if (action === 'accept-all') {
+      for (const key of Object.keys(nextOriginals)) delete nextOriginals[key];
+    } else if (path) {
+      delete nextOriginals[path];
+    }
+    const threadId = activeThreadId;
+    if (threadId) {
+      createOrUpdateThreadMessage(threadId, msg.id, {
+        diffReview:
+          nextDiffs.length > 0
+            ? { diffs: nextDiffs, originals: nextOriginals }
+            : undefined,
+      });
+    }
+    handleAppendLog(
+      'AI',
+      'info',
+      action === 'revert-file'
+        ? `Reverted AI edit: ${path}`
+        : `Accepted AI edit: ${path || 'all files'}`
     );
   };
 
@@ -1847,7 +1982,12 @@ export function App({ initialUiMode }: AppProps) {
     const trimmedInput = slashAction.cleanPrompt.trim();
     let modeToRun = overrideMode ?? composerMode;
     if (slashAction.command === 'undo') {
-      handleUndoLastCheckpoint();
+      if (vfsRef.current?.canUndo()) void handleVfsUndo();
+      else handleUndoLastCheckpoint();
+      return;
+    }
+    if (slashAction.command === 'redo') {
+      void handleVfsRedo();
       return;
     }
     if (slashAction.command === 'plan') {
@@ -2136,6 +2276,7 @@ export function App({ initialUiMode }: AppProps) {
     }
 
     isSendingRef.current = true;
+    const filesBeforeRun = liveFiles;
     const now = Date.now();
     const displayUserContent =
       modeToRun === 'clone-app' && activeBp
@@ -2730,6 +2871,27 @@ export function App({ initialUiMode }: AppProps) {
           },
         });
 
+        const buildDiffReview = (produced: GeneratedFile[]) => {
+          const originalMap: Record<string, string> = {};
+          for (const [path, file] of Object.entries(filesBeforeRun)) {
+            originalMap[path] = file.content;
+          }
+          const updatedMap: Record<string, string> = { ...originalMap };
+          const originals: Record<string, string> = {};
+          for (const file of produced) {
+            if (updatedMap[file.path] !== file.content) {
+              if (originalMap[file.path] !== undefined) {
+                originals[file.path] = originalMap[file.path];
+              }
+              updatedMap[file.path] = file.content;
+            }
+          }
+          const changedPaths = Object.keys(originals);
+          if (changedPaths.length === 0) return undefined;
+          const diffs = buildCompactDiffs(originalMap, updatedMap, changedPaths);
+          return diffs.length > 0 ? { diffs, originals } : undefined;
+        };
+
         const sharedStepsUpdate = (steps: AgentStepRecord[], summaryMd: string) => {
           const doneCount = steps.filter(
             (s) => s.status === 'done' || s.status === 'passed'
@@ -2882,6 +3044,7 @@ export function App({ initialUiMode }: AppProps) {
               finished: true,
             },
             targetStack: pipelineStack,
+            diffReview: buildDiffReview(producedPipelineFiles),
             easyProgress: expandedEasy
               ? dynamicSucceeded
                 ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
@@ -2972,6 +3135,7 @@ export function App({ initialUiMode }: AppProps) {
               finished: true,
             },
             targetStack: pipelineStack,
+            diffReview: buildDiffReview(producedPipelineFiles),
             easyProgress: expandedEasy
               ? classicSucceeded
                 ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
@@ -3548,13 +3712,18 @@ export function App({ initialUiMode }: AppProps) {
               </button>
             )}
 
-            {/* Live Preview Shortcut */}
+            {/* Live Preview Shortcut (strict gate: needs a valid entry file) */}
             <button
               type="button"
               className="cx-icon-btn"
+              disabled={!previewGate.ok}
               onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
-              title="Live Sandboxed App Preview"
-              style={{ width: 'auto', padding: '0 8px', gap: 4 }}
+              title={
+                previewGate.ok
+                  ? 'Live Sandboxed App Preview'
+                  : `Preview locked: ${previewGate.reasons.join(' · ')}`
+              }
+              style={{ width: 'auto', padding: '0 8px', gap: 4, opacity: previewGate.ok ? 1 : 0.45 }}
             >
               <Eye size={14} color="#34d399" />
               <span style={{ fontSize: 11, fontWeight: 600 }}>Preview</span>
@@ -3878,6 +4047,8 @@ export function App({ initialUiMode }: AppProps) {
               <button
                 type="button"
                 className="cx-secondary-btn"
+                disabled={!previewGate.ok}
+                title={previewGate.ok ? undefined : `Preview locked: ${previewGate.reasons.join(' · ')}`}
                 onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
               >
                 <Eye size={14} color="#34d399" /> Preview &amp; Tools
@@ -3996,6 +4167,7 @@ export function App({ initialUiMode }: AppProps) {
               onInstallSelfUpgradeApk={handleInstallSelfUpgradeApk}
               onAutoFixBuildError={(actionsUrl) => void handleAutoFixBuildError(actionsUrl)}
               onResumePipeline={handleResumePipeline}
+              onResolveDiffReview={handleResolveDiffReview}
               onConfirmSelfUpgradePush={handleConfirmSelfUpgradePush}
               onTermuxRun={(msg) => {
                 if (msg.termuxExec && activeThreadId) {
@@ -4078,6 +4250,8 @@ export function App({ initialUiMode }: AppProps) {
               <button
                 type="button"
                 className="cx-chip"
+                disabled={!previewGate.ok}
+                title={previewGate.ok ? undefined : `Preview locked: ${previewGate.reasons.join(' · ')}`}
                 onClick={() => setIdeWorkbench({ open: true, tab: 'preview' })}
               >
                 <Eye size={11} /> Preview
@@ -4121,6 +4295,24 @@ export function App({ initialUiMode }: AppProps) {
             </button>
             <button type="button" className="cx-chip" onClick={() => void handlePushLiveFilesToGitHub()}>
               <Upload size={11} /> Push GitHub
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              disabled={!vfsHistory.canUndo}
+              onClick={() => void handleVfsUndo()}
+              title="VFS Undo: restore the last checkpoint"
+            >
+              <RotateCcw size={11} /> Undo
+            </button>
+            <button
+              type="button"
+              className="cx-chip"
+              disabled={!vfsHistory.canRedo}
+              onClick={() => void handleVfsRedo()}
+              title="VFS Redo"
+            >
+              <RefreshCw size={11} /> Redo
             </button>
             <button
               type="button"
