@@ -3050,7 +3050,13 @@ export function App({ initialUiMode }: AppProps) {
             easyProgress: expandedEasy
               ? dynamicSucceeded
                 ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
-                : mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
+                : {
+                    currentStage: 1,
+                    label: 'Paused · No file generated',
+                    done: false,
+                    failed: true,
+                    appTitle: expandedEasy.appTitle,
+                  }
               : undefined,
           });
           executionStore.emit({
@@ -3141,7 +3147,13 @@ export function App({ initialUiMode }: AppProps) {
             easyProgress: expandedEasy
               ? classicSucceeded
                 ? mapAgentStepToFriendlyStage(11, 11, true, expandedEasy.appTitle)
-                : mapAgentStepToFriendlyStage(0, 11, false, expandedEasy.appTitle)
+                : {
+                    currentStage: 1,
+                    label: 'Paused · No file generated',
+                    done: false,
+                    failed: true,
+                    appTitle: expandedEasy.appTitle,
+                  }
               : undefined,
           });
           executionStore.emit({

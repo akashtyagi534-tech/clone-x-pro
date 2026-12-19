@@ -271,8 +271,9 @@ export function EasyProgressCard({
   onExportZip,
   onUndoCheckpoint,
 }: EasyProgressCardProps) {
-  const pct =
-    status.done || status.currentStage === 4
+  const pct = status.failed
+    ? 0
+    : status.done || status.currentStage === 4
       ? 100
       : status.currentStage === 3
         ? 78
@@ -296,9 +297,11 @@ export function EasyProgressCard({
         padding: 13,
         borderRadius: 14,
         background: 'var(--bg-elevated)',
-        border: status.done
-          ? '1px solid rgba(16, 185, 129, 0.45)'
-          : '1px solid rgba(56, 189, 248, 0.35)',
+        border: status.failed
+          ? '1px solid rgba(245, 158, 11, 0.5)'
+          : status.done
+            ? '1px solid rgba(16, 185, 129, 0.45)'
+            : '1px solid rgba(56, 189, 248, 0.35)',
         marginBottom: 10,
       }}
     >
@@ -311,12 +314,21 @@ export function EasyProgressCard({
           style={{
             fontSize: 11.5,
             fontWeight: 700,
-            color: status.done ? '#34d399' : '#38bdf8',
+            color: status.failed ? '#fbbf24' : status.done ? '#34d399' : '#38bdf8',
           }}
         >
-          {pct}%
+          {status.failed ? 'Paused' : `${pct}%`}
         </span>
       </div>
+
+      {status.failed && (
+        <div
+          className="cx-mono"
+          style={{ fontSize: 11, fontWeight: 600, color: '#fbbf24', marginTop: -2 }}
+        >
+          {status.label}
+        </div>
+      )}
 
       {/* Smooth Animated Progress Track */}
       <div
@@ -333,9 +345,11 @@ export function EasyProgressCard({
             width: `${pct}%`,
             height: '100%',
             borderRadius: 999,
-            background: status.done
-              ? 'linear-gradient(90deg, #10b981, #34d399)'
-              : 'linear-gradient(90deg, #38bdf8, #10b981)',
+            background: status.failed
+              ? 'linear-gradient(90deg, #f59e0b, #fbbf24)'
+              : status.done
+                ? 'linear-gradient(90deg, #10b981, #34d399)'
+                : 'linear-gradient(90deg, #38bdf8, #10b981)',
             transition: 'width 0.35s ease',
           }}
         />
@@ -344,8 +358,9 @@ export function EasyProgressCard({
       {/* 4 Warm Friendly Stages (No Technical Jargon) */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         {FRIENDLY_STAGES.map((st) => {
-          const completed = status.done || status.currentStage > st.stage;
-          const active = !status.done && status.currentStage === st.stage;
+          const completed = status.done || (!status.failed && status.currentStage > st.stage);
+          const active =
+            !status.done && !status.failed && status.currentStage === st.stage;
           return (
             <div
               key={st.stage}

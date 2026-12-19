@@ -950,7 +950,9 @@ export function ChatMessageView({
                     <RotateCcw size={12} />
                     {message.pipelineNeedsKey
                       ? 'Update Key & Resume'
-                      : `Resume from Step ${erroredIdx + 1}`}
+                      : erroredIdx === 0
+                        ? 'Retry Step 1'
+                        : `Resume from Step ${erroredIdx + 1}`}
                   </button>
                 </div>
               );

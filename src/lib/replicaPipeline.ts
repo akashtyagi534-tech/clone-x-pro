@@ -1,4 +1,8 @@
-import { HttpStatusError, executeWithAutoFailover } from './aiClient';
+import {
+  HttpStatusError,
+  executeWithAutoFailover,
+  type AutoFailoverResult,
+} from './aiClient';
 import { sanitizeUserFacingError, sleepWithAbort } from './cooldown';
 import { extractGeneratedFiles } from './agentPipeline';
 import { executionStore } from './executionStore';
@@ -232,65 +236,166 @@ export async function runReplicaSkillPipeline(
 
     const started = Date.now();
     try {
-      const res = await executeWithAutoFailover({
-        providersById,
-        configs,
-        settings,
-        primaryProviderId: lastProviderId,
-        primaryModelId: lastModelId,
-        messages: [
-          {
-            id: `replica_${skillId}_${Date.now()}`,
-            role: 'user',
-            content: [
-              `User request:\n${userPrompt}`,
-              documentContext?.trim()
-                ? `\nAttached document context:\n${documentContext.trim().slice(0, 2500)}`
-                : '',
-              `\nWorkspace files (paths only):\n${
-                Object.keys(workingFiles).slice(0, 40).join('\n') || '(empty)'
-              }`,
-            ]
-              .filter(Boolean)
-              .join('\n'),
-            imageAttachments:
-              imageAttachments && ['replica-recon', 'replica-design', 'replica-build'].includes(skillId)
-                ? imageAttachments
-                : undefined,
-            createdAt: Date.now(),
-          },
-        ],
-        systemPromptOverride: buildReplicaSkillSystemPrompt({
-          skill,
-          stepNumber,
-          totalSteps,
-          projectMemory: memorySections.join('\n'),
-          previousOutputs: previousOutputs.slice(-2).join('\n\n'),
-        }),
-        signal,
-        onUpdateConfig,
-        onModelAutoSwitched,
-        onProgress: (patch) => {
-          if (patch.switchBadge) step.phaseLabel = patch.switchBadge;
-          steps[i] = {
-            ...steps[i],
-            summary: patch.statusPhase || steps[i].summary,
-            thought: patch.reasoning || patch.content.slice(-900) || steps[i].thought,
-            providerName: patch.providerName || steps[i].providerName,
-            modelId: patch.modelId || steps[i].modelId,
-          };
-          if (patch.switchBadge) {
-            onEngineStatus?.({
-              providerId: patch.providerId,
-              providerName: patch.providerName,
-              modelId: patch.modelId,
-              isFree: Boolean(patch.isFree),
-              switchBadge: patch.switchBadge,
+      let res: AutoFailoverResult | null = null;
+      let attempt = 0;
+      let attemptFailureReason = '';
+
+      // Retry the step on the next strong model when the reply is empty / plan-only or when
+      // no delta arrives for 20s - the pipeline must never wait forever at 0/11.
+      while (attempt < 3 && res === null) {
+        attempt += 1;
+        const attemptController = new AbortController();
+        const onParentAbort = () => attemptController.abort();
+        signal.addEventListener('abort', onParentAbort, { once: true });
+        let watchdog: ReturnType<typeof setTimeout> | null = null;
+        let timedOut = false;
+        const armWatchdog = () => {
+          if (watchdog) clearTimeout(watchdog);
+          watchdog = setTimeout(() => {
+            timedOut = true;
+            attemptController.abort();
+          }, 20_000);
+        };
+        armWatchdog();
+
+        try {
+          res = await executeWithAutoFailover({
+            providersById,
+            configs,
+            settings,
+            primaryProviderId: lastProviderId,
+            primaryModelId: lastModelId,
+            messages: [
+              {
+                id: `replica_${skillId}_${Date.now()}_${attempt}`,
+                role: 'user',
+                content: [
+                  `User request:\n${userPrompt}`,
+                  documentContext?.trim()
+                    ? `\nAttached document context:\n${documentContext.trim().slice(0, 2500)}`
+                    : '',
+                  `\nWorkspace files (paths only):\n${
+                    Object.keys(workingFiles).slice(0, 40).join('\n') || '(empty)'
+                  }`,
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+                imageAttachments:
+                  imageAttachments &&
+                  ['replica-recon', 'replica-design', 'replica-build'].includes(skillId)
+                    ? imageAttachments
+                    : undefined,
+                createdAt: Date.now(),
+              },
+            ],
+            systemPromptOverride: buildReplicaSkillSystemPrompt({
+              skill,
+              stepNumber,
+              totalSteps,
+              projectMemory: memorySections.join('\n'),
+              previousOutputs: previousOutputs.slice(-2).join('\n\n'),
+            }),
+            signal: attemptController.signal,
+            onUpdateConfig,
+            onModelAutoSwitched,
+            onProgress: (patch) => {
+              armWatchdog();
+              if (patch.switchBadge) step.phaseLabel = patch.switchBadge;
+              steps[i] = {
+                ...steps[i],
+                summary: patch.statusPhase || steps[i].summary,
+                thought: patch.reasoning || patch.content.slice(-900) || steps[i].thought,
+                providerName: patch.providerName || steps[i].providerName,
+                modelId: patch.modelId || steps[i].modelId,
+              };
+              if (patch.switchBadge) {
+                onEngineStatus?.({
+                  providerId: patch.providerId,
+                  providerName: patch.providerName,
+                  modelId: patch.modelId,
+                  isFree: Boolean(patch.isFree),
+                  switchBadge: patch.switchBadge,
+                });
+              }
+              broadcast(i);
+            },
+          });
+
+          const replyText = res.content.trim();
+          const planOnly =
+            !/<<<FILE/i.test(res.content) &&
+            /^(i (will|am going to)|let me|planning|here'?s? (the|my) plan|first,? i)/i.test(
+              replyText
+            ) &&
+            replyText.length < 900;
+          const tooShort = replyText.length < 40;
+          if ((planOnly || tooShort) && attempt < 3) {
+            const reason = tooShort ? 'empty response' : 'plan-only text (no files)';
+            executionStore.emit({
+              phase: 'AUTOFIX',
+              status: 'warn',
+              message: `${skillId}: ${lastModelId} returned ${reason} - retrying next strong model`,
+              provider: lastProviderName,
+              model: lastModelId,
             });
+            markModelUnavailable(rotationState, lastProviderId, lastModelId);
+            const next = selectModelForSkill({
+              skillId,
+              providersById,
+              configs,
+              state: rotationState,
+            });
+            if (next) {
+              lastProviderId = next.providerId;
+              lastProviderName = next.providerName;
+              lastModelId = next.modelId;
+            }
+            res = null;
           }
-          broadcast(i);
-        },
-      });
+        } catch (attemptErr) {
+          if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          attemptFailureReason = timedOut
+            ? '20s no-output timeout'
+            : sanitizeUserFacingError((attemptErr as Error).message);
+          const status =
+            attemptErr instanceof HttpStatusError
+              ? attemptErr.status
+              : Number(/\((\d{3})\)/.exec(attemptFailureReason)?.[1] || 0);
+          if (status === 429) {
+            markModelRateLimit(rotationState, lastProviderId, lastModelId);
+          } else {
+            markModelUnavailable(rotationState, lastProviderId, lastModelId);
+          }
+          executionStore.emit({
+            phase: 'AUTOFIX',
+            status: 'warn',
+            message: `${skillId}: attempt ${attempt} failed (${attemptFailureReason}) on ${lastModelId} - retrying next strong model`,
+            provider: lastProviderName,
+            model: lastModelId,
+            meta: status ? { httpStatus: status } : undefined,
+          });
+          if (attempt < 3) {
+            const next = selectModelForSkill({
+              skillId,
+              providersById,
+              configs,
+              state: rotationState,
+            });
+            if (next) {
+              lastProviderId = next.providerId;
+              lastProviderName = next.providerName;
+              lastModelId = next.modelId;
+            }
+          }
+        } finally {
+          if (watchdog) clearTimeout(watchdog);
+          signal.removeEventListener('abort', onParentAbort);
+        }
+      }
+
+      if (!res) {
+        throw new Error(attemptFailureReason || 'No model produced a usable response');
+      }
 
       lastProviderId = res.providerId;
       lastProviderName = res.providerName;

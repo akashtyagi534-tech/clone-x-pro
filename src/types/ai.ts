@@ -399,6 +399,8 @@ export interface EasyStageStatus {
   currentStage: 1 | 2 | 3 | 4;
   label: string;
   done?: boolean;
+  /** Terminal failure/pause: never shows an active 22% progress bar. */
+  failed?: boolean;
   appTitle?: string;
 }
 
