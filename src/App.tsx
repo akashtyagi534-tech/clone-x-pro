@@ -194,6 +194,7 @@ import {
 } from './lib/projectMemory';
 import { healProviderModelSelection } from './lib/modelHealing';
 import { buildFlutterProjectPrompt } from './lib/flutterScaffold';
+import { researchAppForRebuild, type AppResearchReport } from './lib/appResearch';
 import { truncateAtWord } from './lib/textUtils';
 import {
   abortTermuxRun,
@@ -1200,6 +1201,23 @@ export function App({ initialUiMode }: AppProps) {
   };
 
   // Starts a Web (instant preview) or Flutter (APK via GitHub Actions) project from the builder card.
+  // Play Store review & competitor research used by the App Cloner Studio.
+  const handleResearchApp = (input: {
+    appName: string;
+    packageName?: string;
+    notes?: string;
+  }): Promise<AppResearchReport> =>
+    researchAppForRebuild({
+      ...input,
+      providersById,
+      configs,
+      settings,
+      primaryProviderId: selection.providerId,
+      primaryModelId: selection.modelId,
+      onUpdateConfig: handleUpdateConfig,
+      onModelAutoSwitched: handleModelAutoSwitched,
+    });
+
   const handleStartProjectBuild = (
     config: FlutterProjectConfig,
     stack: 'html5' | 'flutter'
@@ -4724,6 +4742,7 @@ export function App({ initialUiMode }: AppProps) {
       <CloneAppModal
         open={cloneModalOpen}
         targetStack={settings.targetStack}
+        onResearchApp={handleResearchApp}
         initialBlueprint={cloneBlueprint}
         initialScreenshot={pendingScreenshot}
         onClose={() => setCloneModalOpen(false)}

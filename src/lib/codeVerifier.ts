@@ -315,6 +315,7 @@ export function buildStrictBuildSystemPrompt(
     `   <<<END_FILE>>>`,
     `3. NEVER output // TODO, // rest of code stays the same, "...existing code", or skipped imports.`,
     `4. Verify every local import resolves to an existing or generated file and every brace/tag closes cleanly.`,
+    `5. If the user asks to skip/remove an intro, onboarding, splash or gate screen, edit the routing entry file (index.html / App.tsx / main.dart), set the initial route to the requested screen (Login or Home), and remove dead imports, listeners and buttons so the app opens directly there.`,
     projectMemoryMd ? `\n[Workspace Context / PROJECT_MEMORY.md]\n${projectMemoryMd}` : '',
   ]
     .filter(Boolean)

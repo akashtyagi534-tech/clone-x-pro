@@ -31,6 +31,11 @@ import type {
   InstalledAppInfo,
   TargetStack,
 } from '../types/ai';
+import {
+  formatEntryFlowInstruction,
+  formatResearchForBuild,
+  type AppResearchReport,
+} from '../lib/appResearch';
 
 interface CloneAppModalProps {
   open: boolean;
@@ -41,6 +46,11 @@ interface CloneAppModalProps {
   onCycleStack: () => void;
   onBlueprintReady: (bp: AppBlueprint) => void;
   onScreenshotReady: (img: ImageAttachment | null) => void;
+  onResearchApp?: (input: {
+    appName: string;
+    packageName?: string;
+    notes?: string;
+  }) => Promise<AppResearchReport>;
   onStartRebuild: (params: {
     blueprint: AppBlueprint | null;
     screenshot: ImageAttachment | null;
@@ -59,6 +69,7 @@ export function CloneAppModal({
   onCycleStack,
   onBlueprintReady,
   onScreenshotReady,
+  onResearchApp,
   onStartRebuild,
 }: CloneAppModalProps) {
   const nativeAvailable = isNativeInstalledAppsAvailable();
@@ -72,6 +83,9 @@ export function CloneAppModal({
   const [search, setSearch] = useState('');
   const [extractingPkg, setExtractingPkg] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
+  const [entryInstruction, setEntryInstruction] = useState('');
+  const [research, setResearch] = useState<AppResearchReport | null>(null);
+  const [researching, setResearching] = useState(false);
 
   const loadInstalled = async () => {
     setLoadingApps(true);
@@ -210,6 +224,24 @@ export function CloneAppModal({
       });
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleRunResearch = async () => {
+    if (!onResearchApp) return;
+    setResearching(true);
+    setAppsError(null);
+    try {
+      const report = await onResearchApp({
+        appName: initialBlueprint?.appName || initialBlueprint?.fileName || 'App',
+        packageName: initialBlueprint?.packageId,
+        notes,
+      });
+      setResearch(report);
+    } catch (err) {
+      setAppsError((err as Error).message || 'Research failed');
+    } finally {
+      setResearching(false);
+    }
   };
 
   const stackLabel =
@@ -626,12 +658,60 @@ export function CloneAppModal({
             </div>
           )}
 
+          <div
+            style={{
+              padding: 10,
+              borderRadius: 10,
+              background: 'rgba(56, 189, 248, 0.05)',
+              border: '1px solid rgba(56, 189, 248, 0.25)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 7,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 12.5, fontWeight: 700, color: '#7dd3fc' }}>
+                🔎 Better App Blueprint
+              </span>
+              <button
+                type="button"
+                className="cx-secondary-btn"
+                style={{ fontSize: 11.5, padding: '5px 9px' }}
+                disabled={!onResearchApp || researching}
+                onClick={() => void handleRunResearch()}
+              >
+                {researching ? 'Researching…' : research ? 'Re-research' : 'Research Reviews & Improve'}
+              </button>
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>
+              Play Store listing + AI review synthesis se complaints solve karne wala blueprint.
+            </div>
+            {research && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 11.5 }}>
+                <div><strong style={{ color: '#6ee7b7' }}>Core:</strong> {research.coreFeatures.join(' · ')}</div>
+                <div><strong style={{ color: '#fca5a5' }}>Complaints:</strong> {research.complaints.join(' · ')}</div>
+                <div><strong style={{ color: '#fcd34d' }}>Wishlist:</strong> {research.wishlist.join(' · ')}</div>
+                <div><strong style={{ color: '#7dd3fc' }}>Blueprint:</strong> {research.betterBlueprint.join(' · ')}</div>
+                <div className="cx-mono" style={{ fontSize: 10, color: 'var(--text-muted)' }}>
+                  Sources: {research.sources.join(' + ')}
+                </div>
+              </div>
+            )}
+          </div>
+
           <textarea
             className="cx-input"
             rows={2}
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             placeholder="Custom rebranding / feature notes (e.g. 'Rename to MyPay Pro, add dark theme & UPI log')..."
+          />
+
+          <input
+            className="cx-input"
+            value={entryInstruction}
+            onChange={(e) => setEntryInstruction(e.target.value)}
+            placeholder="Entry screen: e.g. 'splash/onboarding hata do, seedha Login ya Home se start karo'"
           />
 
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -647,7 +727,13 @@ export function CloneAppModal({
                 onStartRebuild({
                   blueprint: initialBlueprint,
                   screenshot: initialScreenshot,
-                  notes,
+                  notes: [
+                    formatEntryFlowInstruction(entryInstruction),
+                    notes,
+                    research ? formatResearchForBuild(research) : '',
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n'),
                 });
               }}
             >
