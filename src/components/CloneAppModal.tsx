@@ -12,11 +12,18 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { analyzeAppArchive } from '../lib/appCloner';
+import {
+  LargeArchiveError,
+  analyzeAppArchive,
+  buildLightweightBlueprintFromInstalledMetadata,
+  inspectArchiveMetadataStreaming,
+} from '../lib/appCloner';
 import {
   isNativeInstalledAppsAvailable,
   listDeviceInstalledApps,
-  loadInstalledAppApkBytes,
+  loadInstalledAppApk,
+  type InstalledApkMetadata,
+  type InstalledApkSplit,
 } from '../lib/installedApps';
 import type {
   AppBlueprint,
@@ -59,6 +66,9 @@ export function CloneAppModal({
   const [apps, setApps] = useState<InstalledAppInfo[]>([]);
   const [loadingApps, setLoadingApps] = useState(false);
   const [appsError, setAppsError] = useState<string | null>(null);
+  const [largeApp, setLargeApp] = useState<InstalledApkMetadata | null>(null);
+  const [largeFile, setLargeFile] = useState<File | null>(null);
+  const [largeBusy, setLargeBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [extractingPkg, setExtractingPkg] = useState<string | null>(null);
   const [notes, setNotes] = useState('');
@@ -100,11 +110,27 @@ export function CloneAppModal({
     );
   });
 
+  const resetLargeTarget = () => {
+    setLargeApp(null);
+    setLargeFile(null);
+  };
+
+  const finishBlueprint = (bp: AppBlueprint) => {
+    onBlueprintReady(bp);
+    resetLargeTarget();
+  };
+
   const handlePickInstalledApp = async (app: InstalledAppInfo) => {
     setExtractingPkg(app.packageName);
     setAppsError(null);
+    resetLargeTarget();
     try {
-      const extracted = await loadInstalledAppApkBytes(app.packageName);
+      const extracted = await loadInstalledAppApk(app.packageName);
+      if (extracted.tooLarge) {
+        // No crash, no error dump: offer metadata-only blueprint or a smaller split.
+        setLargeApp(extracted.metadata);
+        return;
+      }
       const bp = await analyzeAppArchive(extracted.bytes, extracted.fileName);
       onBlueprintReady({ ...bp, appName: app.appName || bp.appName });
     } catch (err) {
@@ -117,11 +143,55 @@ export function CloneAppModal({
   const handleFileUpload = async (file: File | undefined) => {
     if (!file) return;
     setAppsError(null);
+    resetLargeTarget();
     try {
       const bp = await analyzeAppArchive(file, file.name);
       onBlueprintReady(bp);
     } catch (err) {
-      setAppsError((err as Error).message || 'Archive parse failed');
+      if (err instanceof LargeArchiveError) {
+        setLargeFile(file);
+      } else {
+        setAppsError((err as Error).message || 'Archive parse failed');
+      }
+    }
+  };
+
+  const handleLightweightBlueprint = async () => {
+    setLargeBusy(true);
+    setAppsError(null);
+    try {
+      if (largeApp) {
+        finishBlueprint(buildLightweightBlueprintFromInstalledMetadata(largeApp));
+      } else if (largeFile) {
+        finishBlueprint(await inspectArchiveMetadataStreaming(largeFile));
+      }
+    } catch (err) {
+      setAppsError((err as Error).message || 'Metadata inspection failed');
+    } finally {
+      setLargeBusy(false);
+    }
+  };
+
+  const handleInspectSplit = async (split: InstalledApkSplit) => {
+    if (!largeApp) return;
+    setLargeBusy(true);
+    setAppsError(null);
+    try {
+      const res = await loadInstalledAppApk(largeApp.packageName, { splitPath: split.path });
+      if (res.tooLarge) {
+        setAppsError(
+          `${split.name} bhi safe limit se bada hai (${(res.sizeBytes / 1048576).toFixed(
+            1
+          )}MB) — Lightweight Blueprint use karein.`
+        );
+        return;
+      }
+      const bp = await analyzeAppArchive(res.bytes, res.fileName);
+      finishBlueprint(bp);
+    } catch (err) {
+      setAppsError((err as Error).message || 'Split APK inspection failed');
+    } finally {
+      setLargeBusy(false);
     }
   };
 
@@ -219,6 +289,73 @@ export function CloneAppModal({
           {appsError && (
             <div className="cx-badge warn" style={{ whiteSpace: 'normal', padding: '7px 10px' }}>
               {appsError}
+            </div>
+          )}
+
+          {(largeApp || largeFile) && (
+            <div
+              style={{
+                padding: 10,
+                borderRadius: 10,
+                background: 'rgba(245, 158, 11, 0.07)',
+                border: '1px solid rgba(245, 158, 11, 0.35)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: '#fbbf24' }}>
+                ⚠️{' '}
+                {largeApp
+                  ? `${largeApp.appName} (${(
+                      (largeApp.totalSizeBytes || largeApp.sizeBytes) / 1048576
+                    ).toFixed(0)}MB)`
+                  : `${largeFile!.name} (${(largeFile!.size / 1048576).toFixed(1)}MB)`}{' '}
+                — 24MB safe in-memory limit se bada
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                Poora APK memory me load nahi hoga. Metadata-only blueprint ya chhota split chunein.
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="cx-primary-btn"
+                  style={{ fontSize: 11.5, padding: '6px 10px' }}
+                  disabled={largeBusy}
+                  onClick={() => void handleLightweightBlueprint()}
+                >
+                  {largeBusy ? 'Inspecting…' : 'Lightweight Blueprint (metadata-only)'}
+                </button>
+                <button
+                  type="button"
+                  className="cx-secondary-btn"
+                  style={{ fontSize: 11.5, padding: '6px 10px' }}
+                  disabled={largeBusy}
+                  onClick={resetLargeTarget}
+                >
+                  Cancel
+                </button>
+              </div>
+              {largeApp && largeApp.splits.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>
+                    Split APK Selector ({largeApp.splits.length})
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    {largeApp.splits.map((split) => (
+                      <button
+                        key={split.path}
+                        type="button"
+                        className="cx-chip"
+                        disabled={largeBusy}
+                        onClick={() => void handleInspectSplit(split)}
+                      >
+                        {split.name} · {(split.sizeBytes / 1048576).toFixed(1)}MB
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

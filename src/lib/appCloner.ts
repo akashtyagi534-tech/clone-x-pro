@@ -1,6 +1,30 @@
 import JSZip from 'jszip';
 import type { AppBlueprint, TargetStack } from '../types/ai';
 
+/** Anything bigger is inspected as a stream (central directory + selected entries only). */
+export const MAX_IN_MEMORY_ARCHIVE_BYTES = 24 * 1024 * 1024;
+
+/** Thrown instead of loading a 24MB+ APK fully into RAM. */
+export class LargeArchiveError extends Error {
+  fileName: string;
+  sizeBytes: number;
+  limitBytes: number;
+
+  constructor(fileName: string, sizeBytes: number, limitBytes = MAX_IN_MEMORY_ARCHIVE_BYTES) {
+    super(
+      `${fileName} is ${(sizeBytes / (1024 * 1024)).toFixed(
+        1
+      )}MB (safe in-memory limit ${(limitBytes / (1024 * 1024)).toFixed(
+        0
+      )}MB). Choose a lightweight blueprint or a smaller split APK.`
+    );
+    this.name = 'LargeArchiveError';
+    this.fileName = fileName;
+    this.sizeBytes = sizeBytes;
+    this.limitBytes = limitBytes;
+  }
+}
+
 const SECRET_REDACTION_PATTERNS = [
   /\b(sk-[a-zA-Z0-9_-]{16,})\b/g,
   /\b(ghp_[a-zA-Z0-9]{20,})\b/g,
@@ -158,18 +182,20 @@ export async function analyzeAppArchive(
 ): Promise<AppBlueprint> {
   const fileName =
     explicitFileName || (input instanceof File ? input.name : 'uploaded-app.zip');
+  const sizeBytes =
+    input instanceof File ? input.size : input.byteLength;
+
+  // Never pull a huge APK into RAM: callers offer the streaming / metadata route instead.
+  if (sizeBytes > MAX_IN_MEMORY_ARCHIVE_BYTES) {
+    throw new LargeArchiveError(fileName, sizeBytes);
+  }
+
   const rawBuffer =
     input instanceof File
       ? await input.arrayBuffer()
       : input instanceof Uint8Array
         ? input
         : input;
-  const sizeBytes =
-    input instanceof File
-      ? input.size
-      : rawBuffer instanceof ArrayBuffer
-        ? rawBuffer.byteLength
-        : rawBuffer.byteLength;
 
   const lowerName = fileName.toLowerCase();
 
@@ -291,6 +317,280 @@ export async function analyzeAppArchive(
     paletteColors,
     manifestSummary,
     sourceHighlights,
+  };
+}
+
+async function readFileSlice(file: File, start: number, end: number): Promise<Uint8Array> {
+  const safeEnd = Math.min(end, file.size);
+  if (start >= safeEnd) return new Uint8Array(0);
+  return new Uint8Array(await file.slice(start, safeEnd).arrayBuffer());
+}
+
+function findZipEocd(bytes: Uint8Array): number {
+  for (let i = bytes.length - 22; i >= 0; i--) {
+    if (
+      bytes[i] === 0x50 &&
+      bytes[i + 1] === 0x4b &&
+      bytes[i + 2] === 0x05 &&
+      bytes[i + 3] === 0x06
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+interface ZipEntryMeta {
+  path: string;
+  method: number;
+  compressedSize: number;
+  localHeaderOffset: number;
+}
+
+/**
+ * Streaming APK / ZIP / AAB inspection: reads only the ZIP central directory and the few
+ * entries it actually needs (manifest + small config files). A 100-200MB archive never
+ * enters memory, so the app cannot crash on large installed-app APKs or uploads.
+ */
+export async function inspectArchiveMetadataStreaming(file: File): Promise<AppBlueprint> {
+  const tailLen = Math.min(file.size, 66_000);
+  const tail = await readFileSlice(file, file.size - tailLen, file.size);
+  const eocdIdx = findZipEocd(tail);
+  if (eocdIdx === -1) throw new Error(`${file.name} is not a valid ZIP/APK archive.`);
+
+  const eocdView = new DataView(tail.buffer, tail.byteOffset + eocdIdx);
+  let totalEntries = eocdView.getUint16(10, true);
+  let cdSize = eocdView.getUint32(12, true);
+  let cdOffset = eocdView.getUint32(16, true);
+
+  // ZIP64 (large archives / >65535 entries)
+  if (totalEntries === 0xffff || cdOffset === 0xffffffff || cdSize === 0xffffffff) {
+    const locatorAbs = file.size - tailLen + eocdIdx - 20;
+    if (locatorAbs >= 0) {
+      const locator = await readFileSlice(file, locatorAbs, locatorAbs + 20);
+      const lv = new DataView(locator.buffer, locator.byteOffset);
+      if (lv.getUint32(0, true) === 0x07064b50) {
+        const z64Offset = Number(lv.getBigUint64(8, true));
+        const z64 = await readFileSlice(file, z64Offset, z64Offset + 56);
+        const zv = new DataView(z64.buffer, z64.byteOffset);
+        if (zv.getUint32(0, true) === 0x06064b50) {
+          totalEntries = Number(zv.getBigUint64(32, true));
+          cdSize = Number(zv.getBigUint64(40, true));
+          cdOffset = Number(zv.getBigUint64(48, true));
+        }
+      }
+    }
+  }
+  if (!cdOffset || !cdSize) throw new Error('Unable to read ZIP central directory.');
+
+  const cd = await readFileSlice(file, cdOffset, cdOffset + cdSize);
+  const cdv = new DataView(cd.buffer, cd.byteOffset);
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  const entries: ZipEntryMeta[] = [];
+  let ptr = 0;
+  while (ptr + 46 <= cd.length && entries.length < totalEntries) {
+    if (cdv.getUint32(ptr, true) !== 0x02014b50) break;
+    const method = cdv.getUint16(ptr + 10, true);
+    let compressedSize = cdv.getUint32(ptr + 20, true);
+    const nameLen = cdv.getUint16(ptr + 28, true);
+    const extraLen = cdv.getUint16(ptr + 30, true);
+    const commentLen = cdv.getUint16(ptr + 32, true);
+    let localHeaderOffset = cdv.getUint32(ptr + 42, true);
+    const path = decoder.decode(cd.subarray(ptr + 46, ptr + 46 + nameLen));
+
+    if (compressedSize === 0xffffffff || localHeaderOffset === 0xffffffff) {
+      let ep = ptr + 46 + nameLen;
+      const epEnd = ep + extraLen;
+      while (ep + 4 <= epEnd) {
+        const tag = cdv.getUint16(ep, true);
+        const size = cdv.getUint16(ep + 2, true);
+        if (tag === 0x0001) {
+          let f = ep + 4;
+          const fEnd = f + size;
+          if (cdv.getUint32(ptr + 24, true) === 0xffffffff && f + 8 <= fEnd) f += 8;
+          if (compressedSize === 0xffffffff && f + 8 <= fEnd) {
+            compressedSize = Number(cdv.getBigUint64(f, true));
+            f += 8;
+          }
+          if (localHeaderOffset === 0xffffffff && f + 8 <= fEnd) {
+            localHeaderOffset = Number(cdv.getBigUint64(f, true));
+          }
+          break;
+        }
+        ep += 4 + size;
+      }
+    }
+    entries.push({ path, method, compressedSize, localHeaderOffset });
+    ptr += 46 + nameLen + extraLen + commentLen;
+  }
+
+  const canInflate = typeof DecompressionStream !== 'undefined';
+  const readEntry = async (
+    entry: ZipEntryMeta,
+    maxBytes = 2_000_000
+  ): Promise<Uint8Array | null> => {
+    const header = await readFileSlice(
+      file,
+      entry.localHeaderOffset,
+      entry.localHeaderOffset + 30
+    );
+    if (header.length < 30) return null;
+    const hv = new DataView(header.buffer, header.byteOffset);
+    if (hv.getUint32(0, true) !== 0x04034b50) return null;
+    const nameLen = hv.getUint16(26, true);
+    const extraLen = hv.getUint16(28, true);
+    const dataStart = entry.localHeaderOffset + 30 + nameLen + extraLen;
+    const raw = await readFileSlice(
+      file,
+      dataStart,
+      dataStart + Math.min(entry.compressedSize, maxBytes)
+    );
+    if (entry.method === 0) return raw;
+    if (entry.method !== 8 || !canInflate) return null;
+    try {
+      const stream = new Blob([
+        raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer,
+      ])
+        .stream()
+        .pipeThrough(new DecompressionStream('deflate-raw'));
+      const out = await new Response(stream).arrayBuffer();
+      return new Uint8Array(out).slice(0, maxBytes);
+    } catch {
+      return null;
+    }
+  };
+
+  const paths = entries.map((e) => e.path).filter((p) => !p.endsWith('/'));
+  const detectedStack = detectStack(paths);
+  const splitApks = paths.filter((p) => /\.apk$/i.test(p));
+
+  let packageId: string | undefined;
+  let permissions: string[] = [];
+  let activities: string[] = [];
+  let manifestSummary = 'No AndroidManifest.xml found in archive';
+  const sourceHighlights: Array<{ path: string; excerpt: string }> = [];
+
+  const manifestEntry = entries.find((e) => e.path.endsWith('AndroidManifest.xml'));
+  if (manifestEntry) {
+    const manifestBytes = await readEntry(manifestEntry, 1_500_000);
+    if (manifestBytes) {
+      const asText = new TextDecoder('utf-8', { fatal: false }).decode(manifestBytes);
+      if (asText.includes('<manifest')) {
+        const parsed = parseTextManifest(asText);
+        packageId = parsed.packageId;
+        permissions = parsed.permissions;
+        activities = parsed.activities;
+        manifestSummary = `Streaming XML Manifest (${permissions.length} permissions, ${activities.length} activities)`;
+        sourceHighlights.push({
+          path: manifestEntry.path,
+          excerpt: redactPotentialSecrets(asText).slice(0, 700),
+        });
+      } else {
+        const strings = extractReadableStringsFromBinary(manifestBytes);
+        const parsed = parseBinaryManifestStrings(strings);
+        packageId = parsed.packageId;
+        permissions = parsed.permissions;
+        activities = parsed.activities;
+        manifestSummary = `Streaming Binary AXML (${permissions.length} permissions, ${activities.length} activities)`;
+        sourceHighlights.push({
+          path: manifestEntry.path,
+          excerpt: redactPotentialSecrets(strings.slice(0, 40).join(' · ')).slice(0, 900),
+        });
+      }
+    }
+  }
+
+  const inspectablePaths = entries
+    .filter((e) =>
+      /(pubspec\.yaml|package\.json|capacitor\.config\.(json|ts)|index\.html|main\.dart|App\.tsx|\.css)$/i.test(
+        e.path
+      )
+    )
+    .slice(0, 4);
+  const colorChunks: string[] = [];
+  for (const entry of inspectablePaths) {
+    const bytes = await readEntry(entry, 120_000);
+    if (!bytes) continue;
+    const txt = redactPotentialSecrets(new TextDecoder().decode(bytes));
+    colorChunks.push(txt.slice(0, 4000));
+    sourceHighlights.push({ path: entry.path, excerpt: txt.slice(0, 700) });
+  }
+
+  const assets = paths
+    .filter((p) => /\.(png|jpg|jpeg|webp|svg|ico|ttf|otf|woff2|mp3|wav)$/i.test(p))
+    .slice(0, 30);
+  const screens = paths
+    .filter(
+      (p) =>
+        /(res\/layout\/.*\.xml|lib\/(screens|pages)\/.*\.dart|src\/(pages|screens)\/.*\.(tsx|jsx)|assets\/(public|www)\/.*\.html)$/i.test(
+          p
+        ) ||
+        p === 'lib/main.dart' ||
+        p === 'src/App.tsx' ||
+        p === 'assets/public/index.html' ||
+        p === 'assets/www/index.html'
+    )
+    .slice(0, 25);
+
+  return {
+    fileName: file.name,
+    sizeBytes: file.size,
+    entryCount: paths.length,
+    detectedStack,
+    packageId,
+    appName: packageId
+      ? packageId.split('.').pop()
+      : file.name.replace(/\.(apk|zip|aab|apks|xapk)$/i, ''),
+    permissions,
+    activities,
+    screens,
+    assets,
+    paletteColors: extractHexColors(colorChunks.join('\n')),
+    manifestSummary: `${manifestSummary} · streaming metadata-only (${entries.length} entries${
+      splitApks.length ? `, ${splitApks.length} split APK(s)` : ''
+    })`,
+    sourceHighlights,
+    splits: splitApks.slice(0, 40),
+    metadataOnly: true,
+  };
+}
+
+/** Builds a blueprint from PackageManager metadata without reading a single APK byte. */
+export function buildLightweightBlueprintFromInstalledMetadata(meta: {
+  packageName: string;
+  appName: string;
+  versionName?: string;
+  versionCode?: number;
+  sizeBytes: number;
+  totalSizeBytes?: number;
+  permissions: string[];
+  activities: string[];
+  splits: Array<{ name: string; sizeBytes: number }>;
+  iconBase64?: string;
+}): AppBlueprint {
+  const splitLabels = meta.splits.map(
+    (split) => `${split.name} (${(split.sizeBytes / (1024 * 1024)).toFixed(1)}MB)`
+  );
+  return {
+    fileName: `${meta.packageName}.apk`,
+    sizeBytes: meta.totalSizeBytes || meta.sizeBytes,
+    entryCount: 0,
+    detectedStack: 'Installed Android App (metadata-only)',
+    packageId: meta.packageName,
+    appName: meta.appName,
+    permissions: meta.permissions,
+    activities: meta.activities,
+    screens: [],
+    assets: meta.iconBase64 ? ['launcher-icon (metadata)'] : [],
+    paletteColors: [],
+    manifestSummary: `PackageManager metadata · v${meta.versionName || '?'} (${
+      meta.versionCode || '?'
+    }) · ${meta.permissions.length} permissions · ${meta.activities.length} activities · ${
+      meta.splits.length
+    } split(s)`,
+    sourceHighlights: [],
+    splits: splitLabels,
+    metadataOnly: true,
   };
 }
 

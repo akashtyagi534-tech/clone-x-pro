@@ -96,6 +96,10 @@ export interface AppBlueprint {
   paletteColors: string[];
   manifestSummary: string;
   sourceHighlights: Array<{ path: string; excerpt: string }>;
+  /** Split APK names/sizes when a bundle was inspected in metadata-only mode. */
+  splits?: string[];
+  /** True when the archive was inspected without loading it fully into memory. */
+  metadataOnly?: boolean;
 }
 
 export type TargetStack = 'flutter' | 'capacitor' | 'html5';
