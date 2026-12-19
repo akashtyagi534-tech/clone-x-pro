@@ -8,6 +8,7 @@ import App from '../src/App';
 import { analyzeAppArchive, formatBlueprintForAgents } from '../src/lib/appCloner';
 import {
   customDefinitionToProvider,
+  excludeQuickSetupDuplicates,
   filterProviders,
   isProviderConnected,
   resolveProviderBaseUrl,
@@ -180,6 +181,19 @@ describe('340+ Provider Catalog', () => {
 
     const connectedMatches = filterProviders(catalogData.providers, '', 'connected', configs);
     expect(connectedMatches.map((p) => p.id)).toEqual(['pollinations', 'groq']);
+
+    // Single source of truth: a provider shown in Free Tier quick-setup is not repeated below.
+    const freeQuickIds = ['google', 'groq'];
+    expect(
+      excludeQuickSetupDuplicates(
+        [{ id: 'google' }, { id: 'groq' }, { id: 'openrouter' }],
+        freeQuickIds,
+        true
+      ).map((p) => p.id)
+    ).toEqual(['openrouter']);
+    expect(
+      excludeQuickSetupDuplicates([{ id: 'google' }], freeQuickIds, false).map((p) => p.id)
+    ).toEqual(['google']);
 
     const custom = customDefinitionToProvider({
       id: 'custom-local',

@@ -155,3 +155,17 @@ export function filterProviders(
     return false;
   });
 }
+
+/**
+ * Removes providers already rendered in the Free Tier quick-setup section from the
+ * directory list below, so each provider appears as ONE clean card.
+ */
+export function excludeQuickSetupDuplicates<T extends { id: string }>(
+  providers: T[],
+  quickSetupIds: Iterable<string>,
+  showQuickSetupSection: boolean
+): T[] {
+  if (!showQuickSetupSection) return providers;
+  const ids = new Set(quickSetupIds);
+  return providers.filter((provider) => !ids.has(provider.id));
+}

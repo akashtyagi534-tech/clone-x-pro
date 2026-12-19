@@ -1,11 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
-  Check,
-  Cloud,
   Copy,
-  ExternalLink,
-  Eye,
-  EyeOff,
   GitBranch,
   Globe,
   KeyRound,
@@ -23,7 +18,6 @@ import {
   X,
 } from 'lucide-react';
 import { connectGitHubAccount, testGitHubConnection } from '../lib/githubClient';
-import { detectProviderCandidatesForKey } from '../lib/modelHealing';
 import {
   TERMUX_SETUP_COMMAND,
   testTermuxConnection,
@@ -41,7 +35,6 @@ import {
   testActiveDeployTarget,
 } from '../lib/railwayClient';
 import {
-  RECOMMENDED_DEFAULT_MODELS,
   SYSTEM_PROMPT_PRESETS,
 } from '../lib/storage';
 import { resolveThemeDisplayName } from '../lib/themes';
@@ -52,23 +45,17 @@ import type {
   DeployTargetsConfig,
   GitHubConfig,
   PrivateSpaceEntry,
-  ProviderConfig,
 } from '../types/ai';
 
 interface SettingsModalProps {
   open: boolean;
   settings: AppSettings;
   githubConfig: GitHubConfig;
-  configs?: Record<string, ProviderConfig>;
-  activeProviderId?: string;
-  activeModelId?: string;
-  focusSection?: 'api-keys' | null;
   privateEntries?: PrivateSpaceEntry[];
   onUpdatePrivateEntries?: (next: PrivateSpaceEntry[]) => void;
   onInjectPrivateToEnv?: (entry: PrivateSpaceEntry) => void;
   onOpenMcpTools?: () => void;
-  onUpdateProviderKey?: (providerId: string, apiKey: string) => void;
-  onSelectActiveProvider?: (providerId: string, modelId: string) => void;
+  onOpenProviders?: () => void;
   onTestVoice?: () => void;
   onCheckForUpdates?: () => void;
   checkingUpdates?: boolean;
@@ -83,65 +70,16 @@ interface SettingsModalProps {
   onClearAllThreads: () => void;
 }
 
-const UNIFIED_API_KEY_ROWS: Array<{
-  providerId: string;
-  label: string;
-  placeholder: string;
-  defaultModel: string;
-  keyUrl: string;
-}> = [
-  {
-    providerId: 'google',
-    label: 'Google Gemini',
-    placeholder: 'AIza… or AQ.…',
-    defaultModel: RECOMMENDED_DEFAULT_MODELS.google,
-    keyUrl: 'https://aistudio.google.com/apikey',
-  },
-  {
-    providerId: 'deepseek',
-    label: 'DeepSeek',
-    placeholder: 'sk-...',
-    defaultModel: RECOMMENDED_DEFAULT_MODELS.deepseek,
-    keyUrl: 'https://platform.deepseek.com/api_keys',
-  },
-  {
-    providerId: 'openrouter',
-    label: 'OpenRouter',
-    placeholder: 'sk-or-...',
-    defaultModel: RECOMMENDED_DEFAULT_MODELS.openrouter,
-    keyUrl: 'https://openrouter.ai/keys',
-  },
-  {
-    providerId: 'groq',
-    label: 'Groq',
-    placeholder: 'gsk_...',
-    defaultModel: RECOMMENDED_DEFAULT_MODELS.groq,
-    keyUrl: 'https://console.groq.com/keys',
-  },
-  {
-    providerId: 'huggingface',
-    label: 'Hugging Face Router',
-    placeholder: 'hf_...',
-    defaultModel: RECOMMENDED_DEFAULT_MODELS.huggingface,
-    keyUrl: 'https://huggingface.co/settings/tokens',
-  },
-];
-
 export function SettingsModal({
   open,
   settings,
   githubConfig,
-  configs = {},
-  activeProviderId = 'pollinations',
-  activeModelId,
-  focusSection = null,
   privateEntries = [],
   onUpdatePrivateEntries,
   onInjectPrivateToEnv,
   onOpenMcpTools,
-  onUpdateProviderKey,
-  onSelectActiveProvider,
   onTestVoice,
+  onOpenProviders,
   onCheckForUpdates,
   checkingUpdates = false,
   appVersionLabel,
@@ -162,9 +100,6 @@ export function SettingsModal({
   const [advancedSelfUpgradeOpen, setAdvancedSelfUpgradeOpen] = useState(false);
   const [rwTesting, setRwTesting] = useState(false);
   const [rwTestMsg, setRwTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [visibleKeys, setVisibleKeys] = useState<Record<string, boolean>>({});
-  const [draftKeys, setDraftKeys] = useState<Record<string, string>>({});
-  const [saveAllNotice, setSaveAllNotice] = useState<string | null>(null);
   const [termuxTesting, setTermuxTesting] = useState(false);
   const [termuxTestMsg, setTermuxTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [termuxCopied, setTermuxCopied] = useState(false);
@@ -196,43 +131,7 @@ export function SettingsModal({
     setTermuxTestMsg({ ok: res.ok, text: res.message });
   };
 
-  const handleSaveAllKeys = () => {
-    let savedCount = 0;
-    const routed: string[] = [];
-    for (const row of UNIFIED_API_KEY_ROWS) {
-      const savedKey =
-        configs[row.providerId]?.keys?.find((k) => k.enabled && k.key.trim())?.key || '';
-      const draft = draftKeys[row.providerId];
-      const value = (draft !== undefined ? draft : savedKey).trim();
-      if (!value) continue;
 
-      // Smart paste: a key typed into the wrong box is routed by its prefix.
-      const detected = detectProviderCandidatesForKey(value);
-      const targetId =
-        detected.length === 0 || detected.includes(row.providerId)
-          ? row.providerId
-          : detected.find((id) => configs[id]?.keys?.some((k) => k.enabled && k.key.trim())) ||
-            (detected.includes(activeProviderId) ? activeProviderId : detected[0]);
-
-      if (value !== savedKey || targetId !== row.providerId) {
-        onUpdateProviderKey?.(targetId, value);
-        savedCount += 1;
-        if (targetId !== row.providerId) routed.push(`${row.label} → ${targetId}`);
-      }
-    }
-    if (savedCount === 0) {
-      setSaveAllNotice('Koi naya key nahi likha gaya.');
-      setTimeout(() => setSaveAllNotice(null), 2200);
-      return;
-    }
-    setDraftKeys({});
-    setSaveAllNotice(
-      `${savedCount} provider key(s) trimmed & saved ✓${
-        routed.length ? ` · auto-routed: ${routed.join(', ')}` : ''
-      }`
-    );
-    setTimeout(() => setSaveAllNotice(null), 3200);
-  };
 
   // Private Space (Encrypted Vault) UI state
   const [vaultPass, setVaultPass] = useState('');
@@ -242,12 +141,7 @@ export function SettingsModal({
   const [psVal, setPsVal] = useState('');
   const [psCat, setPsCat] = useState<PrivateSpaceEntry['category']>('api_key');
 
-  useEffect(() => {
-    if (open && focusSection === 'api-keys' && typeof document !== 'undefined') {
-      const el = document.getElementById('settings-ai-api-keys');
-      el?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-    }
-  }, [open, focusSection]);
+
 
   if (!open) return null;
 
@@ -722,155 +616,32 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* 3. Unified AI API Keys & Active Model Selector */}
+          {/* API keys live in ONE place: the Connect Provider hub */}
           <div
-            id="settings-ai-api-keys"
             style={{
               background: 'var(--bg-primary)',
-              border:
-                focusSection === 'api-keys'
-                  ? '1px solid var(--accent-primary)'
-                  : '1px solid var(--border-subtle)',
+              border: '1px solid var(--border-subtle)',
               borderRadius: 12,
               padding: 12,
               display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              flexWrap: 'wrap',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700 }}>
-                <KeyRound size={15} color="#10b981" />
-                <span>AI API Keys &amp; Active Model</span>
-              </div>
-              <button
-                type="button"
-                className={`cx-chip ${activeProviderId === 'pollinations' ? 'active' : ''}`}
-                style={{ fontSize: 11 }}
-                onClick={() => onSelectActiveProvider?.('pollinations', 'openai')}
-              >
-                <Cloud size={11} /> {activeProviderId === 'pollinations' ? 'Pollinations Free Active ✓' : 'Use Pollinations Free'}
-              </button>
+            <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              API keys &amp; models ab sirf ek hi hub me manage hote hain.
             </div>
-            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-              Paste your keys once below and choose your Primary Active Provider. On any failure or 429, Clone X Pro auto-fails over across all saved keys.
-            </div>
-
-            {UNIFIED_API_KEY_ROWS.map((row) => {
-              const cfg = configs[row.providerId];
-              const savedKey =
-                draftKeys[row.providerId] !== undefined
-                  ? draftKeys[row.providerId]
-                  : cfg?.keys?.find((k) => k.enabled && k.key.trim())?.key || '';
-              const isSaved = savedKey.trim().length > 0;
-              const hasCredential = isSaved || Boolean(cfg?.oauthToken?.trim());
-              const isActive = activeProviderId === row.providerId && hasCredential;
-              const modelLabel = cfg?.selectedModelId || row.defaultModel;
-              const revealed = Boolean(visibleKeys[row.providerId]);
-
-              return (
-                <div
-                  key={row.providerId}
-                  style={{
-                    padding: 9,
-                    borderRadius: 10,
-                    background: 'var(--bg-surface)',
-                    border: isActive
-                      ? '1px solid var(--accent-primary)'
-                      : '1px solid var(--border-subtle)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: 12.5, fontWeight: 700 }}>{row.label}</span>
-                      <span className={`cx-badge ${isSaved ? 'free' : 'muted'}`} style={{ fontSize: 10.5 }}>
-                        {isSaved ? 'Saved ✓' : 'Not Set'}
-                      </span>
-                      <span className="cx-mono" style={{ fontSize: 10.5, color: 'var(--text-muted)' }}>
-                        {isActive && activeModelId ? activeModelId : modelLabel}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={isActive}
-                      className={isActive ? 'cx-primary-btn' : 'cx-secondary-btn'}
-                      style={{ padding: '4px 9px', fontSize: 11 }}
-                      disabled={!hasCredential}
-                      title={!hasCredential ? 'Pehle API key save karein' : undefined}
-                      onClick={() => onSelectActiveProvider?.(row.providerId, modelLabel)}
-                    >
-                      {isActive ? (
-                        <>
-                          <Check size={11} /> Active
-                        </>
-                      ) : (
-                        'Set Primary'
-                      )}
-                    </button>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <input
-                      className="cx-input cx-mono"
-                      type={revealed ? 'text' : 'password'}
-                      placeholder={row.placeholder}
-                      value={savedKey}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setDraftKeys((prev) => ({ ...prev, [row.providerId]: val }));
-                      }}
-                    />
-                    <a
-                      href={row.keyUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="cx-icon-btn"
-                      aria-label={`Open ${row.label} API key page`}
-                      title={`Get ${row.label} key ↗`}
-                      style={{ width: 32, height: 32, flexShrink: 0, textDecoration: 'none' }}
-                    >
-                      <ExternalLink size={14} />
-                    </a>
-                    <button
-                      type="button"
-                      aria-label={revealed ? `Hide ${row.label} key` : `Show ${row.label} key`}
-                      className="cx-icon-btn"
-                      style={{ width: 32, height: 32, flexShrink: 0 }}
-                      onClick={() =>
-                        setVisibleKeys((prev) => ({ ...prev, [row.providerId]: !revealed }))
-                      }
-                    >
-                      {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-
             <button
               type="button"
               className="cx-primary-btn"
-              style={{
-                position: 'sticky',
-                bottom: 0,
-                justifyContent: 'center',
-                padding: '10px 12px',
-                marginTop: 4,
-                zIndex: 2,
-              }}
-              onClick={handleSaveAllKeys}
+              style={{ fontSize: 12, padding: '6px 10px' }}
+              onClick={onOpenProviders}
+              disabled={!onOpenProviders}
             >
-              <KeyRound size={14} /> Save All Keys
+              Manage API Keys &amp; Providers →
             </button>
-            {saveAllNotice && (
-              <div className="cx-mono" style={{ fontSize: 11, color: '#34d399', textAlign: 'center' }}>
-                {saveAllNotice}
-              </div>
-            )}
           </div>
 
           {/* Termux Bridge v2.0 Connection */}

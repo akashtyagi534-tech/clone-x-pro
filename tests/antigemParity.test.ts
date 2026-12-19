@@ -1011,19 +1011,7 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
           open: true,
           settings: updatedSettings,
           githubConfig: DEFAULT_GITHUB_CONFIG,
-          configs: {
-            google: {
-              providerId: 'google',
-              authMode: 'key',
-              keys: [{ id: 'k1', label: 'Primary', key: 'AIzaTestSaved123', enabled: true, requestsCount: 0 }],
-              rotationMode: 'failover',
-              roundRobinIndex: 0,
-            },
-          },
-          activeProviderId: 'google',
-          activeModelId: 'gemini-2.5-flash',
-          onUpdateProviderKey: () => {},
-          onSelectActiveProvider: () => {},
+          onOpenProviders: () => {},
           onClose: () => {},
           onSave: () => {},
           onSaveGitHub: () => {},
@@ -1036,14 +1024,7 @@ describe('AntiGem v2.0.9 Flagship Parity', () => {
       expect(modalHtml).toContain('Render');
       expect(modalHtml).toContain('Vercel');
       expect(modalHtml).toContain('Netlify');
-      expect(modalHtml).toContain('AI API Keys &amp; Active Model');
-      expect(modalHtml).toContain('Google Gemini');
-      expect(modalHtml).toContain('DeepSeek');
-      expect(modalHtml).toContain('OpenRouter');
-      expect(modalHtml).toContain('Groq');
-      expect(modalHtml).toContain('Hugging Face Router');
-      expect(modalHtml).toContain('Saved ✓');
-      expect(modalHtml).toContain('Active');
+      expect(modalHtml).toContain('Manage API Keys &amp; Providers');
     } finally {
       globalThis.fetch = origFetch;
       mock.restore();

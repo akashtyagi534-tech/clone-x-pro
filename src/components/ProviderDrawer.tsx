@@ -18,12 +18,14 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  excludeQuickSetupDuplicates,
   filterProviders,
   isProviderConnected,
   resolveProviderBaseUrl,
   type ProviderFilterTab,
 } from '../lib/catalog';
 import { testProviderConnection } from '../lib/aiClient';
+import { detectProviderCandidatesForKey } from '../lib/modelHealing';
 import { isChatCapableModelId, isModelUnavailableError, pickBestModelFromLiveList } from '../lib/modelHealing';
 import { formatRemainingCooldown } from '../lib/keyRotation';
 import { DEFAULT_POLLINATIONS_MODEL } from '../lib/storage';
@@ -197,8 +199,30 @@ export function ProviderDrawer({
     onSaveConfig(selectedProvider.id, { ...activeConfig, ...patch });
   };
 
+  // Smart paste: route a key to the provider its prefix belongs to (single hub, no duplicates).
+  const resolveKeyTarget = (rawKey: string): string => {
+    if (!selectedProvider) return '';
+    const detected = detectProviderCandidatesForKey(rawKey);
+    if (detected.length === 0 || detected.includes(selectedProvider.id)) {
+      return selectedProvider.id;
+    }
+    return (
+      detected.find((id) => configs[id]?.keys?.some((k) => k.enabled && k.key.trim())) ||
+      detected.find((id) => id === activeProviderId) ||
+      detected[0]
+    );
+  };
+
+  const saveKeyToProvider = (targetProviderId: string, entry: ApiKeyEntry) => {
+    const targetProvider = providers.find((p) => p.id === targetProviderId);
+    if (!targetProvider) return;
+    const existing = configs[targetProviderId] || DEFAULT_CONFIG(targetProvider);
+    onSaveConfig(targetProviderId, { ...existing, keys: [...existing.keys, entry] });
+  };
+
   const handleAddSingleKey = () => {
     if (!activeConfig || !newKeyInput.trim()) return;
+    const targetId = resolveKeyTarget(newKeyInput);
     const entry: ApiKeyEntry = {
       id: `k_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       label: newKeyLabel.trim() || `Key #${activeConfig.keys.length + 1}`,
@@ -206,7 +230,13 @@ export function ProviderDrawer({
       enabled: true,
       requestsCount: 0,
     };
-    updateActiveConfig({ keys: [...activeConfig.keys, entry] });
+    if (targetId && targetId !== selectedProvider?.id) {
+      saveKeyToProvider(targetId, entry);
+      setSelectedId(targetId);
+      setTestResult({ ok: true, message: `Key auto-routed to ${targetId} by prefix ✓` });
+    } else {
+      updateActiveConfig({ keys: [...activeConfig.keys, entry] });
+    }
     setNewKeyInput('');
     setNewKeyLabel('');
   };
@@ -219,14 +249,26 @@ export function ProviderDrawer({
       .filter(Boolean);
     if (!lines.length) return;
     const existingCount = activeConfig.keys.length;
-    const added: ApiKeyEntry[] = lines.map((k, idx) => ({
-      id: `k_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
-      label: `Key #${existingCount + idx + 1}`,
-      key: k,
-      enabled: true,
-      requestsCount: 0,
-    }));
-    updateActiveConfig({ keys: [...activeConfig.keys, ...added] });
+    let routedCount = 0;
+    lines.forEach((k, idx) => {
+      const targetId = resolveKeyTarget(k);
+      const entry: ApiKeyEntry = {
+        id: `k_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        label: `Key #${existingCount + idx + 1}`,
+        key: k,
+        enabled: true,
+        requestsCount: 0,
+      };
+      if (targetId && targetId !== selectedProvider?.id) {
+        saveKeyToProvider(targetId, entry);
+        routedCount += 1;
+      } else {
+        updateActiveConfig({ keys: [...(configs[selectedProvider?.id || '']?.keys || activeConfig.keys), entry] });
+      }
+    });
+    if (routedCount > 0) {
+      setTestResult({ ok: true, message: `${routedCount} key(s) auto-routed by prefix ✓` });
+    }
     setBulkKeysText('');
     setBulkKeysOpen(false);
   };
@@ -377,6 +419,15 @@ export function ProviderDrawer({
   });
 
   const freeCount = providers.filter((p) => p.freeTier).length;
+  // One clean card per provider: the ones shown in the Free Tier quick-setup section are
+  // removed from the directory list below (no duplicate Gemini/Groq boxes).
+  const freeQuickIds = new Set<string>(FREE_TIER_QUICK_SETUP.map((item) => item.providerId));
+  const showFreeSection = !search.trim() && (tab === 'all' || tab === 'free');
+  const directoryProviders = excludeQuickSetupDuplicates(
+    filteredProviders,
+    freeQuickIds,
+    showFreeSection
+  );
   const connectedCount = providers.filter((p) => isProviderConnected(p, configs[p.id])).length;
 
   return (
@@ -1158,13 +1209,13 @@ export function ProviderDrawer({
                 const el = e.currentTarget;
                 if (el.scrollTop + el.clientHeight >= el.scrollHeight - 180) {
                   setVisibleLimit((prev) =>
-                    prev < filteredProviders.length ? prev + 80 : prev
+                    prev < directoryProviders.length ? prev + 80 : prev
                   );
                 }
               }}
             >
               {/* Free Tier (1-Click Setup) Section */}
-              {!search.trim() && (tab === 'all' || tab === 'free') && (
+              {showFreeSection && (
                 <div
                   style={{
                     padding: '12px 14px',
@@ -1354,7 +1405,7 @@ export function ProviderDrawer({
                 <span className="cx-badge connected">custom</span>
               </button>
 
-              {filteredProviders.slice(0, visibleLimit).map((p) => {
+              {directoryProviders.slice(0, visibleLimit).map((p) => {
                 const cfg = configs[p.id];
                 const connected = isProviderConnected(p, cfg);
                 const enabledKeysCount = cfg?.keys.filter((k) => k.enabled && k.key.trim()).length || 0;
@@ -1435,7 +1486,7 @@ export function ProviderDrawer({
                 );
               })}
 
-              {filteredProviders.length === 0 && (
+              {directoryProviders.length === 0 && (
                 <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-muted)', fontSize: 13 }}>
                   No providers match "{search}". Try adding a Custom OpenAI-Compatible Provider above.
                 </div>

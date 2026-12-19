@@ -390,7 +390,6 @@ export function App({ initialUiMode }: AppProps) {
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelPickerTab, setModelPickerTab] = useState<ModelChip>('free');
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsFocusSection, setSettingsFocusSection] = useState<'api-keys' | null>(null);
   const [googleAccount, setGoogleAccount] = useState<GoogleAccountProfile | null>(() =>
     loadGoogleAccount()
   );
@@ -1122,7 +1121,6 @@ export function App({ initialUiMode }: AppProps) {
     const deployMeta = getDeployTargetMeta(settings.deployTargets?.activeTarget);
     handleAppendLog('Railway', 'info', `Launching 1-tap ${deployMeta.label} deployment…`);
     if (!isDeployTargetConfigured(settings, githubConfig)) {
-      setSettingsFocusSection(null);
       setSettingsOpen(true);
       setVoiceToast(`Configure ${deployMeta.label} token / hook in Settings first.`);
       setTimeout(() => setVoiceToast(null), 2600);
@@ -1252,8 +1250,8 @@ export function App({ initialUiMode }: AppProps) {
   };
 
   const handleOpenSettingsApiKeys = () => {
-    setSettingsFocusSection('api-keys');
-    setSettingsOpen(true);
+    // Single API-key hub: everything lives in the Connect Provider drawer now.
+    setProvidersOpen(true);
   };
 
   const geminiReady = isGeminiReady(configs.google, googleAccount);
@@ -4901,16 +4899,14 @@ export function App({ initialUiMode }: AppProps) {
         open={settingsOpen}
         settings={settings}
         githubConfig={githubConfig}
-        configs={configs}
-        activeProviderId={selection.providerId}
-        activeModelId={selection.modelId}
-        focusSection={settingsFocusSection}
         privateEntries={privateEntries}
         onUpdatePrivateEntries={setPrivateEntries}
         onInjectPrivateToEnv={handleInjectPrivateToEnv}
         onOpenMcpTools={() => setIdeWorkbench({ open: true, tab: 'mcp-tools' })}
-        onUpdateProviderKey={handleUpdateUnifiedApiKey}
-        onSelectActiveProvider={handleSwitchActiveEngine}
+        onOpenProviders={() => {
+          setSettingsOpen(false);
+          setProvidersOpen(true);
+        }}
         onTestVoice={() =>
           void speakMessageAloud(
             'Namaste! Main Clone X Pro hoon. Aapki awaaz ab natural neural voice me sunai degi.',
@@ -4927,7 +4923,6 @@ export function App({ initialUiMode }: AppProps) {
         onSaveTermuxConfig={handleSaveTermuxConfig}
         onClose={() => {
           setSettingsOpen(false);
-          setSettingsFocusSection(null);
         }}
         onSave={setSettings}
         onSaveGitHub={setGithubConfig}
