@@ -962,9 +962,15 @@ export function ChatMessageView({
                     type="button"
                     className="cx-primary-btn"
                     style={{ fontSize: 12, padding: '6px 10px' }}
-                    onClick={() => onResumePipeline(message, erroredIdx + 1)}
+                    onClick={() => {
+                      if (message.pipelineNeedsKey) onOpenApiKeys?.();
+                      onResumePipeline(message, erroredIdx + 1);
+                    }}
                   >
-                    <RotateCcw size={12} /> Resume from Step {erroredIdx + 1}
+                    <RotateCcw size={12} />
+                    {message.pipelineNeedsKey
+                      ? 'Update Key & Resume'
+                      : `Resume from Step ${erroredIdx + 1}`}
                   </button>
                 </div>
               );

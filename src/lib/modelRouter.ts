@@ -182,3 +182,148 @@ export function buildCodeModelQueue(params: {
 
   return queue;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Per-provider free model pools with round-robin rotation (one key, many models).
+// ---------------------------------------------------------------------------------------------
+
+export const PROVIDER_MODEL_POOLS: Record<string, string[]> = {
+  groq: [
+    'llama-3.3-70b-versatile',
+    'openai/gpt-oss-120b',
+    'llama-3.1-8b-instant',
+    'qwen/qwen3-32b',
+  ],
+  openrouter: [
+    'qwen/qwen-2.5-coder-32b-instruct:free',
+    'deepseek/deepseek-chat:free',
+    'meta-llama/llama-3.3-70b-instruct:free',
+    'google/gemma-3-27b-it:free',
+    'mistralai/mistral-small-3.1-24b-instruct:free',
+  ],
+  google: ['gemini-2.5-flash', 'gemini-2.0-flash'],
+  deepseek: ['deepseek-chat', 'deepseek-reasoner'],
+  huggingface: ['Qwen/Qwen2.5-Coder-32B-Instruct:fastest', 'Qwen/Qwen2.5-72B-Instruct:fastest'],
+};
+
+export const LIGHT_SKILL_IDS = [
+  'replica-recon',
+  'replica-entrepreneur',
+  'replica-brand',
+  'replica-launch',
+];
+
+export type SkillModelTier = 'light' | 'heavy';
+
+export function getSkillModelTier(skillId: string): SkillModelTier {
+  return LIGHT_SKILL_IDS.includes(skillId) ? 'light' : 'heavy';
+}
+
+const FAST_MODEL_HINTS = [/8b-instant/i, /gemini-2\.0-flash/i, /mistral-small/i, /gemma/i];
+const HEAVY_MODEL_HINTS = [
+  /70b/i,
+  /coder/i,
+  /deepseek-chat/i,
+  /gpt-oss-120b/i,
+  /qwen3-32b/i,
+  /gemini-2\.5-flash/i,
+];
+
+export interface ModelRotationState extends RouterHealth {
+  /** providerId -> next model index (round robin). */
+  roundRobin: Map<string, number>;
+  /** providerId::modelId -> cooldown end (429). */
+  modelCooldownUntil: Map<string, number>;
+  /** providerId::modelId that returned 404 / model_not_found. */
+  unavailableModels: Set<string>;
+}
+
+export function createModelRotationState(): ModelRotationState {
+  return {
+    ...createRouterHealth(),
+    roundRobin: new Map(),
+    modelCooldownUntil: new Map(),
+    unavailableModels: new Set(),
+  };
+}
+
+export function markModelRateLimit(
+  state: ModelRotationState,
+  providerId: string,
+  modelId: string,
+  now = Date.now(),
+  cooldownMs = 60_000
+): void {
+  state.modelCooldownUntil.set(`${providerId}::${modelId}`, now + cooldownMs);
+}
+
+export function markModelUnavailable(
+  state: ModelRotationState,
+  providerId: string,
+  modelId: string
+): void {
+  state.unavailableModels.add(`${providerId}::${modelId}`);
+}
+
+export function isModelAvailable(
+  state: ModelRotationState,
+  providerId: string,
+  modelId: string,
+  now = Date.now()
+): boolean {
+  const key = `${providerId}::${modelId}`;
+  if (state.unavailableModels.has(key)) return false;
+  return (state.modelCooldownUntil.get(key) || 0) <= now;
+}
+
+const ROTATION_PROVIDER_ORDER = ['groq', 'openrouter', 'google', 'deepseek', 'huggingface'];
+
+/**
+ * Selects the next provider+model for one skill step:
+ * - provider must not be session-blocked / cooled down,
+ * - model must be in the provider pool and not cooling down / unavailable,
+ * - light skills prefer fast models, heavy skills prefer strong coding models,
+ * - round-robin inside the provider so one key spreads across its free models.
+ */
+export function selectModelForSkill(params: {
+  skillId: string;
+  providersById: Record<string, CatalogProvider>;
+  configs: Record<string, ProviderConfig>;
+  state: ModelRotationState;
+  now?: number;
+}): CodeModelTarget | null {
+  const { skillId, providersById, configs, state, now = Date.now() } = params;
+  const tier = getSkillModelTier(skillId);
+  const hints = tier === 'light' ? FAST_MODEL_HINTS : HEAVY_MODEL_HINTS;
+
+  for (const providerId of ROTATION_PROVIDER_ORDER) {
+    const provider = providersById[providerId];
+    const config = configs[providerId];
+    if (!provider || !config) continue;
+    if (!isProviderAvailable(state, providerId, now)) continue;
+
+    const keyCount = (config.keys || []).filter((k) => k.enabled && k.key.trim()).length;
+    const hasOAuth = config.authMode === 'sign_in' && Boolean(config.oauthToken?.trim());
+    if (keyCount === 0 && !hasOAuth) continue;
+
+    const pool = (PROVIDER_MODEL_POOLS[providerId] || []).filter(
+      (modelId) =>
+        !isBlockedForCodeGeneration(modelId) &&
+        isModelAvailable(state, providerId, modelId, now)
+    );
+    if (pool.length === 0) continue;
+
+    const preferred = pool.filter((modelId) => hints.some((re) => re.test(modelId)));
+    const usable = preferred.length > 0 ? preferred : pool;
+    const index = (state.roundRobin.get(providerId) || 0) % usable.length;
+    state.roundRobin.set(providerId, index + 1);
+
+    return {
+      providerId,
+      providerName: provider.name,
+      modelId: usable[index],
+      keyCount: keyCount || (hasOAuth ? 1 : 0),
+    };
+  }
+  return null;
+}

@@ -2704,6 +2704,8 @@ export function App({ initialUiMode }: AppProps) {
           agentSteps: replicaResult.steps,
           generatedFilesCount: replicaResult.files.length,
           buildGateOk: replicaGate.ok,
+          pipelinePrompt: replicaPrompt || trimmedInput,
+          pipelineNeedsKey: replicaResult.needsKeyResume,
           usage: replicaResult.usage,
           providerId: replicaResult.providerId,
           providerName: replicaResult.providerName,

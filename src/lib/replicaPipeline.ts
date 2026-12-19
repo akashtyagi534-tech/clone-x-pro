@@ -1,8 +1,15 @@
-import { executeWithAutoFailover } from './aiClient';
+import { HttpStatusError, executeWithAutoFailover } from './aiClient';
 import { sanitizeUserFacingError, sleepWithAbort } from './cooldown';
 import { extractGeneratedFiles } from './agentPipeline';
 import { executionStore } from './executionStore';
 import { PROJECT_MEMORY_FILENAME } from './projectMemory';
+import {
+  createModelRotationState,
+  markAuthFailure,
+  markModelRateLimit,
+  markModelUnavailable,
+  selectModelForSkill,
+} from './modelRouter';
 import {
   REPLICA_SKILL_IDS,
   buildReplicaSkillSystemPrompt,
@@ -48,6 +55,8 @@ export interface ReplicaPipelineParams {
 }
 
 export interface ReplicaPipelineResult {
+  /** True when step 1 hit an auth error and the remaining skills were paused. */
+  needsKeyResume: boolean;
   steps: AgentStepRecord[];
   files: GeneratedFile[];
   memoryFile: GeneratedFile;
@@ -111,7 +120,9 @@ export async function runReplicaSkillPipeline(
   let lastProviderId = primaryProviderId;
   let lastProviderName = providersById[primaryProviderId]?.name || primaryProviderId;
   let lastModelId = primaryModelId;
-  let lastIsFree = true;
+  let lastIsFree = false;
+  const rotationState = createModelRotationState();
+  let authPaused = false;
 
   const buildMemoryFile = (): GeneratedFile => ({
     path: PROJECT_MEMORY_FILENAME,
@@ -142,6 +153,19 @@ export async function runReplicaSkillPipeline(
     const skill = getReplicaSkill(skillId);
     const stepNumber = i + 1;
 
+    // Per-provider free model pool: rotate models inside the same key/provider.
+    const rotationTarget = selectModelForSkill({
+      skillId,
+      providersById,
+      configs,
+      state: rotationState,
+    });
+    if (rotationTarget) {
+      lastProviderId = rotationTarget.providerId;
+      lastModelId = rotationTarget.modelId;
+      lastProviderName = rotationTarget.providerName;
+    }
+
     const step: AgentStepRecord = {
       id: stepNumber,
       name: `Skill ${stepNumber}/${totalSteps} · ${skillId}`,
@@ -154,6 +178,8 @@ export async function runReplicaSkillPipeline(
       kind: 'agent',
       phaseLabel: `Replica ${skillId}`,
       preview: skill?.folder,
+      providerName: lastProviderName,
+      modelId: lastModelId,
       startedAt: Date.now(),
     };
     steps.push(step);
@@ -312,6 +338,41 @@ export async function runReplicaSkillPipeline(
         throw new DOMException('Aborted', 'AbortError');
       }
       const reason = sanitizeUserFacingError((err as Error).message);
+      const status =
+        err instanceof HttpStatusError
+          ? err.status
+          : Number(/\((\d{3})\)/.exec(reason)?.[1] || 0);
+      const isAuth =
+        status === 401 ||
+        status === 403 ||
+        /invalid\/restricted key|permission|unauthorized|api key|expired|forbidden/i.test(reason);
+      const isRate = status === 429 || /429|rate limit|busy|quota/i.test(reason);
+      const isGone =
+        status === 404 || /model unavailable|model not found|not found|deprecated/i.test(reason);
+
+      if (isAuth) {
+        markAuthFailure(rotationState, lastProviderId);
+      } else if (isRate) {
+        markModelRateLimit(rotationState, lastProviderId, lastModelId);
+      } else if (isGone) {
+        markModelUnavailable(rotationState, lastProviderId, lastModelId);
+      }
+
+      if (i === 0 && isAuth) {
+        // No point blindly failing the remaining 10 skills on a dead key.
+        authPaused = true;
+        steps[i] = {
+          ...steps[i],
+          status: 'error',
+          durationMs: Date.now() - started,
+          summary:
+            'Invalid/Expired API key — Settings -> Connect Provider me fresh key save karein, phir "Update Key & Resume" dabayein.',
+        };
+        memorySections.push(`### ${skillId}\nFAILED (paused): ${reason}`);
+        broadcast(i);
+        break;
+      }
+
       steps[i] = {
         ...steps[i],
         status: 'error',
@@ -336,18 +397,35 @@ export async function runReplicaSkillPipeline(
   const memoryFile = buildMemoryFile();
   workingFiles[PROJECT_MEMORY_FILENAME] = memoryFile;
 
+  const completedSkills = steps.filter((s) => s.status === 'done').length;
+  const hasAuthIssue =
+    authPaused ||
+    steps.some(
+      (s) => s.status === 'error' && /key|auth|permission|401|403|forbidden/i.test(s.summary)
+    );
+
   const summary = [
-    `### Replica Pipeline Complete (${steps.filter((s) => s.status === 'done').length}/${totalSteps} skills)`,
+    completedSkills === totalSteps
+      ? `### Replica Pipeline Complete (${completedSkills}/${totalSteps} skills)`
+      : completedSkills === 0
+        ? `### Replica Pipeline Failed (0/${totalSteps} skills)`
+        : `### Replica Pipeline Partial (${completedSkills}/${totalSteps} skills)`,
+    hasAuthIssue
+      ? `- **Action needed:** Invalid/Expired API key — Settings -> Connect Provider me fresh key save karein, phir "Update Key & Resume" dabayein.`
+      : '',
     `- **Imported from:** \`skills/replica/\` (${REPLICA_SKILL_IDS.length} skills)`,
     `- **Files in workspace:** ${Object.keys(workingFiles).length}`,
     `- **Engine:** ${lastProviderName} · \`${lastModelId}\``,
     `- Memory saved to \`${PROJECT_MEMORY_FILENAME}\` for the next skill.`,
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   executionStore.emit({ phase: 'DONE', status: 'ok', message: summary.split('\n')[0] });
 
   const totalTokens = totalInputTokens + totalOutputTokens;
   return {
+    needsKeyResume: hasAuthIssue,
     steps,
     files: producedFiles,
     memoryFile,

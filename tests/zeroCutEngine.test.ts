@@ -10,11 +10,16 @@ import {
 } from '../src/lib/streamFileParser';
 import {
   buildCodeModelQueue,
+  createModelRotationState,
   createRouterHealth,
+  getSkillModelTier,
   isBlockedForCodeGeneration,
   markAuthFailure,
+  markModelRateLimit,
+  markModelUnavailable,
   markRateLimit,
   parseModelParamBillions,
+  selectModelForSkill,
 } from '../src/lib/modelRouter';
 import { MemoryVfsBackend, VfsStore } from '../src/lib/vfs';
 import {
@@ -143,6 +148,57 @@ describe('modelRouter', () => {
     expect(
       buildCodeModelQueue({ providersById, configs, health }).some((t) => t.providerId === 'openrouter')
     ).toBe(false);
+  });
+});
+
+describe('multi-model free rotation', () => {
+  it('rotates models per provider, splits light/heavy tasks and applies cooldowns', () => {
+    const providersById = {
+      groq: makeProvider('groq'),
+      openrouter: makeProvider('openrouter'),
+      google: makeProvider('google'),
+    };
+    const cfg = (id: string) => ({
+      providerId: id,
+      authMode: 'key' as const,
+      keys: [{ id: 'k', label: 'K', key: 'sk_live', enabled: true, requestsCount: 0 }],
+      rotationMode: 'failover' as const,
+      roundRobinIndex: 0,
+    });
+    const configs = {
+      groq: cfg('groq'),
+      openrouter: cfg('openrouter'),
+      google: cfg('google'),
+    };
+    const state = createModelRotationState();
+
+    expect(getSkillModelTier('replica-recon')).toBe('light');
+    expect(getSkillModelTier('replica-build')).toBe('heavy');
+
+    const picks: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      picks.push(
+        selectModelForSkill({ skillId: 'replica-build', providersById, configs, state })!.modelId
+      );
+    }
+    // Round-robin: the same model is never hammered repeatedly.
+    expect(new Set(picks).size).toBeGreaterThanOrEqual(2);
+
+    // 429 -> only that model cools down, next model of the SAME provider is used.
+    markModelRateLimit(state, 'groq', picks[0]);
+    const after429 = selectModelForSkill({ skillId: 'replica-build', providersById, configs, state })!;
+    expect(after429.providerId).toBe('groq');
+    expect(after429.modelId).not.toBe(picks[0]);
+
+    // 401/403 -> the whole provider is paused for the session, next provider is used.
+    markAuthFailure(state, 'groq');
+    const afterAuth = selectModelForSkill({ skillId: 'replica-build', providersById, configs, state })!;
+    expect(afterAuth.providerId).toBe('openrouter');
+
+    // 404 -> that model is skipped forever.
+    markModelUnavailable(state, 'openrouter', afterAuth.modelId);
+    const after404 = selectModelForSkill({ skillId: 'replica-build', providersById, configs, state })!;
+    expect(after404.modelId).not.toBe(afterAuth.modelId);
   });
 });
 

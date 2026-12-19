@@ -73,6 +73,65 @@ describe('Replica skill pack (imported from akashtyagi534-tech/replica-skill)', 
     expect(prompt).toContain(skill.instructions.slice(0, 80));
   });
 
+  it('reports Failed (0/11) and pauses at step 1 on an invalid key', async () => {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('pollinations.ai/models')) {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ error: { message: 'Invalid API key' } }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const provider: CatalogProvider = {
+      id: 'testai',
+      name: 'Test AI',
+      api: 'https://api.testai.example/v1',
+      protocol: 'openai',
+      authBadges: ['key'],
+      authModes: ['key'],
+      env: [],
+      doc: '',
+      freeTier: false,
+      models: [{ id: 'test-model', name: 'Test Model', free: false }],
+    };
+    const config: ProviderConfig = {
+      providerId: 'testai',
+      authMode: 'key',
+      keys: [{ id: 'k1', label: 'Key 1', key: 'sk_invalid', enabled: true, requestsCount: 0 }],
+      rotationMode: 'failover',
+      roundRobinIndex: 0,
+      selectedModelId: 'test-model',
+    };
+
+    const result = await runReplicaSkillPipeline({
+      userPrompt: 'Chess ka copy banao',
+      existingFiles: {},
+      providersById: { testai: provider },
+      configs: { testai: config },
+      settings: DEFAULT_SETTINGS,
+      primaryProviderId: 'testai',
+      primaryModelId: 'test-model',
+      signal: new AbortController().signal,
+      pacingDelayMs: 0,
+      onUpdateConfig: () => {},
+      onStepsUpdate: () => {},
+      onFilesProduced: () => {},
+    });
+
+    expect(result.needsKeyResume).toBe(true);
+    expect(result.summary).toContain('Replica Pipeline Failed (0/11 skills)');
+    expect(result.summary).toContain('Invalid/Expired API key');
+    // Step 1 par pause: baaki 10 skills blind loop me nahi chale.
+    expect(result.steps).toHaveLength(1);
+    expect(result.steps[0].status).toBe('error');
+  });
+
   it('runs all 11 skills sequentially, saves memory and collects generated files', async () => {
     let callCount = 0;
     globalThis.fetch = (async (input: RequestInfo | URL) => {

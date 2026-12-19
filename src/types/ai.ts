@@ -517,6 +517,8 @@ export interface ChatMessage {
   targetStack?: TargetStack;
   /** Original prompt kept so a failed pipeline can resume without losing generated files. */
   pipelinePrompt?: string;
+  /** True when the pipeline paused on an invalid key: the resume CTA updates the key first. */
+  pipelineNeedsKey?: boolean;
   providerId?: string;
   providerName?: string;
   modelId?: string;
