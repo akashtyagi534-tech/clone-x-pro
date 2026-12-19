@@ -11,6 +11,7 @@ import {
   detectSelfUpgradeIntent,
   extractCustomThemeFromPrompt,
   maskSecretTokens,
+  parseFullFileBlocks,
   parseSearchReplaceBlocks,
   resetAppThemeAndBackground,
   resolveSelfUpgradeTargetRepo,
@@ -666,4 +667,25 @@ FILE: src/App.tsx
       clearAllRouteCooldowns();
     }
   }, 15_000);
+});
+
+describe('Dual-mode patch engine', () => {
+  it('parses FULL_FILE_REPLACE blocks when SEARCH/REPLACE markers are broken', () => {
+    const files = parseFullFileBlocks(
+      [
+        'Here are the complete files:',
+        '<<<FILE path="src/App.tsx">>>',
+        'export const App = () => null;',
+        '<<<END_FILE>>>',
+        '<<<FILE: lib/main.dart>>>',
+        'void main() { runApp(const App()); }',
+        '<<<END_FILE>>>',
+      ].join('\n')
+    );
+    expect(files['src/App.tsx']).toContain('export const App');
+    expect(files['lib/main.dart']).toContain('void main');
+    // Path traversal and empty bodies are rejected.
+    const bad = parseFullFileBlocks('<<<FILE path="../evil.ts">>>\nhack\n<<<END_FILE>>>');
+    expect(Object.keys(bad)).toHaveLength(0);
+  });
 });

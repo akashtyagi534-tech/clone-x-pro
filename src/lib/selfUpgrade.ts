@@ -998,6 +998,23 @@ async function dispatchAndPollBranchCi(params: {
   return { runId, conclusion, htmlUrl: runUrl };
 }
 
+/** Parses `<<<FILE path="...">>> ... <<<END_FILE>>>` complete-file blocks. */
+export function parseFullFileBlocks(rawReply: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const regex =
+    /<<<FILE\s*(?::\s*|\s+path=["']?)([^"'>\n]+)["']?\s*>>>\s*([\s\S]*?)<<<END_FILE>>>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(rawReply)) !== null) {
+    const path = match[1].trim().replace(/^\/+/, '');
+    if (!path || path.includes('..')) continue;
+    let body = match[2].replace(/^\r?\n/, '').replace(/\r?\n$/, '');
+    const fence = body.match(/^```[a-zA-Z0-9_-]*\r?\n([\s\S]*?)\r?\n```$/);
+    if (fence) body = fence[1];
+    if (body.trim()) out[path] = body;
+  }
+  return out;
+}
+
 export async function runChatSelfUpgradePipeline(
   params: SelfUpgradeRunParams
 ): Promise<SelfUpgradeStatus> {
@@ -1282,10 +1299,127 @@ export async function runChatSelfUpgradePipeline(
   }
 
   const blocks = parseSearchReplaceBlocks(patchReply.content, targetPaths[0]);
-  let { updatedFiles, diffs } = applySurgicalSearchReplacePatches({
-    originalFiles,
-    blocks,
-  });
+  let updatedFiles: Record<string, string> = { ...originalFiles };
+  let diffs: SelfUpgradeFileDiff[] = [];
+
+  // Mode 1: surgical SEARCH / REPLACE.
+  if (blocks.length > 0) {
+    try {
+      const applied = applySurgicalSearchReplacePatches({ originalFiles, blocks });
+      updatedFiles = applied.updatedFiles;
+      diffs = applied.diffs;
+    } catch (patchErr) {
+      executionStore.emit({
+        phase: 'AUTOFIX',
+        status: 'warn',
+        message: `SEARCH/REPLACE rejected: ${(patchErr as Error).message} → switching to FULL_FILE_REPLACE`,
+      });
+    }
+  } else {
+    executionStore.emit({
+      phase: 'AUTOFIX',
+      status: 'warn',
+      message: '0 valid SEARCH/REPLACE blocks → switching to FULL_FILE_REPLACE',
+    });
+  }
+
+  // Mode 2: FULL_FILE_REPLACE fallback. Flash/small models often break the patch markers,
+  // so instead of rejecting the build we ask for complete files and overwrite directly.
+  const hasSurgicalChanges = Object.keys(originalFiles).some(
+    (path) => originalFiles[path] !== (updatedFiles[path] ?? originalFiles[path])
+  );
+  if (!hasSurgicalChanges) {
+    emitStatus({
+      kind: 'code',
+      stage: 'patching',
+      stageLabel: 'Patch format invalid → FULL_FILE_REPLACE mode (complete file rewrite)…',
+      repoSlug,
+      selectedFiles: targetPaths,
+    });
+
+    const fullFilePrompt = [
+      `Rewrite the following file(s) COMPLETELY with the requested changes.`,
+      `User request:\n${userPrompt}`,
+      `Return every file as:`,
+      `<<<FILE path="exact/path">>>`,
+      `<complete updated file contents>`,
+      `<<<END_FILE>>>`,
+      `No explanations. Each file must be complete and runnable.`,
+      ...Object.entries(originalFiles).map(
+        ([path, content]) =>
+          `<<<FILE path="${path}">>>\n${content.slice(0, 14_000)}\n<<<END_FILE>>>`
+      ),
+    ].join('\n\n');
+
+    const fullAbort = new AbortController();
+    const onFullAbort = () => fullAbort.abort();
+    signal.addEventListener('abort', onFullAbort, { once: true });
+    const fullTimeout = setTimeout(() => fullAbort.abort(), 90_000);
+    try {
+      const fullRes = await executeWithAutoFailover({
+        providersById,
+        configs,
+        settings,
+        primaryProviderId,
+        primaryModelId,
+        messages: [
+          {
+            id: `su_full_${Date.now()}`,
+            role: 'user',
+            content: fullFilePrompt,
+            createdAt: Date.now(),
+          },
+        ],
+        systemPromptOverride:
+          'You rewrite complete files. Emit every file with <<<FILE path="...">>> ... <<<END_FILE>>>. No partial diffs, no explanations.',
+        signal: fullAbort.signal,
+        onUpdateConfig,
+        onModelAutoSwitched,
+        onProgress: (progress) => {
+          executionStore.emit({
+            phase: 'STREAM',
+            status: 'running',
+            message: `FULL_FILE_REPLACE stream · ${progress.providerName}/${progress.modelId} · ${progress.content.length} chars`,
+          });
+        },
+      });
+
+      const fullFiles = parseFullFileBlocks(fullRes.content);
+      const acceptedPaths = Object.keys(fullFiles).filter((path) => originalFiles[path] !== undefined);
+      for (const path of acceptedPaths) {
+        updatedFiles[path] = fullFiles[path];
+      }
+      diffs = buildCompactDiffs(originalFiles, updatedFiles, acceptedPaths);
+      executionStore.emit({
+        phase: 'WRITE',
+        status: acceptedPaths.length > 0 ? 'ok' : 'error',
+        message: `FULL_FILE_REPLACE produced ${acceptedPaths.length} file(s)`,
+      });
+      if (acceptedPaths.length === 0) {
+        throw new Error('FULL_FILE_REPLACE returned no valid <<<FILE>>> blocks');
+      }
+    } catch (fullErr) {
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const reason = `Patch failed in both modes: ${sanitizeUserFacingError(
+        (fullErr as Error).message
+      )}`;
+      executionStore.emit({ phase: 'ERROR', status: 'error', message: reason });
+      const failedStatus: SelfUpgradeStatus = {
+        kind: 'code',
+        stage: 'error',
+        stageLabel: reason,
+        repoSlug,
+        selectedFiles: targetPaths,
+        checkpointNote,
+      };
+      emitStatus(failedStatus, reason);
+      return failedStatus;
+    } finally {
+      clearTimeout(fullTimeout);
+      signal.removeEventListener('abort', onFullAbort);
+    }
+  }
+
   let currentFiles: Record<string, string> = { ...updatedFiles };
 
   let changedOnly: Record<string, string> = {};
